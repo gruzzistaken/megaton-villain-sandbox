@@ -26,6 +26,7 @@ static BYTE*fake_place(const char*n,const char*p,float*w,float d){ BYTE*q=place_
 static int runs,deep=1; static char order[64]; static void fake_run(const char*s){ if(strlen(order)<60)strcat(order,strstr(s,"CloseUfoGroup")?"|":strstr(s,"SpawnObject")?"S":"."); if(++runs<50){ do_jobs(); if(deep)do_jobs_once(); } }
 static int blasts,shot_ends; static float blast_at[3]; static void fake_blast(const float*a,const float*w){ blasts++; memcpy(blast_at,a,12); CHECK(w[1]==-1); }
 static BYTE parts_mem[3][0x200],points_mem[10][64]; static BYTE*fake_part(const char*e,int n,int p,BYTE*k){ (void)n; (void)k; return !strcmp(e,WAKE)?parts_mem[2]:p==1?parts_mem[0]:parts_mem[1]; }
+static int plays; static float play_at[200][3],play_size[200]; static void fake_play(const char*e,const float*at,float size,unsigned n,unsigned skip){ CHECK(!strcmp(e,ERUPTION)&&n==3&&skip==5&&plays<200); memcpy(play_at[plays],at,12); play_size[plays++]=size; }
 static int steps; static void fake_in(BYTE*a,BYTE*b){ (void)a; CHECK(b==outer||b==inner); steps++; } static void fake_out(BYTE*a){ (void)a; steps--; }
 static int far_breaks; static int fake_break(BYTE*p){ (void)p; far_breaks++; return 1; }
 static void __thiscall fake_shot(BYTE*s,float d){ float*a=(float*)(s+SHOT_AT),*w=(float*)(s+SHOT_WAY); int i; for(i=0;i<3;i++)a[i]+=w[i]*25000*d; *(float*)(s+SHOT_GONE)+=25000*d; if(shot_ends&&a[1]<=0){ s[SHOT_LANDED]=1; if(shot_ends==2)*(float*)(subs+BLAST_ENDS)=*(float*)(game_app+GAME_TIME)+21.5f; } }
@@ -154,6 +155,14 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
     lists_o[11].count=0; nova.star=star; nova.time=0; nova.going=1; flashed=1; run_nova(1/60.f); CHECK(!nova.going&&flashed==0); nova.star=NULL; GLOBAL(BYTE*,PLAYER)=oldp; }
   /* a gas planet: smooth, shrinks to a small core, bursts, clears */
   { float s,l,w,ps=1,pw=0,t; for(t=0;t<9.1f;t+=1/60.f){ gas_look(t,&s,&l,&w); CHECK(s>.1f&&s<1.03f&&l>=1&&l<=3&&w>=0&&w<=.81f); CHECK(fabs(s-ps)<.03f&&fabs(w-pw)<.08f); ps=s; pw=w; } CHECK(w==0&&s<.13f); }
+  /* a rocky planet: eruptions on the side facing the player, faster and faster, one disk and flash at the burst, then nothing */
+  { static BYTE pl[0x400]; static BYTE*pls[1]; int k,early=0,late=0,i; float d,side,t; static BYTE player[0x1000]; BYTE*oldp=GLOBAL(BYTE*,PLAYER); int oldt=GLOBAL(int,TYPE_PLANET); List oldl=lists_o[11]; GLOBAL(BYTE*,PLAYER)=player; GLOBAL(int,TYPE_PLANET)=11; pls[0]=pl; lists_o[11].items=pls; lists_o[11].count=1; step_in=fake_in; step_out=fake_out; do_play=fake_play;
+    memset(&rock,0,sizeof rock); strcpy(rock.planet,"mars"); *(const char**)(pl+8)="mars"; pl[0x1c]=8; rock.going=1; rock.radius=2; rock.middle[0]=5; rock.seen_from[0]=20; flashed=0; plays=0;
+    for(k=0;k<60*14;k++){ int was=plays; t=rock.time; run_rock(1/60.f); CHECK(plays-was<=2&&!steps); if(t<2)early=plays; if(t<NOVA_BLAST-.02f){ late=plays; CHECK(flashed==0); for(;was<plays;was++){ for(d=side=0,i=0;i<3;i++){ float v=play_at[was][i]-(i?0:5); d+=v*v; if(!i)side=v; } CHECK(fabs(sqrt(d)-2.12)<.01&&side>=0); } } }
+    printf("%d eruptions in 2 s, %d in 6, %d in all\n",early,late,plays); CHECK(early>=4&&late>early*4&&plays>late+5&&plays<120&&play_size[plays-1]<play_size[late]*1.1f&&!rock.going&&flashed==0);
+    rock.going=1; rock.time=0; rock.next=0; plays=0; run_rock(3); CHECK(plays==3); run_rock(1/60.f); CHECK(plays==3);     /* one slow frame */
+    pl[0x1c]=0; rock.next=0; k=plays; run_rock(1/60.f); CHECK(!rock.going&&plays==k); rock.going=1;     /* a new one after a restart */
+    lists_o[11].count=0; rock.next=0; run_rock(1/60.f); CHECK(!rock.going&&!steps); lists_o[11]=oldl; GLOBAL(int,TYPE_PLANET)=oldt; GLOBAL(BYTE*,PLAYER)=oldp; do_play=play_effect; }
   /* changing the game's effects: every setting goes back exactly, curves and colours included */
   { static BYTE copy[3][0x200],copy2[10][64]; int k,p; get_part=fake_part; for(k=0;k<3;k++)for(p=0;p<0x200;p++)parts_mem[k][p]=(BYTE)(k*7+p*3); for(k=0;k<10;k++)for(p=0;p<64;p++)points_mem[k][p]=(BYTE)(k+p*5);
     p=0; for(k=1;k<3;k++){ static const int at[]={0x28,0x3c,0xd4,0x14c}; int q; for(q=0;q<4;q++){ *(BYTE**)(parts_mem[k]+at[q]+8)=points_mem[p++]; *(int*)(parts_mem[k]+at[q]+12)=1; } *(BYTE**)(parts_mem[k]+0x11c+16)=points_mem[p++]; *(int*)(parts_mem[k]+0x11c+20)=2; }
@@ -161,6 +170,7 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
     { float c[3]={.1f,.2f,.3f}; fit_ring(10); gas_disk(c); printf("%d settings changed\n",changes); CHECK(changes>20&&changes<COUNT(changed)); CHECK(*(float*)(parts_mem[0]+0x10)==60&&*(float*)(parts_mem[0]+0x20)==.2f&&*(float*)(parts_mem[1]+0x3c)==6.5f&&*(int*)(parts_mem[1]+0x78)==50); CHECK(*(float*)(parts_mem[2]+0x120)==.2f&&*(float*)(points_mem[9]+20+8)==.2f&&*(float*)(points_mem[1]+4)==6.5f); }
     effect_left=EFFECT_TIME; for(k=0;k<60*23;k++)run_nova(1/60.f); CHECK(changes>0); for(;k<60*25;k++)run_nova(1/60.f); CHECK(!changes&&!memcmp(copy,parts_mem,sizeof copy)&&!memcmp(copy2,points_mem,sizeof copy2));
     /* leaving Free Mode halfway through puts them back too */
+    rock_settings(3.4f); printf("%d settings changed for a rock\n",changes); CHECK(changes>15&&changes<COUNT(changed)&&*(int*)(parts_mem[1]+0x78)==48&&*(float*)(points_mem[9]+8)==.6f&&*(float*)(points_mem[9]+20+8)==.13f); put_effects_back(); CHECK(!memcmp(copy,parts_mem,sizeof copy)&&!memcmp(copy2,points_mem,sizeof copy2)); effect_left=0;
     { float c[3]={.1f,.2f,.3f}; BYTE of=GLOBAL(BYTE,FREE_MODE); fit_ring(10); gas_disk(c); effect_left=9; nova.going=1; GLOBAL(BYTE,FREE_MODE)=0; frame(); CHECK(!changes&&!effect_left&&!nova.going&&!memcmp(copy,parts_mem,sizeof copy)&&!memcmp(copy2,points_mem,sizeof copy2)); GLOBAL(BYTE,FREE_MODE)=of; } }
   { static BYTE pl[0x400]; static const char*nm="neptune"; float c[3]; *(const char**)(pl+8)=nm; gas_colour(pl,c); CHECK(c[2]==1&&c[0]<.4f); *(const char**)(pl+8)="x"; gas_colour(pl,c); CHECK(c[0]==1); *(float*)(pl+AIR_COLOR+4)=.5f; gas_colour(pl,c); CHECK(c[1]==1&&c[0]==0); }
   /* each power gets its own cooldown, and a wait that's already longer is cut */

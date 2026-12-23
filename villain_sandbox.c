@@ -745,7 +745,7 @@ static void play_effect(const char *name, const float *at, float size, unsigned 
 #define RING             ((BYTE *)AT(0xa01018)) /* what kind of part it is */
 #define BITS             ((BYTE *)AT(0xa048c4))
 #define EFFECT_TIME      24.0f          /* 6 s wait, 10 s of ring, then the last gas, and some to spare */
-static struct { const char *effect; int parts, part, offset; BYTE *kind; DWORD old; } changed[48];
+static struct { const char *effect; int parts, part, offset; BYTE *kind; DWORD old; } changed[64];
 static int changes;
 static float effect_left;
 
@@ -777,12 +777,16 @@ static void change(const char *effect, int parts, int part, BYTE *kind, int offs
 static DWORD bits(float value) { DWORD d; memcpy(&d, &value, 4); return d; }
 
 /* A number that can follow a curve: the value, how random it is, then the points (time, value). */
+static void change_curve_of(BYTE *kind, const char *effect, int parts, int part, int offset, float value)
+{
+    BYTE *found = get_part(effect, parts, part, kind);
+    int i, points = found ? *(int *)(found + offset + 12) : 0;
+    change(effect, parts, part, kind, offset, bits(value));
+    for (i = 0; i < points && i < 4; i++) change(effect, parts, part, kind, -((offset + 8) * 1000 + i * 8 + 4), bits(value));
+}
 static void change_curve(const char *effect, int parts, int part, int offset, float value)
 {
-    BYTE *found = get_part(effect, parts, part, BITS);
-    int i, points = found ? *(int *)(found + offset + 12) : 0;
-    change(effect, parts, part, BITS, offset, bits(value));
-    for (i = 0; i < points && i < 4; i++) change(effect, parts, part, BITS, -((offset + 8) * 1000 + i * 8 + 4), bits(value));
+    change_curve_of(BITS, effect, parts, part, offset, value);
 }
 static void change_colour(const char *effect, int parts, int part, int offset, const float *colour)
 {
@@ -870,6 +874,130 @@ static int start_nova(BYTE *scene, BYTE *star)
     return 1;
 }
 
+/* ---- rocky planets. The game breaks these itself: the planet wobbles for 6 s and bursts. This adds
+ * to that: eruptions all over the side you see, faster and faster, then a flash, more sparks and
+ * blasts among the pieces. The game's own pieces get bigger, and their trails hang around and cool from yellow to red. */
+#define GPU_BITS         ((BYTE *)AT(0xa04f84))
+#define ONLY_SPARKS      0x3ff          /* what to skip of COMMON's 11 parts */
+#define ERUPTION         "planetary_explosion_pre"      /* 3 parts: sound, fire, smoke. Made for a city seen from space */
+#define ROCK_END         13.5f
+static struct { int going, count; char planet[64]; float time, next, middle[3], seen_from[3], radius; } rock;
+static void (*do_play)(const char *, const float *, float, unsigned, unsigned) = play_effect;
+
+static int make_unit(float *v);
+static float chance(float low, float high) { return low + (high - low) * rand() / RAND_MAX; }
+
+/* Seconds until the next eruption, and how big it is for a planet of radius 1. */
+static float eruption_gap(float time)
+{
+    float along = time / NOVA_BLAST;
+    if (time >= NOVA_BLAST) return 0.1f + (time - NOVA_BLAST) * 0.04f;
+    return 0.45f - 0.4f * along;
+}
+static float eruption_size(float time)
+{
+    return time < NOVA_BLAST ? 24 + 30 * time / NOVA_BLAST : 54 - 4 * (time - NOVA_BLAST);      /* then embers */
+}
+
+/* Before the burst on the ground, facing the player. After it anywhere among the pieces. */
+static void eruption_place(float time, float *at)
+{
+    float way[3], out = 1.06f, side = 0;          /* just clear of the wobbling ground */
+    int i;
+    do for (i = 0; i < 3; i++) way[i] = chance(-1, 1); while (!make_unit(way));
+    for (i = 0; i < 3; i++) side += way[i] * (rock.seen_from[i] - rock.middle[i]);
+    if (time >= NOVA_BLAST) out = chance(0.2f, 0.8f + (time - NOVA_BLAST) * 0.3f);
+    else if (side < 0) for (i = 0; i < 3; i++) way[i] = -way[i];
+    for (i = 0; i < 3; i++) at[i] = rock.middle[i] + way[i] * out * rock.radius;
+}
+
+static void rock_settings(float radius)
+{
+    static const float hot[3] = {1, 0.6f, 0.3f}, cold[3] = {0.75f, 0.13f, 0.03f}, glare[3] = {0.55f, 0.4f, 0.2f};
+    int part, i;
+    put_effects_back();
+    effect_left = EFFECT_TIME;
+    fit_ring(radius > 6.37f ? radius / 6.37f : 1);
+    for (part = 4; part <= 5; part++) change(COMMON, 11, part, BITS, 0x78, 48);     /* how many, was 30 */
+    change_curve(COMMON, 11, 4, 0x3c, 3);                                           /* half of them stay close, was 12 */
+    change(COMMON, 11, 4, BITS, 0x3c + 4, bits(2));                                 /* speeds that differ, so they fill the space */
+    change(COMMON, 11, 5, BITS, 0x3c + 4, bits(8));
+    for (part = 8; part <= 9; part++) {                                             /* the rocks */
+        change_curve_of(GPU_BITS, COMMON, 11, part, 0x14c, part == 8 ? 0.11f : 0.36f);
+        change(COMMON, 11, part, GPU_BITS, 0x14c + 4, bits(part == 8 ? 0.05f : 0.2f));
+    }
+    for (i = 0; i < 3; i++) {
+        change(WAKE, 1, 0, BITS, -((0x11c + 16) * 1000 + 4 + i * 4), bits(hot[i]));
+        change(WAKE, 1, 0, BITS, -((0x11c + 16) * 1000 + 20 + 4 + i * 4), bits(cold[i]));
+    }
+    change_curve(WAKE, 1, 0, 0xd4, 9);
+    change_colour(COMMON, 11, 6, 0x11c, glare);                                     /* the glare hides less of it */
+}
+
+static void start_rock(BYTE *planet, const float *from)
+{
+    memset(&rock, 0, sizeof rock);
+    memcpy(rock.middle, ((float *(__thiscall *)(void *))AT(0x44b430))(planet), sizeof rock.middle);
+    memcpy(rock.seen_from, from, sizeof rock.seen_from);
+    rock.radius = ((float (__thiscall *)(void *))AT(0x44b500))(planet);
+    if (!(rock.radius > 0)) return;
+    snprintf(rock.planet, sizeof rock.planet, "%s", planet_name(planet));
+    mega->log("rocky planet: %s, radius %.2f", planet_name(planet), rock.radius);
+    rock_settings(rock.radius);
+    do_play(COMMON, rock.middle, rock.radius / 6.37f * 1.8f, 11, ONLY_SPARKS);      /* these wait for the burst by themselves */
+    rock.going = 1;
+}
+
+/* The game restarts soon after the Earth is gone, and then there's a new one. */
+static int rock_is_back(BYTE *scene)
+{
+    List *planets = objects(scene, TYPE_PLANET);
+    unsigned i;
+    for (i = 0; planets && i < planets->count; i++)
+        if (!(planets->items[i][0x1c] & 8) && !strcmp(planet_name(planets->items[i]), rock.planet)) return 1;
+    return 0;
+}
+
+static void run_rock(float seconds)
+{
+    static BYTE __attribute__((aligned(16))) step[0x1000];
+    BYTE *scene;
+    float at[3], white;
+    int made = 0;
+    if (!rock.going || seconds <= 0) return;
+    rock.time += seconds;
+    if (rock.time >= rock.next) {
+        if (!(scene = planet_scene()) || rock_is_back(scene)) {
+            mega->log("the extra blasts stop after %.1f s", rock.time);
+            rock.going = 0;
+            mega->flash(0);
+            return;
+        }
+        step_in(step, scene);
+        for (; rock.time >= rock.next && rock.time < ROCK_END - 0.5f && made < 3; made++) {
+            eruption_place(rock.time, at);
+            do_play(ERUPTION, at, rock.radius * eruption_size(rock.time) * chance(0.7f, 1.4f), 3, 1 | 4);
+            rock.next += eruption_gap(rock.time);
+            rock.count++;
+        }
+        if (made == 3 || rock.time >= ROCK_END - 0.5f) rock.next = rock.time + 0.05f;       /* a slow frame: don't catch up */
+        step_out(step);
+    }
+    white = rock.time < NOVA_BLAST ? 0 : 1.1f - (rock.time - NOVA_BLAST) / 0.45f;
+    if (rock.time < NOVA_BLAST + 2) mega->flash(white > 1 ? 1 : white > 0 ? white : 0);
+    if (rock.time >= ROCK_END) { mega->log("%d extra blasts", rock.count); rock.going = 0; }
+}
+
+/* The game breaks a planet by itself when the build-up on its ground is over. This stands in for that call. */
+#define BREAKS_ROCK      0x7265d0       /* thiscall(planet, seen from, 6) */
+#define GROUND_BREAKS    0x770396
+static void __attribute__((fastcall, force_align_arg_pointer)) my_break_rock(BYTE *planet, void *unused, const float *from, float time)
+{
+    (void)unused;
+    if (GLOBAL(BYTE, FREE_MODE) == 1 && !nova.going && *(int *)(planet + PLANET_KIND) == 0) start_rock(planet, from);
+    ((void (__thiscall *)(void *, const float *, float))AT(BREAKS_ROCK))(planet, from, time);
+}
+
 /* Off the map for good, the way the game does it when a planet explodes. */
 static void remove_object(BYTE *scene, unsigned type, unsigned place)
 {
@@ -955,7 +1083,7 @@ static int break_from_space(BYTE *planet)
     if (!planets || i == planets->count) return 0;
     memcpy(from, scene + 0x2e0, sizeof from);
     step_in(step, scene);
-    ((void (__thiscall *)(void *, const float *, float))AT(0x7265d0))(planet, from, 6);
+    my_break_rock(planet, NULL, from, 6);
     step_out(step);
     return 1;
 }
@@ -1233,7 +1361,8 @@ static void leave_free_mode(void)
         mega->log("left Free Mode, explosions are normal again");
     }
     effect_left = 0;
-    nova.going = 0;
+    if (rock.going) mega->flash(0);
+    nova.going = rock.going = 0;
     breaking_until = 0;
     charge = 0;
 }
@@ -1278,6 +1407,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     }
     watch_restart(player);
     run_nova(seconds);
+    run_rock(seconds);
     do_jobs();
     run_push(player);
     watch_game(player, before);
@@ -1934,6 +2064,7 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
     if (!connect_menu()) mega->log("Free Mode may stay locked until a menu is opened and closed");
     if (!connect_blast()) mega->log("multishot doesn't work for the blasts");
     if (!connect_beams()) mega->log("multishot doesn't work for heat vision");
+    if (!change_call(GROUND_BREAKS, BREAKS_ROCK, my_break_rock)) mega->log("the Earth explodes the way it always did");
     if (!connect_balls()) mega->log("several megatons will look like one in the air");
     mega->on_frame(frame);
     return 1;
