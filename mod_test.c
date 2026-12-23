@@ -30,6 +30,7 @@ static int steps; static void fake_in(BYTE*a,BYTE*b){ (void)a; CHECK(b==outer||b
 static int far_breaks; static int fake_break(BYTE*p){ (void)p; far_breaks++; return 1; }
 static void __thiscall fake_shot(BYTE*s,float d){ float*a=(float*)(s+SHOT_AT),*w=(float*)(s+SHOT_WAY); int i; for(i=0;i<3;i++)a[i]+=w[i]*25000*d; *(float*)(s+SHOT_GONE)+=25000*d; if(shot_ends&&a[1]<=0){ s[SHOT_LANDED]=1; if(shot_ends==2)*(float*)(subs+BLAST_ENDS)=*(float*)(game_app+GAME_TIME)+21.5f; } }
 static void fire(BYTE*s,int n,float held,float y){ float*w=(float*)(s+SHOT_WAY); memset(s,0,0x280); *(int*)(s+SHOT_KIND)=1; *(int*)(s+SHOT_NUMBER)=n; *(float*)(s+SHOT_AT+4)=4557; w[0]=.6f; w[1]=y; *(float*)(s+SHOT_SPEED)=25000; *(float*)(s+SHOT_RANGE)=50000; charge=held; for(n=0;n<200&&!s[SHOT_LANDED]&&!(s[0x1c]&8);n++)my_shot_update(s,NULL,1/60.f); }
+static void ready_shot(BYTE*s,int n,float y){ float*w=(float*)(s+SHOT_WAY); memset(s,0,0x280); *(int*)(s+SHOT_KIND)=1; *(int*)(s+SHOT_NUMBER)=n; *(float*)(s+SHOT_AT+4)=4557; w[0]=.6f; w[1]=y; *(float*)(s+SHOT_SPEED)=25000; *(float*)(s+SHOT_RANGE)=50000; }
 static void __thiscall fake_player(BYTE*p,float d){ (void)p;(void)d; }
 static int shot_sets, shot_news; static BYTE shots3[9][0x280], cam3[0x300]; static float shot_ats[9][3];
 static void t_set_up(BYTE*s,const float*at,const float*way,void*owner,int kind,float size) { CHECK(owner==cam3&&size==.05f&&(kind>=0&&kind<=2)&&shot_sets<9); memcpy(shot_ats[shot_sets],at,12); memcpy(s+SHOT_WAY,way,12); make_unit((float*)(s+SHOT_WAY)); shot_sets++; }
@@ -115,6 +116,13 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
     { static BYTE mars[0x400]; *(void**)(pl+NEAR_PLANET)=mars; GLOBAL(void*,DEFORMER)=pl; shot_ends=0; fire(s,8,31,.8f); CHECK(blasts==2&&far_breaks==2&&(s[0x1c]&8)); breaking_until=0;
       pl[IN_SPACE]=1; *(float*)(mars+0x64)=90000; fire(s,9,31,-.9f); CHECK(far_breaks==2); fire(s,10,31,.9f); CHECK(far_breaks==3); breaking_until=0; fire(s,11,8,.9f); CHECK(far_breaks==3); pl[IN_SPACE]=0;
       *(void**)(pl+NEAR_PLANET)=NULL; fire(s,12,31,-.9f); CHECK(blasts==2&&far_breaks==3); CHECK(!strcmp(planet_name(NULL),"none")&&!strcmp(class_name(NULL),"nothing")); }
+    /* several in the air at once: each is looked at once, and keeps its own part */
+    { static BYTE a[0x280],b[0x280],c[0x280]; int n,was=next_flight,fb=far_breaks,boom=blasts; *(void**)(pl+NEAR_PLANET)=pl; GLOBAL(void*,DEFORMER)=pl; shot_ends=0; breaking_until=0;
+      ready_shot(a,20,-.9f); charge=8; my_shot_update(a,NULL,1/600.f); ready_shot(b,21,-.9f); charge=31; my_shot_update(b,NULL,1/600.f); CHECK(!a[SHOT_BREAKER]&&b[SHOT_BREAKER]);
+      charge=31; for(n=0;n<30;n++){ my_shot_update(a,NULL,1/600.f); my_shot_update(b,NULL,1/600.f); } CHECK(next_flight==was+2&&charge==31&&!a[SHOT_BREAKER]&&b[SHOT_BREAKER]);      /* charging the next one changes neither */
+      ready_shot(c,22,-.9f); my_shot_update(c,NULL,1/600.f); CHECK(c[SHOT_BREAKER]&&next_flight==was+3);
+      for(n=0;n<600;n++){ BYTE*all[3]={a,b,c}; int q; for(q=0;q<3;q++) if(!all[q][SHOT_LANDED]&&!(all[q][0x1c]&8)) my_shot_update(all[q],NULL,1/600.f); }
+      CHECK(blasts==boom+1&&far_breaks==fb&&(b[0x1c]&8)&&!(a[0x1c]&8)&&!(c[0x1c]&8)&&!c[SHOT_BREAKER]&&next_flight==was+3); }
     GLOBAL(BYTE*,EARTH)=oe; breaking_until=0; message[0]=0; message_until=0; GLOBAL(BYTE*,PLAYER)=old; GLOBAL(BYTE,FREE_MODE)=of; charge=0; }
   /* the supernova: smooth, grows, white before the star goes, clear at the end */
   { float s,l,w,ps=1,pw=0,t; for(t=0;t<9.1f;t+=1/60.f){ nova_look(t,&s,&l,&w); CHECK(s>.9f&&s<1.75f&&l>.4f&&l<5&&w>=0&&w<=1); CHECK(fabs(s-ps)<.04f&&fabs(w-pw)<.05f); ps=s; pw=w; if(t>=NOVA_BLAST&&t<NOVA_BLAST+.3f)CHECK(w==1); } CHECK(w==0); }
@@ -130,12 +138,17 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
     p=0; for(k=1;k<3;k++){ static const int at[]={0x28,0x3c,0xd4,0x14c}; int q; for(q=0;q<4;q++){ *(BYTE**)(parts_mem[k]+at[q]+8)=points_mem[p++]; *(int*)(parts_mem[k]+at[q]+12)=1; } *(BYTE**)(parts_mem[k]+0x11c+16)=points_mem[p++]; *(int*)(parts_mem[k]+0x11c+20)=2; }
     memcpy(copy,parts_mem,sizeof copy); memcpy(copy2,points_mem,sizeof copy2);
     { float c[3]={.1f,.2f,.3f}; fit_ring(10); gas_disk(c); printf("%d settings changed\n",changes); CHECK(changes>20&&changes<COUNT(changed)); CHECK(*(float*)(parts_mem[0]+0x10)==60&&*(float*)(parts_mem[0]+0x20)==.2f&&*(float*)(parts_mem[1]+0x3c)==6.5f&&*(int*)(parts_mem[1]+0x78)==50); CHECK(*(float*)(parts_mem[2]+0x120)==.2f&&*(float*)(points_mem[9]+20+8)==.2f&&*(float*)(points_mem[1]+4)==6.5f); }
-    effect_left=EFFECT_TIME; for(k=0;k<60*23;k++)run_nova(1/60.f); CHECK(changes>0); for(;k<60*25;k++)run_nova(1/60.f); CHECK(!changes&&!memcmp(copy,parts_mem,sizeof copy)&&!memcmp(copy2,points_mem,sizeof copy2)); }
+    effect_left=EFFECT_TIME; for(k=0;k<60*23;k++)run_nova(1/60.f); CHECK(changes>0); for(;k<60*25;k++)run_nova(1/60.f); CHECK(!changes&&!memcmp(copy,parts_mem,sizeof copy)&&!memcmp(copy2,points_mem,sizeof copy2));
+    /* leaving Free Mode halfway through puts them back too */
+    { float c[3]={.1f,.2f,.3f}; BYTE of=GLOBAL(BYTE,FREE_MODE); fit_ring(10); gas_disk(c); effect_left=9; nova.going=1; GLOBAL(BYTE,FREE_MODE)=0; frame(); CHECK(!changes&&!effect_left&&!nova.going&&!memcmp(copy,parts_mem,sizeof copy)&&!memcmp(copy2,points_mem,sizeof copy2)); GLOBAL(BYTE,FREE_MODE)=of; } }
   { static BYTE pl[0x400]; static const char*nm="neptune"; float c[3]; *(const char**)(pl+8)=nm; gas_colour(pl,c); CHECK(c[2]==1&&c[0]<.4f); *(const char**)(pl+8)="x"; gas_colour(pl,c); CHECK(c[0]==1); *(float*)(pl+AIR_COLOR+4)=.5f; gas_colour(pl,c); CHECK(c[1]==1&&c[0]==0); }
   /* each power gets its own cooldown, and a wait that's already longer is cut */
   { static BYTE pl[0x1000]; BYTE*old=GLOBAL(BYTE*,PLAYER); BYTE of=GLOBAL(BYTE,FREE_MODE); UpdateFn ou=real_update; float*l=(float*)(pl+RELOAD_LEFT),*g=&GLOBAL(float,POWER_RELOADS); CHECK(g[0]==45&&g[1]==45&&g[2]==45);
     GLOBAL(BYTE*,PLAYER)=pl; GLOBAL(BYTE,FREE_MODE)=1; real_update=fake_player; *(int*)(subs+RESTART_IN)=-1; reload[0]=6; reload[1]=0; reload[2]=2; l[0]=l[1]=l[2]=45; my_update(pl,NULL,1/60.f);
-    CHECK(g[0]==45&&g[1]==.1f&&g[2]==2); CHECK(l[0]==45&&l[1]==.1f&&l[2]==2); reload[1]=reload[2]=6; l[0]=0; my_update(pl,NULL,1/60.f); CHECK(g[1]==45&&g[2]==45); enemy_count=0; message[0]=0; message_until=0; GLOBAL(BYTE*,PLAYER)=old; GLOBAL(BYTE,FREE_MODE)=of; real_update=ou; }
+    CHECK(g[0]==45&&g[1]==.1f&&g[2]==2); CHECK(l[0]==45&&l[1]==.1f&&l[2]==2); reload[1]=reload[2]=6; l[0]=0; my_update(pl,NULL,1/60.f); CHECK(g[1]==45&&g[2]==45);
+    /* a mission gets the game's own cooldowns, whether the menu or the mission comes first; Free Mode gets the chosen ones again */
+    { int way; for(way=0;way<2;way++){ reload[0]=0; reload[1]=1; reload[2]=7; GLOBAL(BYTE,FREE_MODE)=1; my_update(pl,NULL,1/60.f); my_update(pl,NULL,1/60.f); CHECK(g[0]==.1f&&g[1]==1&&g[2]==90); GLOBAL(BYTE,FREE_MODE)=0; if(way) frame(); else my_update(pl,NULL,1/60.f); CHECK(g[0]==45&&g[1]==45&&g[2]==45&&!reloads_changed); } reload[0]=reload[1]=reload[2]=6; }
+    enemy_count=0; message[0]=0; message_until=0; GLOBAL(BYTE*,PLAYER)=old; GLOBAL(BYTE,FREE_MODE)=of; real_update=ou; }
   /* the restart notice */
   { static BYTE pl[0x1000]; int*ti=(int*)(subs+RESTART_IN); float*tf=(float*)ti; pl[CASUALTIES_COUNT]=1; *ti=-1; watch_restart(pl); CHECK(!pl[CASUALTIES_COUNT]&&!message[0]&&*ti==-1);
     *tf=15; watch_restart(pl); CHECK(*ti==-1&&!message[0]); *tf=20; watch_restart(pl); CHECK(*ti==-1); *tf=6; watch_restart(pl); CHECK(*ti==-1);

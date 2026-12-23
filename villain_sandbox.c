@@ -1074,7 +1074,7 @@ static int breaking_up(void)
     return left > 20.8f && left < 22;
 }
 
-static int extra_megatons[32], next_extra;      /* the numbers of the last ones multishot made */
+static int extra_megatons[256], next_extra;      /* the numbers of the last ones multishot made */
 
 static int is_extra(int number)
 {
@@ -1083,10 +1083,21 @@ static int is_extra(int number)
     return 0;
 }
 
+/* What's known about each of the player's megatons in the air. The game never gives a number twice. */
+typedef struct { int number, breaker, low; float limit; } Flight;       /* number is one too high, 0 is unused */
+static Flight flights[64];
+static int next_flight;
+
+static Flight *flight_of(int number)
+{
+    int i;
+    for (i = 0; i < COUNT(flights); i++) if (flights[i].number == number + 1) return &flights[i];
+    return NULL;
+}
+
 static void __attribute__((fastcall, force_align_arg_pointer)) my_shot_update(BYTE *shot, void *unused, float seconds)
 {
-    static int last = -1, breaker = -1, low;
-    static float limit;
+    Flight *flight;
     int number = *(int *)(shot + SHOT_NUMBER), landed;
     float *way = (float *)(shot + SHOT_WAY), *at = (float *)(shot + SHOT_AT), before[3];
     BYTE *player = GLOBAL(BYTE *, PLAYER);
@@ -1095,46 +1106,52 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_shot_update(BY
         real_shot_update(shot, seconds);
         return;
     }
-    if (number != last) {
+    flight = flight_of(number);
+    if (!flight) {
         int ready = charge > PLANET_HOLD, ground = *(void **)(player + NEAR_PLANET) != NULL;
         BYTE *planet = *(BYTE **)(player + NEAR_PLANET);
         /* on the Earth the ground is below; near other planets the shot goes where it's aimed */
         int on_earth = planet && planet == GLOBAL(BYTE *, EARTH) && at[1] > -1000 && at[1] < 60000;
-        last = number;
+        flight = &flights[next_flight++ % COUNT(flights)];
+        memset(flight, 0, sizeof *flight);
+        flight->number = number + 1;
         mega->log("megaton leaves %.0f %.0f %.0f, aimed %.2f %.2f %.2f, held %.1f, planet breaker: %s (game says %d, planet %s, bent ground %d)",
                   at[0], at[1], at[2], way[0], way[1], way[2], charge, ready ? "yes" : "no", shot[SHOT_BREAKER], planet_name(planet), GLOBAL(void *, DEFORMER) != NULL);
         charge = 0;
         if (doomed()) {
             shot[SHOT_BREAKER] = 0;                 /* once is enough for one planet */
         } else if (ready && ground && !on_earth && aimed_at(player, planet, at, way)) {
-            breaker = number;
-            low = 0;
-            limit = 25000;                          /* one second of flight */
+            flight->breaker = 1;
+            flight->limit = 25000;                          /* one second of flight */
         } else if (ready && on_earth && way[1] < 0.2f) {
             float *velocity = (float *)(shot + SHOT_VELOCITY);
-            breaker = number;
-            low = 1;
+            flight->breaker = flight->low = 1;
             way[0] = way[2] = velocity[0] = velocity[2] = 0;
             way[1] = -1;
             velocity[1] = -*(float *)(shot + SHOT_SPEED);
             shot[SHOT_BREAKER] = 1;
-            limit = (at[1] > 0 ? at[1] : 0) + 5000;
-            if (*(float *)(shot + SHOT_RANGE) < limit + 5000) *(float *)(shot + SHOT_RANGE) = limit + 5000;
+            flight->limit = (at[1] > 0 ? at[1] : 0) + 5000;
+            if (*(float *)(shot + SHOT_RANGE) < flight->limit + 5000) *(float *)(shot + SHOT_RANGE) = flight->limit + 5000;
         } else if (ready) {
             say(on_earth ? "Aim at the ground to break the planet" : ground ? "Aim at the planet to break it" : "No planet close enough to break");
         }
+    }
+    if (flight->breaker && doomed()) {              /* another one got there first */
+        flight->breaker = 0;
+        shot[SHOT_BREAKER] = 0;
+        mega->log("a second planet breaker is an ordinary megaton now");
     }
     memcpy(before, at, sizeof before);
     real_shot_update(shot, seconds);
     landed = shot[SHOT_LANDED] || (shot[0x1c] & 8);
     if (landed) mega->log("megaton ended near %.0f %.0f %.0f after %.0f, hit %s", before[0], before[1], before[2],
                           *(float *)(shot + SHOT_GONE), class_name(*(BYTE **)(shot + SHOT_HIT)));
-    if (number != breaker || (!landed && *(float *)(shot + SHOT_GONE) < limit)) return;
-    breaker = -1;
+    if (!flight->breaker || (!landed && *(float *)(shot + SHOT_GONE) < flight->limit)) return;
+    flight->breaker = 0;
     breaking_until = GetTickCount() + 10000;
     if (breaking_up()) {
         mega->log("the game is breaking up the planet");
-    } else if (*(void **)(player + NEAR_PLANET) && (!low || !GLOBAL(void *, DEFORMER))) {
+    } else if (*(void **)(player + NEAR_PLANET) && (!flight->low || !GLOBAL(void *, DEFORMER))) {
         BYTE *planet = *(BYTE **)(player + NEAR_PLANET);
         mega->log("breaking %s from space", planet_name(planet));
         shot[SHOT_LANDED] = 1;
@@ -1200,6 +1217,26 @@ static void watch_game(BYTE *player, float before)
 }
 
 static UpdateFn real_update;
+static float normal_reloads[COUNT(powers)];
+static int reloads_changed;
+
+/* The missions use the same cooldowns and explosions, so they get the game's own back. */
+static void leave_free_mode(void)
+{
+    if (reloads_changed) {
+        memcpy(&GLOBAL(float, POWER_RELOADS), normal_reloads, sizeof normal_reloads);
+        reloads_changed = 0;
+        mega->log("left Free Mode, cooldowns are normal again");
+    }
+    if (changes) {
+        put_effects_back();
+        mega->log("left Free Mode, explosions are normal again");
+    }
+    effect_left = 0;
+    nova.going = 0;
+    breaking_until = 0;
+    charge = 0;
+}
 
 /* What the extra charge should be, given the time held before and after one
  * step of the game. Kept apart from the rest so it can be tested. */
@@ -1221,10 +1258,15 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     float before = *(float *)(player + HOLD), after;
     int i;
     (void)unused;
+    if (!in_free_mode()) leave_free_mode();
     real_update(player, seconds);
     if (player != GLOBAL(BYTE *, PLAYER)) return;
     if (!in_free_mode()) return;
     if (seconds > 0) last_update = GetTickCount();
+    if (!reloads_changed) {
+        memcpy(normal_reloads, &GLOBAL(float, POWER_RELOADS), sizeof normal_reloads);
+        reloads_changed = 1;
+    }
     after = *(float *)(player + HOLD);
     *(float *)(player + HOLD) = charged(before, after, speeds[speed]);
     for (i = 0; i < COUNT(powers); i++) {
@@ -1366,7 +1408,10 @@ static void frame(void)
     int playing, i;
     GLOBAL(BYTE, FREE_UNLOCKED) = 1;
     playing = last_update && GetTickCount() - last_update < 300 && in_free_mode();
-    if (push.planet[0] && !in_free_mode()) push.planet[0] = 0;      /* a pause only delays it */
+    if (!in_free_mode()) {                  /* not for a pause, that only delays things */
+        push.planet[0] = 0;
+        leave_free_mode();
+    }
     if (playing != was_playing) {
         was_playing = playing;
         if (!playing) mega->flash(0);       /* a supernova carries on after a pause */
