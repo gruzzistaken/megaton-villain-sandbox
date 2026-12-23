@@ -22,7 +22,7 @@ static BYTE ufo_mem[3][0x700],*ufos_o[1],*ufos_i[2],*sub_items[1];
 static int built; static int __attribute__((thiscall)) fake_menu(void*self,int a){ built=self==(void*)0x1234&&a==77&&GLOBAL(BYTE,FREE_UNLOCKED)==1; return 42; }
 static const char*gone=""; static int fake_gone(const char*n){ return !strcmp(n,gone); }
 static BYTE place_mem[3][0x100],*kids[4]; static float put[3]; static BYTE*seen_scene;
-static BYTE*fake_place(const char*n,const char*p,float*w,float d){ BYTE*q=place_mem[2]; CHECK(!strcmp(p,!strncmp(n,"go_galaxy_",10)?"universe":strncmp(n,"go_",3)?"earth":n+3)&&d==0); *(const char**)(q+8)=strdup(n); memcpy(put,w,12); seen_scene=GLOBAL(BYTE*,CURRENT_SCENE); kids[1]=q; *(int*)(place_mem[0]+0x78)=2; return q; }
+static BYTE*fake_place(const char*n,const char*p,float*w,float d){ BYTE*q=place_mem[2]; if(!strcmp(n,"go_nowhere")){ CHECK(!strcmp(p,"universe")&&GLOBAL(BYTE*,CURRENT_SCENE)==outer); return NULL; } CHECK(!strcmp(p,!strncmp(n,"go_galaxy_",10)?"universe":strncmp(n,"go_",3)?"earth":n+3)&&d==0); *(const char**)(q+8)=strdup(n); memcpy(put,w,12); seen_scene=GLOBAL(BYTE*,CURRENT_SCENE); kids[1]=q; *(int*)(place_mem[0]+0x78)=2; return q; }
 static int runs,deep=1; static char order[64]; static void fake_run(const char*s){ if(strlen(order)<60)strcat(order,strstr(s,"CloseUfoGroup")?"|":strstr(s,"SpawnObject")?"S":"."); if(++runs<50){ do_jobs(); if(deep)do_jobs_once(); } }
 static int blasts,shot_ends; static float blast_at[3]; static void fake_blast(const float*a,const float*w){ blasts++; memcpy(blast_at,a,12); CHECK(w[1]==-1); }
 static BYTE parts_mem[3][0x200],points_mem[10][64]; static BYTE*fake_part(const char*e,int n,int p,BYTE*k){ (void)n; (void)k; return !strcmp(e,WAKE)?parts_mem[2]:p==1?parts_mem[0]:parts_mem[1]; }
@@ -192,6 +192,18 @@ static void test_trip(void)
     message[0]=0; message_until=0; run_trip(pl); li[11].count=0; li[13].count=0; GLOBAL(int,TYPE_STARS)=olds; GLOBAL(int,TYPE_PLANET)=oldp; do_refresh=refresh_planet;
 }
 
+/* travelling away from scenes that aren't on the map, and a trip that never ends */
+static int went; static void __thiscall fake_step(BYTE*a,float t){ (void)a; CHECK(t==.5f); went++; }
+static BYTE*seen_place[2]; static void look_run(const char*t){ (void)t; seen_place[0]=*(BYTE**)(((BYTE*)lists_o[GLOBAL(int,TYPE_SUBSCENE)].items[0])+SCENE_PLACE); went++; }
+static void test_travel(void)
+{
+    static BYTE pl[0x1000]; BYTE*old=GLOBAL(BYTE*,PLAYER),**to=(BYTE**)(pl+GOING_TO);
+    real_travel_step=fake_step; GLOBAL(BYTE*,PLAYER)=pl; memset(&travel,0,sizeof travel);
+    CHECK(change_call(TRAVEL_STEP,UPDATE_SCENE,my_travel_step)); CHECK(!change_call(TRAVEL_STEP,UPDATE_SCENE,my_travel_step));
+    *to=pl; my_travel_step(pl,.5f); my_travel_step(pl,.5f); CHECK(went==2&&*to==pl&&travel.steps==2); travel.start-=TRAVEL_TIME+100; my_travel_step(pl,.5f); CHECK(!*to&&travel.gave_up&&!travel.steps);
+    travel.gave_up=0; *to=pl; my_travel_step(pl,.5f); travel.start-=TRAVEL_TIME+100; travel.last-=4000; my_travel_step(pl,.5f); CHECK(*to==pl&&!travel.gave_up); *to=NULL; my_travel_step(pl,.5f); CHECK(!travel.steps&&!travel.gave_up); GLOBAL(BYTE*,PLAYER)=old; went=0;
+}
+
 static int nearest_calls; static void __cdecl fake_nearest(void){ nearest_calls++; }
 static void test_light(void)
 {
@@ -206,7 +218,7 @@ static void test_light(void)
 }
 
 int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_game(v[1])){puts("could not map the game");return 1;} printf("game code mapped at %p\n",base); mega=&t_api;
-  CHECK(right_game()); test_light(); test_trip(); test_cutter(); test_blast(); test_beams(); test_balls();
+  CHECK(right_game()); test_light(); test_trip(); test_travel(); test_cutter(); test_blast(); test_beams(); test_balls();
   /* the reader, with the game's code */
   { Reader r={{(char*)AT(EMPTY_TEXT),1,1},NULL,0,-1}; const char*s="  // note\n  CScriptX { }"; 
     ((void(__thiscall*)(Reader*,const char*,unsigned,const char*))AT(0x82f9b0))(&r,s,strlen(s),NULL); CHECK(r.length==strlen(s)); CHECK(r.position==0); CHECK(r.data&&!strcmp(r.data,s));
@@ -324,9 +336,10 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
       const char**named=(const char**)(place_mem[2]+8),*was=*named; GLOBAL(int,TYPE_GALAXIES)=13; lists_o[13].items=spaces; lists_o[13].count=1; for(k=0;k<2;k++){ *(BYTE**)(space+0x238+k*4)=cloud[k]; *(BYTE**)(cloud[k]+0x294)=part_of[k]; *(float**)(cloud[k]+0x1c)=k?near_ones:far_ones; *(int*)(cloud[k]+0x20)=*(int*)(part_of[k]+0x10)=k?3:2; }
       seen_scene=NULL; for(k=0;k<300;k++){ float at[3]; CHECK(random_galaxy(at)); seen[at[0]==0&&at[1]==40?0:at[0]==-52&&at[1]==-546?1:at[0]==248?2:99]++; } CHECK(seen[0]>40&&seen[1]>40&&seen[2]>40);
       run_commands=fake_run; runs=0; order[0]=0; make_galaxy_place(nm,sizeof nm,0); CHECK(!strcmp(nm,"go_galaxy_0")&&seen_scene==outer&&GLOBAL(BYTE*,CURRENT_SCENE)==inner&&GLOBAL(BYTE*,LAST_PLACE)==inner); CHECK((put[0]==-4.5f&&put[1]==42&&put[2]==10)||(put[0]==-56.5f&&put[1]==-544)||(put[0]==243.5f&&put[1]==356));
-      make_galaxy_place(nm,sizeof nm,0); CHECK(!strcmp(nm,"go_galaxy_1")); make_galaxy_place(nm,sizeof nm,1); CHECK(!strcmp(nm,"go_galaxy_2")&&((put[0]==-.5f&&put[1]==40.03f)||(put[0]==-52.5f)||(put[0]==247.5f))); strcpy(want_city,ANY_PLANET); do_jobs(); CHECK(runs==1&&trip_next==TRIP_STAR&&!want_city[0]); trip_next=0; runs=0; order[0]=0;
+      make_galaxy_place(nm,sizeof nm,0); CHECK(!strcmp(nm,"go_galaxy_1")); make_galaxy_place(nm,sizeof nm,1); CHECK(!strcmp(nm,"go_galaxy_2")&&((put[0]==-.08f&&put[1]==40.02f)||(put[0]==-52.08f)||(put[0]==247.92f))); strcpy(want_city,ANY_PLANET); do_jobs(); CHECK(runs==1&&trip_next==TRIP_STAR&&!want_city[0]); trip_next=0; runs=0; order[0]=0;
       lists_o[13].count=0; strcpy(want_city,GALAXY); do_jobs(); CHECK(!runs&&!want_city[0]&&strstr(message,"find a galaxy")); message[0]=0; message_until=0; order[0]=0;
       lists_o[13]=oldl; GLOBAL(int,TYPE_GALAXIES)=oldt; *named=was; }
+    { BYTE**mine=(BYTE**)((BYTE*)lists_o[GLOBAL(int,TYPE_SUBSCENE)].items[0]+SCENE_PLACE),*was=*mine; const char**named=(const char**)(place_mem[2]+8),*wn=*named; *named=NOWHERE; *mine=NULL; run_commands=look_run; went=0; { CHECK(nowhere()==place_mem[2]); CHECK(fill_places(NULL,place_mem[2])>=1&&*mine==place_mem[2]); CHECK(fill_places(place_mem[2],NULL)>=1&&!*mine); } strcpy(want_city,"earth"); do_jobs(); CHECK(went==1&&seen_place[0]==place_mem[2]&&!*mine&&!want_city[0]); *named=wn; *mine=was; }
     run_commands=fake_run; strcpy(want_city,"klerksdorp"); do_jobs(); CHECK(runs==1&&!want_city[0]); runs=0; want_spawn=1; do_jobs(); CHECK(!strcmp(order+1,".S")&&!want_spawn); order[0]=0; enemy=1; want_spawn=3; do_jobs(); CHECK(!strcmp(order,".SSS")); order[0]=0; for(enemy=0;strcmp(enemies[enemy].name,"Delusion");enemy++); want_spawn=2; deep=0; do_jobs(); CHECK(!strcmp(order,".S")&&want_spawn==1); do_jobs(); CHECK(!strcmp(order,".S.S")&&!want_spawn); enemy=0; fighting=0; runs=0; want_clear=1; do_jobs(); CHECK(runs==1&&!want_clear); run_commands=run; clear_check=0; message_until=0; }
   /* charge */
   { float h=0,d=1/60.f; int n=0; while(h<=FULL_HOLD&&n<9999){h=charged(h,h+d,1);n++;} CHECK(n>=90&&n<=92); h=0;n=0; while(h<=FULL_HOLD&&n<9999){h=charged(h,h+d,3);n++;} CHECK(n>=30&&n<=31); h=0;n=0; while(h<=FULL_HOLD&&n<9999){h=charged(h,h+d,.25f);n++;} CHECK(n>=360&&n<=363); CHECK(charged(1.6f,0,3)==0); h=1.6f;n=0; while(h<=PLANET_HOLD&&n<9999){h=charged(h,h+d,50);n++;} CHECK(n>=168&&n<=174); h=1.6f;n=0; while(h<=PLANET_HOLD&&n<9999){h=charged(h,h+d,1);n++;} CHECK(n>=1700&&n<=1708); CHECK(charged(-1e30f,-1e30f,3)<0); }

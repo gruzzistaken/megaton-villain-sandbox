@@ -463,7 +463,9 @@ static int random_galaxy(float *at)
 /* A spot from where you see all of a galaxy: they are about 1.7 in radius, and you arrive looking along x. */
 #define GALAXY_BACK   4.5f
 #define GALAXY_UP     2.0f
-/* Or, for a trip that goes on from there, among its stars. */
+/* Or, for a trip that goes on from there, among its stars. The game only lets you in where a galaxy's disc is: within 3 of the
+ * middle, but only 0.2 above or below it, and every disc is tilted another way. So this stays close enough for any tilt. */
+static float trip_galaxy[3];
 static int make_galaxy_place(char *name, size_t size, int inside)
 {
     static int made;
@@ -471,7 +473,8 @@ static int make_galaxy_place(char *name, size_t size, int inside)
     float at[3], where[3];
     snprintf(name, size, "go_galaxy_%d", made);
     if (!find_place("universe") || !random_galaxy(at)) return 0;
-    where[0] = at[0] - (inside ? 0.5f : GALAXY_BACK); where[1] = at[1] + (inside ? 0.03f : GALAXY_UP); where[2] = at[2] + (inside ? 0.3f : 0);
+    where[0] = at[0] - (inside ? 0.08f : GALAXY_BACK); where[1] = at[1] + (inside ? 0.02f : GALAXY_UP); where[2] = at[2] + (inside ? 0.05f : 0);
+    memcpy(trip_galaxy, at, sizeof trip_galaxy);
     scene = GLOBAL(BYTE *, CURRENT_SCENE);
     last = GLOBAL(BYTE *, LAST_PLACE);
     GLOBAL(BYTE *, CURRENT_SCENE) = first_scene();
@@ -535,6 +538,68 @@ static int tidy_groups(void)
     return cut;
 }
 
+/* Every scene knows which place on the map it is. The scenes inside other galaxies aren't on the map and have none, and the
+ * game doesn't check for that when you travel away from one: it reads the missing place. So for as long as the trip takes,
+ * those scenes get a place that's far from everything. */
+#define SCENE_PLACE   0x328
+#define NOWHERE       "go_nowhere"
+static int fill_places(BYTE *from, BYTE *to)
+{
+    BYTE *scene;
+    int depth = 0, n = 0;
+    for (scene = first_scene(); scene && depth < 16; scene = inner_scene(scene), depth++) {
+        List *list = objects(scene, TYPE_SUBSCENE);
+        if (!list || !list->count || *(BYTE **)(list->items[0] + SCENE_PLACE) != from) continue;
+        *(BYTE **)(list->items[0] + SCENE_PLACE) = to;
+        n++;
+    }
+    return n;
+}
+
+static BYTE *nowhere(void)
+{
+    static float where[3] = {0, -90000, 0};
+    BYTE *scene, *last, *place = find_place(NOWHERE);
+    if (place || !first_scene() || !find_place("universe")) return place;
+    scene = GLOBAL(BYTE *, CURRENT_SCENE);
+    last = GLOBAL(BYTE *, LAST_PLACE);
+    GLOBAL(BYTE *, CURRENT_SCENE) = first_scene();
+    add_place(NOWHERE, "universe", where, 0.0f);
+    GLOBAL(BYTE *, CURRENT_SCENE) = scene;
+    GLOBAL(BYTE *, LAST_PLACE) = last;
+    return find_place(NOWHERE);
+}
+
+/* While you travel the game updates everything again and again until you're there. If that never happens it would hang, so
+ * after a while the trip is called off, the way the game marks one as finished. */
+#define TRAVEL_STEP   0x5a8064
+#define UPDATE_SCENE  0x884fe0
+#define GOING_TO      0x3d8
+#define TRAVEL_TIME   8000
+static void (__thiscall *real_travel_step)(BYTE *, float);
+static struct { DWORD start, last; int steps, gave_up; } travel;
+static void __thiscall my_travel_step(BYTE *scene, float time)
+{
+    BYTE *player = GLOBAL(BYTE *, PLAYER);
+    DWORD now;
+    real_travel_step(scene, time);
+    now = GetTickCount();
+    if (!travel.steps || now - travel.last > 3000) { travel.start = now; travel.steps = 0; }
+    travel.last = now;
+    travel.steps++;
+    if (!player || !*(BYTE **)(player + GOING_TO)) { travel.steps = 0; return; }
+    if (now - travel.start > TRAVEL_TIME) {
+        float *at = (float *)(player + 0x194);
+        BYTE *here = first_scene();
+        int depth = 0;
+        while (here && here != *(BYTE **)(player + 0x610) && depth < 16) { here = inner_scene(here); depth++; }
+        mega->log("called the trip off after %d steps, you are at %.2f %.2f %.2f in scene %d", travel.steps, at[0], at[1], at[2], here ? depth : -1);
+        *(BYTE **)(player + GOING_TO) = NULL;
+        travel.steps = 0;
+        travel.gave_up = 1;
+    }
+}
+
 static void stop_breaking(void);
 static int trip_next;                   /* what the trip to a random planet waits for, see run_trip */
 static void do_jobs_once(void)
@@ -566,8 +631,16 @@ static void do_jobs_once(void)
         if (ready) {
             mega->log("going to %s", city);
             stop_breaking();
-            run_commands(text);
+            {
+                BYTE *fake = nowhere();
+                int n = fake ? fill_places(NULL, fake) : 0;
+                if (n) mega->log("%d scenes here aren't on the map", n);
+                travel.gave_up = travel.steps = 0;
+                run_commands(text);
+                if (fake) fill_places(fake, NULL);
+            }
             mega->log("travel done");
+            if (travel.gave_up) { trip_next = 0; say("Couldn't get there. Try again"); }
         } else {
             mega->log("could not find %s on the map", city);
             say(!strncmp(city, "go_galaxy", 9) ? "Couldn't find a galaxy" : planet || is_destroyed("earth") ? "It isn't there any more" : "The game can't find that city");
@@ -3024,9 +3097,9 @@ static void run_trip(BYTE *player)
     if (!trip_next || push.planet[0]) { stage = rounds = 0; return; }
     if (trip_next != stage) { stage = trip_next; start = now; tries = 0; }
     if (!scene || now - start < 300) return;
-    if (now - start > 6000) {
+    if (now - start > 10000) {
         List *stars = objects(scene, TYPE_STARS), *planets = objects(scene, TYPE_PLANET);
-        mega->log("the trip stopped at step %d, you are at %.2f %.2f %.2f, %u star clouds, %u planets", stage, at[0], at[1], at[2], stars ? stars->count : 0, planets ? planets->count : 0);
+        mega->log("the trip stopped at step %d in the %s scene, you are at %.2f %.2f %.2f, %u star clouds, %u planets", stage, scene == first_scene() ? "outermost" : "inner", at[0], at[1], at[2], stars ? stars->count : 0, planets ? planets->count : 0);
         say("Couldn't find a planet this time. Try again");
         trip_next = 0;
         return;
@@ -3034,6 +3107,13 @@ static void run_trip(BYTE *player)
     if (stage == TRIP_STAR) {
         if (random_planet(scene)) { trip_next = TRIP_PLANET; return; }          /* it arrived at a star by itself */
         if (tries && now - start < 1500u * tries) return;                       /* the last one gets some time */
+        if (scene == first_scene()) {                                           /* still outside: to the very middle */
+            if (tries || now - start < 2000) return;
+            mega->log("not in the galaxy yet, going to its middle");
+            move_player(player, trip_galaxy);
+            tries++;
+            return;
+        }
         if (!random_star(scene, to)) return;
         to[0] += 0.1f; to[1] += 0.03f;
         move_player(player, to);
@@ -3966,6 +4046,8 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
     }
     if (!connect_menu()) mega->log("Free Mode may stay locked until a menu is opened and closed");
     if (!connect_light()) mega->log("planets stay dark when their star is gone");
+    real_travel_step = (void (__thiscall *)(BYTE *, float))AT(UPDATE_SCENE);
+    if (!change_call(TRAVEL_STEP, UPDATE_SCENE, my_travel_step)) mega->log("a trip that never ends can still hang the game");
     if (!connect_blast()) mega->log("multishot doesn't work for the blasts");
     if (!connect_beams()) mega->log("multishot doesn't work for heat vision");
     if (!change_call(SKIN_PEELS, PEELS_SKIN, my_peel)) mega->log("rocky planets won't break into chunks");
