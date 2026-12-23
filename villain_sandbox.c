@@ -247,14 +247,16 @@ static const char *city_lines(void)
 
 /* Planets and moons, in the same form as the cities; @ marks them. The first part is the game's
  * name, the last how big it is in thousands of km. */
+#define GALAXY "@@galaxy"      /* a new one every time */
 static const char planet_data[] =
+    GALAXY "|Random galaxy|\n"
     "@sun_sun|Sun|star|86\n@mercury|Mercury|planet|2.44\n@venus|Venus|planet|6.052\n@earth|Earth|planet|6.371\n@moon|Moon|moon|1.738\n@mars|Mars|planet|3.39\n"
     "@jupiter|Jupiter|planet|69.911\n@saturn|Saturn|planet|58.232\n@uranus|Uranus|planet|25.362\n@neptune|Neptune|planet|24.622\n"
     "@fobos|Phobos|moon|0.222\n@deimos|Deimos|moon|0.126\n@io|Io|moon|3.643\n@europa|Europa|moon|3.122\n@ganimedes|Ganymede|moon|5.262\n@calisto|Callisto|moon|4.821\n"
     "@encelado|Enceladus|moon|0.499\n@tetis|Tethys|moon|1.046\n@dione|Dione|moon|1.118\n@rea|Rhea|moon|1.528\n@titan|Titan|moon|5.15\n@japeto|Iapetus|moon|1.436\n"
     "@ariel|Ariel|moon|1.158\n@umbriel|Umbriel|moon|1.169\n@titania|Titania|moon|1.577\n@oberon|Oberon|moon|1.522\n@triton|Triton|moon|2.707\n";
 
-#define SHOWN 10
+#define SHOWN 11
 #define MAX_TYPED 30
 static const char letters[] =                       /* indexed by key number */
     "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0" "qwertyuiop\0\0\0\0as" "dfghjkl\0\0\0\0\0zxcv" "bnm\0\0\0\0\0\0 ";
@@ -429,6 +431,55 @@ static int make_planet_place(const char *planet, char *name, size_t size)
     return find_place(name) != NULL;
 }
 
+/* All galaxies are points in 2 clouds: the few near the Milky Way, and 5000 far ones. The Milky Way is at 0 0 0.
+ * Gives a random other one. Something that was moved far off the map isn't there for the player either. */
+#define TYPE_GALAXIES 0xa73828
+static int random_galaxy(float *at)
+{
+    BYTE *scene = first_scene();
+    List *list = scene ? objects(scene, TYPE_GALAXIES) : NULL;
+    float *cloud[2] = {NULL, NULL};
+    unsigned count[2] = {0, 0}, tries, n;
+    int i;
+    for (i = 0; list && list->count && i < 2; i++) {
+        BYTE *model = *(BYTE **)(list->items[0] + 0x238 + i * 4), *part_of = model ? *(BYTE **)(model + 0x294) : NULL;
+        if (!part_of || !(cloud[i] = *(float **)(model + 0x1c))) continue;
+        count[i] = *(unsigned *)(part_of + 0x10);
+        if (count[i] > *(unsigned *)(model + 0x20)) count[i] = *(unsigned *)(model + 0x20);
+    }
+    for (tries = 0; count[0] + count[1] && tries < 100; tries++) {
+        const float *p;
+        n = (rand() * 32768u + rand() + GetTickCount() * 2654435761u) % (count[0] + count[1]);
+        p = n < count[0] ? cloud[0] + n * 3 : cloud[1] + (n - count[0]) * 3;
+        if (fabsf(p[0]) + fabsf(p[1]) + fabsf(p[2]) < 0.1f || fabsf(p[0]) + fabsf(p[1]) + fabsf(p[2]) > 50000) continue;
+        memcpy(at, p, 12);
+        return 1;
+    }
+    return 0;
+}
+
+/* A spot from where you see all of a galaxy: they are about 1.7 in radius, and you arrive looking along x. */
+#define GALAXY_BACK   4.5f
+#define GALAXY_UP     2.0f
+static int make_galaxy_place(char *name, size_t size)
+{
+    static int made;
+    BYTE *scene, *last;
+    float at[3], where[3];
+    snprintf(name, size, "go_galaxy_%d", made);
+    if (!find_place("universe") || !random_galaxy(at)) return 0;
+    where[0] = at[0] - GALAXY_BACK; where[1] = at[1] + GALAXY_UP; where[2] = at[2];
+    scene = GLOBAL(BYTE *, CURRENT_SCENE);
+    last = GLOBAL(BYTE *, LAST_PLACE);
+    GLOBAL(BYTE *, CURRENT_SCENE) = first_scene();
+    add_place(name, "universe", where, 0.0f);
+    GLOBAL(BYTE *, CURRENT_SCENE) = scene;
+    GLOBAL(BYTE *, LAST_PLACE) = last;
+    made++;
+    mega->log("put %s on the map, galaxy at %.2f %.2f %.2f", name, at[0], at[1], at[2]);
+    return find_place(name) != NULL;
+}
+
 /* Notes whether the sums above agree with a place the game made itself. */
 static void check_map(void)
 {
@@ -491,7 +542,10 @@ static void do_jobs_once(void)
         strcpy(city, want_city);
         want_city[0] = 0;       /* first, because travelling updates the player again */
         check_map();
-        if (planet) {
+        if (!strcmp(city, GALAXY)) {
+            ready = make_galaxy_place(city, sizeof city);
+            snprintf(text, sizeof text, "CScriptTeleportPlayer { pos { \"%s\" { 0.0 0.0 0.0 } } pitch -0.42 }", city);
+        } else if (planet) {
             char body[sizeof want_city];
             strcpy(body, city + 1);
             ready = make_planet_place(body, city, sizeof city);
@@ -507,7 +561,7 @@ static void do_jobs_once(void)
             mega->log("travel done");
         } else {
             mega->log("could not find %s on the map", city);
-            say(planet || is_destroyed("earth") ? "It isn't there any more" : "The game can't find that city");
+            say(!strncmp(city, "go_galaxy", 9) ? "Couldn't find a galaxy" : planet || is_destroyed("earth") ? "It isn't there any more" : "The game can't find that city");
         }
     }
     if (want_spawn) {
@@ -3048,7 +3102,7 @@ static void draw(int playing)
         List *title = scene ? objects(scene, TYPE_TITLE) : NULL;
         if (title && title->count) ADD("Villain Sandbox is ready. Choose Free Mode to play it.\n");
     } else if (typing) {
-        ADD("GO TO A CITY OR PLANET\nType a name: %s_\n\n", typed);
+        ADD("GO TO A CITY, PLANET OR GALAXY\nType a name: %s_\n\n", typed);
         for (i = 0; i < found_count; i++)
             {
                 part(found[i], 1, a, sizeof a);
@@ -3058,7 +3112,7 @@ static void draw(int playing)
         if (!found_count) ADD("Nothing found\n");
         ADD("\nUp / Down or Keypad 7 / 9: choose     Enter: go     Keypad 0: close\n");
     } else if (menu_open) {
-        ADD("VILLAIN SANDBOX\nKeypad 0: open or close this menu\nKeypad . : go to a city, planet or moon\n\n");
+        ADD("VILLAIN SANDBOX\nKeypad 0: open or close this menu\nKeypad . : go to a city, planet, moon or galaxy\n\n");
 #define ARROW(n) ((n) == row ? ">  " : "    ")
         ADD("%sMegaton charge speed:  < x%g >%s\n", ARROW(ROW_SPEED), speeds[speed], speeds[speed] == 1 ? "  (normal)" : "");
         for (i = 0; i < COUNT(powers); i++)
@@ -3104,7 +3158,8 @@ static void type_keys(void)
             part(found[choice], 0, want_city, sizeof want_city);
             part(found[choice], 1, name, sizeof name);
             part(found[choice], 2, country, sizeof country);
-            say(*country ? "Welcome to %s (%s)" : "Welcome to %s", name, country);
+            if (!strcmp(want_city, GALAXY)) say("Off to a random galaxy");
+            else say(*country ? "Welcome to %s (%s)" : "Welcome to %s", name, country);
             stop_typing();
         }
     }
