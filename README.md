@@ -8,7 +8,7 @@ A free-roam mod for Megaton Rainfall. Travel to any city or planet, change your 
 
 ## Install
 
-You need Megaton Rainfall for Windows. The mod is written for one exact build of the game, from August 2019. With any other build it stays off, and `Mods\loader_log.txt` says "this is a different version of the game".
+You need Megaton Rainfall for Windows. The mod is made for the last Steam update, from August 21, 2019. With any other version of the game it stays off, and `Mods\loader_log.txt` says "this is a different version of the game".
 
 1. Download `VillainSandbox.zip` from the [latest release](https://github.com/gruzzistaken/megaton-villain-sandbox/releases/latest).
 2. Open the folder that holds `MegatonRainfall.exe`.
