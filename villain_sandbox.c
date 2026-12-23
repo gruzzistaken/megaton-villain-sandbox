@@ -1679,6 +1679,36 @@ static int make_looks(void)
     return 1;
 }
 
+/* What a look is made of, for the log. */
+static void log_look(const char *what, BYTE *look)
+{
+    char text[400];
+    int n = 0;
+    unsigned i, count = look ? *(unsigned *)(look + 0x34) : 0;
+    BYTE **picture = look ? *(BYTE ***)(look + 0x30) : NULL, *effect = look ? *(BYTE **)(look + 0x20) : NULL;
+    text[0] = 0;
+    for (i = 0; picture && i < count && i < 8 && n < (int)sizeof text - 60; i++) {
+        const char *name = picture[i] ? *(const char **)(picture[i] + 0x48) : "none";
+        n += snprintf(text + n, sizeof text - n, " [%.40s %p]", name ? name : "", (void *)picture[i]);
+    }
+    mega->log("%s: %s %p, made with %s, flags %x, %u pictures:%s", what, look && *(char **)(look + 8) ? *(char **)(look + 8) : "?", (void *)look,
+              effect && *(char **)(effect + 8) ? *(char **)(effect + 8) : "?", look ? *(unsigned *)(look + 0x44) : 0, count, text);
+}
+
+/* Planets outside our solar system are made up while you fly, and so is what they look like. The game names that after a spot
+ * in its memory, which the next planet can get, so the pieces have a copy of their own. */
+#define MADE_UP(name)    (!strncmp(name, "PLANET_", 7))
+static BYTE *own_ground(BYTE *look, unsigned which)
+{
+    char name[32];
+    BYTE *copy;
+    snprintf(name, sizeof name, "VillainGround%u", which);
+    copy = look ? ((BYTE *(__cdecl *)(BYTE *, const char *, int))AT(0x8914e0))(look, name, 1) : NULL;
+    log_look("the planet's look", look);
+    log_look("the pieces' look", copy);
+    return copy ? copy : look;
+}
+
 static float light_above;               /* how far the added light is off the rock */
 /* Add triangles to a model of the game. Every kind of list the planet has gets filled, and then the game notes which look they have. */
 static void add_to_model(BYTE **model, const Heap *heap, BYTE *look, BYTE *planet, int ground, float (*heat)(float))
@@ -1821,6 +1851,7 @@ static int cut_planet(BYTE **model, const float *matrix)
     int i, n;
     Ball ball;
     Heap core = {0};
+    BYTE *ground[MAX_PARTS];
     DWORD start = GetTickCount(), cutting;
     clear_chunks();
     memset(&chunks, 0, sizeof chunks);
@@ -1839,6 +1870,10 @@ static int cut_planet(BYTE **model, const float *matrix)
         return 0;
     }
     for (k = 0; k < ball.parts; k++) ball.end[k] = *(unsigned *)(parts + k * 20 + 4) + *(unsigned *)(parts + k * 20 + 12);
+    for (k = 0; k < ball.parts; k++) {
+        ground[k] = *(BYTE **)(parts + k * 20);
+        if (MADE_UP(rock.planet)) ground[k] = own_ground(ground[k], k);
+    }
     chunks.size = size / sqrtf(3);              /* a ball's radius from its box */
     light_above = chunks.size * 0.002f;
     if (!make_looks()) { mega->log("no rock for the cuts"); return 0; }
@@ -1849,7 +1884,7 @@ static int cut_planet(BYTE **model, const float *matrix)
         if (i == plan.first[n]) { plan_chunk(&like, plan.middle[n], chunks.size, plan.first[n + 1] - i); like.leader = 1; n++; }
         ((BYTE **(__thiscall *)(BYTE **, const char *))AT(0x464cc0))(&piece, (const char *)AT(0xa5c66b));
         if (!piece) continue;
-        for (k = 0; k < ball.parts; k++) add_to_model(&piece, &into[i].ground[k], *(BYTE **)(parts + k * 20), planet, 1, NULL);
+        for (k = 0; k < ball.parts; k++) add_to_model(&piece, &into[i].ground[k], ground[k], planet, 1, NULL);
         add_to_model(&piece, &into[i].rock, rock_look, planet, 0, NULL);
         add_to_model(&piece, &into[i].hot, vein_look, planet, 0, vein_heat);
         add_to_model(&piece, &into[i].hot, ember_look, planet, 0, ember_heat);
@@ -1925,6 +1960,10 @@ static void run_chunks(float seconds)
             step_out(step);
         }
         if (!k) do_cool(chunks.time);
+        if (!k && (int)(chunks.time / 2) != (int)((chunks.time - seconds) / 2)) {
+            float *eye = (float *)(scene + 0x2e0);
+            mega->log("pieces %.0f s: around %.1f %.1f %.1f, seen from %.1f %.1f %.1f", chunks.time, chunks.matrix[12], chunks.matrix[13], chunks.matrix[14], eye[0], eye[1], eye[2]);
+        }
     }
     if (chunks.time >= CHUNKS_END) { mega->log("the last pieces are gone"); chunks.count = 0; }
 }
@@ -2702,6 +2741,13 @@ static void follow_map(void)
             memcpy(guess, marks[k].m + 9, sizeof guess);
             map_place(a, b, guess);
             if (apart(guess, now[k] + 9) < 1 + 0.001f * apart(a + 9, marks[k].m + 9)) agree++; else against++;
+        }
+        if (apart(a + 9, b + 9) > 3000) {
+            BYTE *player = GLOBAL(BYTE *, PLAYER);
+            float *eye = (float *)(scene + 0x2e0);
+            mega->log("a big jump: scene %p, seen from %.1f %.1f %.1f, you are at %.1f %.1f %.1f", (void *)scene, eye[0], eye[1], eye[2], *(float *)(player + 0x194), *(float *)(player + 0x198), *(float *)(player + 0x19c));
+            for (k = 0; k < COUNT(marks); k++) if (here[k]) mega->log("  %s kind %d: %.1f %.1f %.1f, was %.1f %.1f %.1f", planet_name(marks[k].planet), *(int *)(marks[k].planet + PLANET_KIND),
+                now[k][9], now[k][10], now[k][11], marks[k].m[9], marks[k].m[10], marks[k].m[11]);
         }
         if (agree >= against) {
             static DWORD said;              /* it can move many times a second */
