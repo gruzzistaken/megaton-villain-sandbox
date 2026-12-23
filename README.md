@@ -28,7 +28,7 @@ To uninstall, delete `dinput8.dll` and the `Mods` folder. No game file is change
 | Keypad 8 / 5 | Spawn 1 or 5 of that enemy |
 | K | Remove all enemies |
 
-The menu sets the megaton's charge speed, the cooldown of each power, how many shots the simple blast fires at once and how wide they spread, and the enemy.
+The menu sets the megaton's charge speed, the cooldown of each power, how many simple blasts, megatons or heat rays you fire at once and how wide they spread, and the enemy.
 
 ## Blow up a planet
 

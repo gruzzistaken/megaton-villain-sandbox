@@ -32,7 +32,7 @@ static void __thiscall fake_shot(BYTE*s,float d){ float*a=(float*)(s+SHOT_AT),*w
 static void fire(BYTE*s,int n,float held,float y){ float*w=(float*)(s+SHOT_WAY); memset(s,0,0x280); *(int*)(s+SHOT_KIND)=1; *(int*)(s+SHOT_NUMBER)=n; *(float*)(s+SHOT_AT+4)=4557; w[0]=.6f; w[1]=y; *(float*)(s+SHOT_SPEED)=25000; *(float*)(s+SHOT_RANGE)=50000; charge=held; for(n=0;n<200&&!s[SHOT_LANDED]&&!(s[0x1c]&8);n++)my_shot_update(s,NULL,1/60.f); }
 static void __thiscall fake_player(BYTE*p,float d){ (void)p;(void)d; }
 static int shot_sets, shot_news; static BYTE shots3[9][0x280], cam3[0x300]; static float shot_ats[9][3];
-static void t_set_up(BYTE*s,const float*at,const float*way,void*owner,int kind,float size) { CHECK(owner==cam3&&size==.05f&&(kind==0||kind==1)&&shot_sets<9); memcpy(shot_ats[shot_sets],at,12); memcpy(s+SHOT_WAY,way,12); make_unit((float*)(s+SHOT_WAY)); shot_sets++; }
+static void t_set_up(BYTE*s,const float*at,const float*way,void*owner,int kind,float size) { CHECK(owner==cam3&&size==.05f&&(kind>=0&&kind<=2)&&shot_sets<9); memcpy(shot_ats[shot_sets],at,12); memcpy(s+SHOT_WAY,way,12); make_unit((float*)(s+SHOT_WAY)); shot_sets++; }
 static BYTE*t_new_shot(void) { return shots3[++shot_news]; }
 static void fire3(int kind,const float*way) { static const float at[3]={1,2,3}; shot_sets=shot_news=0; ((SetUpFn)(void*)(AT(BLAST_FIRES)+5+*(int*)AT(BLAST_FIRES+1)))(shots3[0],at,way,cam3,kind,.05f); }
 static void test_blast(void)
@@ -47,11 +47,46 @@ static void test_blast(void)
     for(k=0;k<want;k++) { float*w=(float*)(shots3[k]+SHOT_WAY); float a=atan2f(dot(w,side),dot(w,mid))*57.29578f; CHECK(!memcmp(shot_ats[k],shot_ats[0],12)); for(j=k;j>0&&angles[j-1]>a;j--) angles[j]=angles[j-1]; angles[j]=a; }
     for(k=0;k<want;k++) CHECK(fabsf(angles[k]-(k-(want-1)/2.f)*spreads[g])<.05f);      /* evenly spaced, the same on both sides */
   }
-  fire3(1,ways[0]); CHECK(shot_sets==1); GLOBAL(BYTE,FREE_MODE)=0; fire3(0,ways[0]); CHECK(shot_sets==1);
+  /* megatons: several, but one when it can break a planet by the mod's count or the game's */
+  { float held=3; shots=2; spread=3; megaton_held=&held; charge=3; memset(extra_megatons,0,sizeof extra_megatons); for(i=0;i<3;i++) { *(int*)(shots3[i]+SHOT_NUMBER)=70+i; shots3[i][SHOT_BREAKER]=1; }
+    fire3(1,ways[0]); CHECK(shot_sets==3&&!is_extra(70)&&is_extra(71)&&is_extra(72)&&shots3[0][SHOT_BREAKER]==1&&!shots3[1][SHOT_BREAKER]&&!shots3[2][SHOT_BREAKER]);
+    charge=31; fire3(1,ways[0]); CHECK(shot_sets==1); charge=3; held=31; fire3(1,ways[0]); CHECK(shot_sets==1); held=3; fire3(2,ways[0]); CHECK(shot_sets==1); megaton_held=NULL; charge=0; memset(extra_megatons,0,sizeof extra_megatons); }
+  CHECK((BYTE*)my_megaton_set_up==AT(MEGATON_FIRES)+5+*(int*)AT(MEGATON_FIRES+1));
+  GLOBAL(BYTE,FREE_MODE)=0; fire3(0,ways[0]); CHECK(shot_sets==1);
   shots=0; spread=3; GLOBAL(BYTE,FREE_MODE)=mode; GLOBAL(BYTE*,CAMERA)=camera;
 }
+/* A stand-in for the game's heat ray code: my_beam_in, a block that notes what it sees and scribbles over its frame, my_beam_out. */
+BYTE ray_player[0x1000]; static float ray_ways[20][3]; static int ray_runs, ray_seen[20], ray_dirty; int ray_flag;
+__attribute__((cdecl,force_align_arg_pointer)) void t_ray(BYTE*p,int*frame) { memcpy(ray_ways[ray_runs],p+BEAM_WAY,12); ray_seen[ray_runs]=*(int*)(p+0x914); (*(int*)(p+0x914))++; *(int*)(p+TRAIL_ON)=100+ray_runs; *(int*)(p+0x968)=1; ((float*)(p+0x97c))[0]=ray_runs; *(float*)(p+BEAM_TIMES)+=1; if(frame[3]!=0x1234) ray_dirty++; frame[3]=ray_runs; ray_runs++; }
+__attribute__((naked)) void t_ray_go(void) { __asm__("movl %esp,%eax\n\tpushl %eax\n\tpushl %ebx\n\tcall _t_ray\n\taddl $8,%esp\n\tjmp _my_beam_out"); }
+__attribute__((naked)) void t_ray_end(void) { __asm__("sete _ray_flag\n\tmovl %ebp,%esp\n\tpopl %edi\n\tpopl %esi\n\tpopl %ebx\n\tpopl %ebp\n\tret"); }
+__attribute__((naked)) void t_ray_run(void) { __asm__("pushl %ebp\n\tpushl %ebx\n\tpushl %esi\n\tpushl %edi\n\tmovl %esp,%ebp\n\tsubl $0x120,%esp\n\tmovl $0x1234,12(%esp)\n\tmovl $_ray_player,%ebx\n\tjmp _my_beam_in"); }
+static int ray_draws; static float ray_ends[20][3]; static void __thiscall t_draw(void*l,const float*from,const float*to,float w,void*look,void*c,int a,float b) { CHECK(l==(void*)5&&w==2&&look==(void*)6&&c==(void*)7&&a==8&&b==9&&from==ray_ends[19]); memcpy(ray_ends[ray_draws++],to,12); }
+static void test_beams(void)
+{
+  int n,f,k,want; BYTE mode=GLOBAL(BYTE,FREE_MODE),*was=GLOBAL(BYTE*,PLAYER); void*go,*end; float way[3]={0,0,1},side[3],m[3]; DrawBeamFn draw;
+  CHECK(connect_beams()); CHECK(!connect_beams()); CHECK(beam_go==AT(0x5c351a)&&beam_end==AT(0x5c44af)); CHECK(*AT(BEAM_IN)==0xe9&&*AT(BEAM_OUT)==0xe9);
+  draw=(DrawBeamFn)(AT(0x54133b)+5+*(int*)AT(0x54133c)); CHECK((void*)draw==(void*)my_draw_beam); go=beam_go; end=beam_end; beam_go=t_ray_go; beam_end=t_ray_end; do_draw_beam=t_draw; GLOBAL(BYTE,FREE_MODE)=1; GLOBAL(BYTE*,PLAYER)=ray_player; spread=4; sideways(way,side);
+  for(n=0;n<COUNT(shot_counts);n++) {
+    want=shot_counts[n]; shots=n; memset(ray_player,0,sizeof ray_player); memcpy(ray_player+BEAM_WAY,way,12);
+    ray_runs=0; t_ray_run(); CHECK(ray_runs==1&&ray_flag==1);                          /* off: just the game's own run */
+    memset(ray_player+TRAIL,0,0xa8); *(float*)(ray_player+BEAM_ON)=1; *(float*)(ray_player+BEAM_TIMES)=0;
+    for(f=0;f<3;f++) {
+      ray_runs=ray_dirty=0; ray_player[0x6b4]=f&1; t_ray_run(); CHECK(ray_runs==want&&!ray_dirty&&ray_flag==!(f&1)&&!memcmp(ray_player+BEAM_WAY,way,12)); CHECK(*(float*)(ray_player+BEAM_TIMES)==f+1);
+      for(k=0;k<want;k++) CHECK(ray_seen[k]==f);                                       /* each ray has its own memory */
+      CHECK(*(int*)(ray_player+TRAIL_ON)==100+want-1);
+      for(k=0;k<want;k++) { int j,hits=0; float a=(k-(want-1)/2.f)*10; memcpy(m,way,12); for(j=0;j<want;j++) hits+=fabsf(atan2f(dot(ray_ways[j],side),dot(ray_ways[j],m))*57.29578f-a)<.05f; CHECK(hits==1); }
+    }
+    ray_draws=0; draw((void*)5,ray_ends[19],(float*)(ray_player+BEAM_END),2,(void*)6,(void*)7,8,9); CHECK(ray_draws==want);
+    if(want>1) { int sum=0; for(k=0;k<want;k++) sum+=(int)ray_ends[k][0]; CHECK(sum==want*(want-1)/2); }      /* each drawn to its own hit */
+    ray_draws=0; draw((void*)5,ray_ends[19],ray_ends[18],2,(void*)6,(void*)7,8,9); CHECK(ray_draws==1);
+    *(float*)(ray_player+BEAM_ON)=0; ray_runs=0; t_ray_run(); CHECK(ray_runs==1&&!beam.player); for(k=0;k<8;k++) CHECK(!*(int*)(beams[k].trail+4)&&!beams[k].on[0]);
+  }
+  GLOBAL(BYTE,FREE_MODE)=0; *(float*)(ray_player+BEAM_ON)=1; ray_runs=0; t_ray_run(); CHECK(ray_runs==1);
+  shots=0; spread=3; beam.player=NULL; beam_go=go; beam_end=end; do_draw_beam=(DrawBeamFn)AT(BEAM_DRAW); GLOBAL(BYTE,FREE_MODE)=mode; GLOBAL(BYTE*,PLAYER)=was;
+}
 int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_game(v[1])){puts("could not map the game");return 1;} printf("game code mapped at %p\n",base); mega=&t_api;
-  CHECK(right_game()); test_blast();
+  CHECK(right_game()); test_blast(); test_beams();
   /* the reader, with the game's code */
   { Reader r={{(char*)AT(EMPTY_TEXT),1,1},NULL,0,-1}; const char*s="  // note\n  CScriptX { }"; 
     ((void(__thiscall*)(Reader*,const char*,unsigned,const char*))AT(0x82f9b0))(&r,s,strlen(s),NULL); CHECK(r.length==strlen(s)); CHECK(r.position==0); CHECK(r.data&&!strcmp(r.data,s));

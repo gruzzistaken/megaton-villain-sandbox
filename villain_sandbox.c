@@ -178,7 +178,7 @@ enum { PAD0 = 0x52, PAD_DOT = 0x53, PAD7 = 0x47, PAD8 = 0x48, PAD9 = 0x49, PAD5 
 static const BYTE own_keys[] = {PAD0, PAD_DOT, PAD7, PAD8, PAD9, PAD5, KEY_K};
 static const BYTE menu_keys[] = {UP, DOWN, LEFT, RIGHT};     /* the mod's only while its menu is open */
 enum { ROW_SPEED, ROW_RELOADS, ROW_SHOTS = ROW_RELOADS + COUNT(powers), ROW_SPREAD, ROW_ENEMY, ROWS };
-/* The simple blast: how many shots at once, and the degrees between two of them. */
+/* The simple blast, megaton and heat vision: how many at once, and the degrees between two of them. */
 static const int shot_counts[] = {1, 2, 3, 4, 5, 7, 9};
 static const float spreads[] = {1, 2, 3, 5, 10, 15, 20, 30};
 static int shots, spread = 3;
@@ -1074,6 +1074,15 @@ static int breaking_up(void)
     return left > 20.8f && left < 22;
 }
 
+static int extra_megatons[32], next_extra;      /* the numbers of the last ones multishot made */
+
+static int is_extra(int number)
+{
+    int i;
+    for (i = 0; i < COUNT(extra_megatons); i++) if (extra_megatons[i] && extra_megatons[i] == number + 1) return 1;
+    return 0;
+}
+
 static void __attribute__((fastcall, force_align_arg_pointer)) my_shot_update(BYTE *shot, void *unused, float seconds)
 {
     static int last = -1, breaker = -1, low;
@@ -1082,7 +1091,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_shot_update(BY
     float *way = (float *)(shot + SHOT_WAY), *at = (float *)(shot + SHOT_AT), before[3];
     BYTE *player = GLOBAL(BYTE *, PLAYER);
     (void)unused;
-    if (*(int *)(shot + SHOT_KIND) != 1 || !player || !in_free_mode() || (shot[0x1c] & 8) || shot[SHOT_LANDED]) {
+    if (*(int *)(shot + SHOT_KIND) != 1 || !player || !in_free_mode() || (shot[0x1c] & 8) || shot[SHOT_LANDED] || is_extra(number)) {
         real_shot_update(shot, seconds);
         return;
     }
@@ -1408,15 +1417,18 @@ static void frame(void)
  * a direction. The mod steps in at that one call and makes more the same way, evenly
  * spaced in a level row. With an odd number the game's own shot is the middle one;
  * with an even number there is none in the middle, so that one is turned as well.
- * The megaton is fired from other code, so it isn't changed. */
+ * The megaton works the same way, unless it's charged enough to break a planet: then
+ * there is only one. */
 #define CAMERA        0xa9ce48          /* its matrix: +0x1d0 right, +0x1e0 up, +0x1f0 forward, +0x200 where it is */
 #define TYPE_SHOT     0xa737a4
 #define NEW_OBJECT    0x44c670          /* cdecl(type) */
 #define ADD_OBJECT    0x4740b0          /* thiscall(scene, object) */
 #define SET_UP_SHOT   0x6de5f0          /* thiscall(shot, at, way, owner, kind, size) */
+#define MEGATON_FIRES 0x4d8a07          /* the same for the megaton */
 #define BLAST_FIRES   0x5c0a83          /* in the player's code: the call that sets up the simple blast */
 typedef void (__thiscall *SetUpFn)(BYTE *shot, const float *at, const float *way, void *owner, int kind, float size);
 static int told;
+const float *megaton_held;              /* the game's own count of how long the megaton was held */
 
 static void set_up_shot(BYTE *shot, const float *at, const float *way, void *owner, int kind, float size)
 {
@@ -1475,11 +1487,13 @@ static void turn(float *out, const float *way, const float *side, float degrees)
 static void __attribute__((fastcall, force_align_arg_pointer)) my_set_up(BYTE *shot, void *unused, const float *at, const float *way, void *owner, int kind, float size)
 {
     float from[3], middle[3], side[3], turned[3], gap = spreads[spread];
-    int count = shot_counts[shots], own = (count - 1) / 2, i;
+    int count = shot_counts[shots], own, i;
     (void)unused;
     memcpy(from, at, sizeof from);
     memcpy(middle, way, sizeof middle);
-    if (count == 1 || kind != 0 || GLOBAL(BYTE, FREE_MODE) != 1 || !make_unit(middle) || !sideways(middle, side)) {
+    if (kind == 1 && (charge > PLANET_HOLD || (megaton_held && *megaton_held > PLANET_HOLD))) count = 1;
+    own = (count - 1) / 2;
+    if (count == 1 || (kind != 0 && kind != 1) || GLOBAL(BYTE, FREE_MODE) != 1 || !make_unit(middle) || !sideways(middle, side)) {
         do_set_up_shot(shot, at, way, owner, kind, size);
         return;
     }
@@ -1498,20 +1512,234 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_set_up(BYTE *s
         if (!extra) return;
         turn(turned, middle, side, (i - (count - 1) / 2.0f) * gap);
         do_set_up_shot(extra, from, turned, owner, kind, size);
+        if (kind == 1) {
+            extra[SHOT_BREAKER] = 0;
+            extra_megatons[next_extra++ % COUNT(extra_megatons)] = *(int *)(extra + SHOT_NUMBER) + 1;
+        }
     }
-    if (told < 20) { told++; mega->log("multishot: %d shots, %g degrees apart", count, gap); }
+    if (told < 20) { told++; mega->log("multishot: %d %s, %g degrees apart", count, kind ? "megatons" : "shots", gap); }
+}
+
+/* The megaton's code has that count at edi. */
+__attribute__((naked)) void my_megaton_set_up(void)
+{
+    __asm__("movl %%edi, _megaton_held\n\t"
+            "jmp %P0" : : "i"(my_set_up));
+}
+
+static int change_call(DWORD where, DWORD from, void *to)
+{
+    BYTE *call = AT(where);
+    DWORD old;
+    if (call[0] != 0xe8 || call + 5 + *(int *)(call + 1) != AT(from)) return 0;
+    if (!VirtualProtect(call, 5, PAGE_EXECUTE_READWRITE, &old)) return 0;
+    *(int *)(call + 1) = (int)((BYTE *)to - (call + 5));
+    VirtualProtect(call, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), call, 5);
+    return 1;
 }
 
 static int connect_blast(void)
 {
-    BYTE *call = AT(BLAST_FIRES);
-    DWORD old;
-    if (call[0] != 0xe8 || call + 5 + *(int *)(call + 1) != AT(SET_UP_SHOT)) return 0;
-    if (!VirtualProtect(call, 5, PAGE_EXECUTE_READWRITE, &old)) return 0;
-    *(int *)(call + 1) = (int)((BYTE *)my_set_up - (call + 5));
-    VirtualProtect(call, 5, old, &old);
-    FlushInstructionCache(GetCurrentProcess(), call, 5);
+    return change_call(BLAST_FIRES, SET_UP_SHOT, my_set_up) && change_call(MEGATON_FIRES, SET_UP_SHOT, my_megaton_set_up);
+}
+
+/* ------------------------------------------------------------ more heat rays
+ * Heat vision isn't a shot. One stretch of the player's code (BEAM_IN to BEAM_OUT) looks
+ * along the ray every frame, hurts what it hits and remembers the line it burns, so it
+ * can cut a building. For each extra ray the mod runs that stretch again, with the
+ * direction turned and with that ray's own memory in place. The game's own ray goes
+ * last, on an untouched stack frame, so the code after it sees what it always did. */
+#define BEAM_IN     0x5c3512            /* movss xmm0, [ebx+0x8ec] */
+#define BEAM_OUT    0x5c44a8            /* cmp byte [ebx+0x6b4], 0 */
+#define BEAM_DRAW   0x4f1920            /* thiscall(this, from, to, width, look, color, int, float) */
+#define BEAM_ON     0x8ec               /* how long the ray has been on */
+#define BEAM_END    0x8fc               /* where it's drawn to */
+#define BEAM_WAY    0xab4
+#define BEAM_FROM   0x194
+#define TRAIL       0x910               /* the ray's memory: lists of points and what they are on */
+#define TRAIL_SIZE  0x84
+#define TRAIL_ON    0x9ac               /* the object being burnt, and which part */
+#define BEAM_TIMES  0x83c               /* two times and an object, set when a ray hits something */
+typedef struct { BYTE trail[TRAIL_SIZE]; int on[2]; } Beam;
+typedef void (__thiscall *DrawBeamFn)(void *list, const float *from, const float *to, float width, void *look, void *color, int a, float b);
+static Beam beams[8];
+static struct {
+    BYTE *player;                       /* whose rays they are */
+    int count, spread, running, main;   /* running: which ray is going now, or -1 */
+    float way[3], times[3];
+    DWORD size;
+    BYTE frame[0x4000];
+} beam = {.running = -1};
+static DrawBeamFn do_draw_beam;
+void *beam_go, *beam_end;
+
+/* The way of ray i, and whether there is more than one. */
+static int beam_way(BYTE *player, const float *straight, int i, float *out)
+{
+    float middle[3], side[3];
+    int count = shot_counts[shots];
+    (void)player;
+    memcpy(middle, straight, sizeof middle);
+    if (count < 2 || GLOBAL(BYTE, FREE_MODE) != 1 || !make_unit(middle) || !sideways(middle, side)) return 0;
+    turn(out, middle, side, (i - (count - 1) / 2.0f) * spreads[spread]);
     return 1;
+}
+
+static void forget_beam(Beam *b)        /* what the game does when a ray stops */
+{
+    *(int *)(b->trail + 0x914 - TRAIL) = 0;
+    *(int *)(b->trail + 0x968 - TRAIL) = 0;
+    *(int *)(b->trail + 0x974 - TRAIL) = 0;
+    memset(b->trail + 0x988 - TRAIL, 0, 12);
+    b->on[0] = 0;
+    b->on[1] = -1;
+}
+
+static void swap_beam(BYTE *player, Beam *b)
+{
+    Beam now;
+    memcpy(now.trail, player + TRAIL, TRAIL_SIZE);
+    memcpy(now.on, player + TRAIL_ON, sizeof now.on);
+    memcpy(player + TRAIL, b->trail, TRAIL_SIZE);
+    memcpy(player + TRAIL_ON, b->on, sizeof b->on);
+    *b = now;
+}
+
+static Beam *beam_of(int i) { return &beams[i < beam.main ? i : i - 1]; }
+
+static void start_beam(BYTE *player, int i)
+{
+    beam.running = i;
+    beam_way(player, beam.way, i, (float *)(player + BEAM_WAY));
+    if (i != beam.main) swap_beam(player, beam_of(i));
+}
+
+static int beam_after(int i)            /* the game's own ray is the last */
+{
+    if (i == beam.main) return -1;
+    i++;
+    if (i == beam.main) i++;
+    return i < beam.count ? i : beam.main;
+}
+
+__attribute__((cdecl, force_align_arg_pointer)) void beams_in(BYTE *player, BYTE *frame, BYTE *top)
+{
+    float way[3];
+    int i, count = shot_counts[shots], many = *(float *)(player + BEAM_ON) > 0 && top > frame &&
+        top - frame <= (int)sizeof beam.frame && beam_way(player, (float *)(player + BEAM_WAY), 0, way);
+    beam.running = -1;
+    if (!many || player != beam.player || count != beam.count || spread != beam.spread) {
+        for (i = 0; i < COUNT(beams); i++) forget_beam(&beams[i]);
+        if (many) mega->log("multishot: %d heat rays, %g degrees apart", count, spreads[spread]);
+    }
+    beam.player = many ? player : NULL;
+    if (!many) return;
+    beam.count = count;
+    beam.spread = spread;
+    beam.main = (count - 1) / 2;
+    beam.size = top - frame;
+    memcpy(beam.frame, frame, beam.size);
+    memcpy(beam.way, player + BEAM_WAY, sizeof beam.way);
+    memcpy(beam.times, player + BEAM_TIMES, sizeof beam.times);
+    start_beam(player, beam.main ? 0 : 1);
+}
+
+/* Returns 1 to go round again. */
+__attribute__((cdecl, force_align_arg_pointer)) int beams_out(BYTE *player, BYTE *frame)
+{
+    int i = beam.running;
+    if (i < 0) return 0;
+    memcpy(player + BEAM_WAY, beam.way, sizeof beam.way);
+    beam.running = -1;
+    if (i == beam.main) return 0;
+    swap_beam(player, beam_of(i));
+    memcpy(player + BEAM_TIMES, beam.times, sizeof beam.times);
+    memcpy(frame, beam.frame, beam.size);
+    start_beam(player, beam_after(i));
+    return 1;
+}
+
+__attribute__((naked)) void my_beam_in(void)
+{
+    __asm__("pushal\n\t"
+            "leal 32(%esp), %eax\n\t"
+            "pushl %ebp\n\t"
+            "pushl %eax\n\t"
+            "pushl %ebx\n\t"
+            "call _beams_in\n\t"
+            "addl $12, %esp\n\t"
+            "popal\n\t"
+            "movss 0x8ec(%ebx), %xmm0\n\t"
+            "jmp *_beam_go");
+}
+
+__attribute__((naked)) void my_beam_out(void)
+{
+    __asm__("pushal\n\t"
+            "leal 32(%esp), %eax\n\t"
+            "pushl %eax\n\t"
+            "pushl %ebx\n\t"
+            "call _beams_out\n\t"
+            "addl $8, %esp\n\t"
+            "testl %eax, %eax\n\t"
+            "popal\n\t"
+            "jnz 1f\n\t"
+            "cmpb $0, 0x6b4(%ebx)\n\t"
+            "jmp *_beam_end\n"
+            "1:\tmovss 0x8ec(%ebx), %xmm0\n\t"
+            "jmp *_beam_go");
+}
+
+/* Where a ray that hits nothing is drawn to: the same 500 as in the game. */
+static void beam_far(BYTE *player, const float *way, float *end)
+{
+    int i;
+    for (i = 0; i < 3; i++) end[i] = ((float *)(player + BEAM_FROM))[i] + way[i] * 500;
+}
+
+static void __attribute__((fastcall, force_align_arg_pointer)) my_draw_beam(void *list, void *unused, const float *from, const float *to, float width, void *look, void *color, int a, float b)
+{
+    BYTE *player = GLOBAL(BYTE *, PLAYER);
+    float way[3], end[3];
+    int i;
+    (void)unused;
+    if (!player || player != beam.player || to != (float *)(player + BEAM_END)) { do_draw_beam(list, from, to, width, look, color, a, b); return; }
+    for (i = 0; i < beam.count; i++) {
+        const float *there = end;
+        const BYTE *trail = i == beam.main ? player + TRAIL : beam_of(i)->trail;
+        int on = i == beam.main ? *(int *)(player + TRAIL_ON) : beam_of(i)->on[0];
+        if (!beam_way(player, (float *)(player + BEAM_WAY), i, way)) { do_draw_beam(list, from, to, width, look, color, a, b); return; }
+        if (on && *(int *)(trail + 0x968 - TRAIL)) there = (float *)(trail + 0x97c - TRAIL);
+        else if (i == beam.main && (beam.count & 1)) there = to;
+        else beam_far(player, way, end);
+        do_draw_beam(list, from, there, width, look, color, a, b);
+    }
+}
+
+static int change_code(DWORD where, const BYTE *was, int size, void *to)
+{
+    BYTE *code = AT(where);
+    DWORD old;
+    if (memcmp(code, was, size) || !VirtualProtect(code, size, PAGE_EXECUTE_READWRITE, &old)) return 0;
+    memset(code, 0x90, size);
+    code[0] = 0xe9;
+    *(int *)(code + 1) = (int)((BYTE *)to - (code + 5));
+    VirtualProtect(code, size, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), code, size);
+    return 1;
+}
+
+static int connect_beams(void)
+{
+    static const BYTE in[] = {0xf3, 0x0f, 0x10, 0x83, 0xec, 0x08, 0, 0}, out[] = {0x80, 0xbb, 0xb4, 0x06, 0, 0, 0};
+    if (memcmp(AT(BEAM_IN), in, sizeof in) || memcmp(AT(BEAM_OUT), out, sizeof out)) return 0;
+    beam_go = AT(BEAM_IN + sizeof in);
+    beam_end = AT(BEAM_OUT + sizeof out);
+    do_draw_beam = (DrawBeamFn)AT(BEAM_DRAW);
+    /* the way out first: on its own it does nothing */
+    return change_code(BEAM_OUT, out, sizeof out, my_beam_out) && change_code(BEAM_IN, in, sizeof in, my_beam_in) &&
+           change_call(0x54133b, BEAM_DRAW, my_draw_beam) && change_call(0x5413a7, BEAM_DRAW, my_draw_beam);
 }
 
 static int right_game(void)
@@ -1579,7 +1807,8 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
         VirtualProtect(slot, sizeof *slot, old, &old);
     }
     if (!connect_menu()) mega->log("Free Mode may stay locked until a menu is opened and closed");
-    if (!connect_blast()) mega->log("the simple blast can't be changed");
+    if (!connect_blast()) mega->log("multishot doesn't work for the blasts");
+    if (!connect_beams()) mega->log("multishot doesn't work for heat vision");
     mega->on_frame(frame);
     return 1;
 }
