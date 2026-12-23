@@ -879,12 +879,14 @@ static int start_nova(BYTE *scene, BYTE *star)
  * blasts among the pieces. The game's own pieces get bigger, and their trails hang around and cool from yellow to red. */
 #define GPU_BITS         ((BYTE *)AT(0xa04f84))
 #define ONLY_SPARKS      0x3ff          /* what to skip of COMMON's 11 parts */
+static int chunks_going(void);
 #define ERUPTION         "planetary_explosion_pre"      /* 3 parts: sound, fire, smoke. Made for a city seen from space */
 #define ROCK_END         13.5f
 static struct { int going, count; char planet[64]; float time, next, middle[3], seen_from[3], radius; } rock;
 static void (*do_play)(const char *, const float *, float, unsigned, unsigned) = play_effect;
 
 static int make_unit(float *v);
+static float dot(const float *a, const float *b);
 static float chance(float low, float high) { return low + (high - low) * rand() / RAND_MAX; }
 
 /* Seconds until the next eruption, and how big it is for a planet of radius 1. */
@@ -907,7 +909,8 @@ static void eruption_place(float time, float *at)
     do for (i = 0; i < 3; i++) way[i] = chance(-1, 1); while (!make_unit(way));
     for (i = 0; i < 3; i++) side += way[i] * (rock.seen_from[i] - rock.middle[i]);
     if (time >= NOVA_BLAST) out = chance(0.2f, 0.8f + (time - NOVA_BLAST) * 0.3f);
-    else if (side < 0) for (i = 0; i < 3; i++) way[i] = -way[i];
+    else if (chunks_going() && rand() & 1) out = chance(0.5f, 0.9f);       /* inside, seen through the cracks */
+    if (time < NOVA_BLAST && side < 0) for (i = 0; i < 3; i++) way[i] = -way[i];
     for (i = 0; i < 3; i++) at[i] = rock.middle[i] + way[i] * out * rock.radius;
 }
 
@@ -986,6 +989,601 @@ static void run_rock(float seconds)
     white = rock.time < NOVA_BLAST ? 0 : 1.1f - (rock.time - NOVA_BLAST) / 0.45f;
     if (rock.time < NOVA_BLAST + 2) mega->flash(white > 1 ? 1 : white > 0 ? white : 0);
     if (rock.time >= ROCK_END) { mega->log("%d extra blasts", rock.count); rock.going = 0; }
+}
+
+/* ---- the pieces. The game's own way is to peel the skin off the planet. Instead its model gets cut
+ * into solid chunks of rock. The game has a cutter too, but that leaves holes and takes a second. The chunks sit together at first, crack open, and fly apart in the burst. */
+#define TYPE_PIECE       0xa75bc8
+#define PEELS_SKIN       0x71d070       /* thiscall(peeler, &model, matrix, 0x17, name, vector) */
+#define SKIN_PEELS       0x7268fd
+#define CHUNKS           26
+#define CHUNKS_END       45.0f
+typedef struct { BYTE *object; float middle[3], way[3], axis[3], speed, spin; int core; } Chunk;
+static struct { int count; float time, size; BYTE *scene; float __attribute__((aligned(16))) matrix[16]; Chunk chunk[CHUNKS + 1]; } chunks;
+
+static int chunks_going(void) { return chunks.count > 0; }
+
+static void times(const float *a, const float *b, float *out)
+{
+    int i, j;
+    for (i = 0; i < 4; i++) for (j = 0; j < 4; j++)
+        out[i * 4 + j] = a[i * 4] * b[j] + a[i * 4 + 1] * b[4 + j] + a[i * 4 + 2] * b[8 + j] + a[i * 4 + 3] * b[12 + j];
+}
+
+/* How far a chunk is from its place, for a planet of radius 1, and how far it has turned. */
+static float chunk_gap(float time, float speed)
+{
+    float along = time / NOVA_BLAST, after = time - NOVA_BLAST;
+    if (after <= 0) return 0.004f + 0.13f * along * along;
+    return 0.134f + speed * ((1 - expf(-after * 0.4f)) / 0.4f + after * 0.03f);
+}
+static float chunk_turn(float time, float spin)
+{
+    float along = time / NOVA_BLAST, after = time - NOVA_BLAST;
+    return after <= 0 ? 0.1f * spin * along * along : spin * (0.1f + after);
+}
+
+/* The chunk turns around its own middle, moves, and then goes where the planet was. */
+static void chunk_matrix(const Chunk *k, float time, float size, const float *planet, float *out)
+{
+    float turn = chunk_turn(time, k->spin), gap = chunk_gap(time, k->speed) * size, c = cosf(turn), s = sinf(turn);
+    float x = k->axis[0], y = k->axis[1], z = k->axis[2], shrink = time > CHUNKS_END - 3 ? (CHUNKS_END - time) / 3 : 1;
+    float m[16] = {c + x * x * (1 - c), x * y * (1 - c) + z * s, x * z * (1 - c) - y * s, 0,
+                   x * y * (1 - c) - z * s, c + y * y * (1 - c), y * z * (1 - c) + x * s, 0,
+                   x * z * (1 - c) + y * s, y * z * (1 - c) - x * s, c + z * z * (1 - c), 0, 0, 0, 0, 1};
+    int i, j;
+    if (k->core) { shrink = 1 + gap / size; gap = 0; if (time > NOVA_BLAST) shrink *= 1 - (time - NOVA_BLAST) / 0.25f; }     /* it goes during the white flash */
+    if (shrink < 0.001f) shrink = 0.001f;
+    for (i = 0; i < 3; i++) for (j = 0; j < 3; j++) m[i * 4 + j] *= shrink;
+    for (j = 0; j < 3; j++) {
+        m[12 + j] = k->middle[j] + k->way[j] * gap;
+        for (i = 0; i < 3; i++) m[12 + j] -= k->middle[i] * m[i * 4 + j];
+    }
+    times(m, planet, out);
+}
+
+static void place_chunk(Chunk *k, const float *matrix)
+{
+    float __attribute__((aligned(16))) m[16], turn[4], scale[4];
+    memcpy(m, matrix, sizeof m);
+    ((void (__thiscall *)(float *, float *, float *))AT(0x458120))(m, scale, turn);
+    ((void (__thiscall *)(BYTE *, float *, float *, float *))AT(0x80c4e0))(k->object, m, turn, scale);
+}
+
+typedef void (__stdcall *LockFn)(void *);
+static void drop_model(BYTE **model)
+{
+    if (!*model || GLOBAL(BYTE, 0xa97ce0)) return;
+    GLOBAL(LockFn, 0x9ea170)(AT(0xa97d0c));         /* the game's own lock for these */
+    ((void (__thiscall *)(BYTE **, BYTE **))AT(0x8611e0))(model, model);
+    GLOBAL(LockFn, 0x9ea16c)(AT(0xa97d0c));
+    *model = NULL;
+}
+
+/* The middle of a model and how far it reaches from there. 0 when it has no points of its own. */
+static float model_size(BYTE *model, float *middle)
+{
+    const float *at = *(const float **)(model + 0x1c);
+    unsigned count = *(unsigned *)(model + 0x20), i, j;
+    float low[3], high[3], most = 0;
+    if (!at || !count) return 0;
+    for (j = 0; j < 3; j++) low[j] = high[j] = at[j];
+    for (i = 1; i < count; i++) for (j = 0; j < 3; j++) {
+        if (at[i * 3 + j] < low[j]) low[j] = at[i * 3 + j];
+        if (at[i * 3 + j] > high[j]) high[j] = at[i * 3 + j];
+    }
+    for (j = 0; j < 3; j++) { middle[j] = (low[j] + high[j]) / 2; most += (high[j] - low[j]) * (high[j] - low[j]); }
+    return sqrtf(most) / 2;
+}
+
+/* ---- the cutter. Each chunk is everything closest to its own centre, a random spot in the planet. All of it
+ * happens in a slightly bent copy of the planet, so the breaks come out rough, and two neighbours still fit together. */
+typedef struct { float q[3], at[3], face[3], uv[2]; unsigned from; } Corner;
+typedef struct { Corner *corner; unsigned count, room; } Heap;         /* 3 corners for every triangle */
+#define GLOWS            10
+#define WARM             4              /* the outer ones are still rock, only redder */
+#define MAX_PARTS        6
+typedef struct { Heap ground[MAX_PARTS], rock, hot[GLOWS]; float middle[3]; } Chunkful;
+typedef struct { const float *at; const DWORD *facing, *uv; const unsigned *index; unsigned count, corners, parts, end[MAX_PARTS]; } Ball;
+
+static float half_to_float(unsigned h)
+{
+    int power = h >> 10 & 31;
+    float v = power ? ldexpf(1024 + (h & 1023), power - 25) : ldexpf(h & 1023, -24);
+    return h & 0x8000 ? -v : v;
+}
+static unsigned float_to_half(float v)
+{
+    unsigned sign = v < 0 ? 0x8000 : 0, n;
+    int power;
+    v = fabsf(v);
+    if (!(v > 6e-5f)) return sign;
+    if (v > 65000) v = 65000;
+    v = frexpf(v, &power);
+    n = (unsigned)(v * 2048 + 0.5f);            /* 1024 to 2048 */
+    if (n == 2048) { n = 1024; power++; }
+    return sign | (power + 14) << 10 | (n - 1024);
+}
+static DWORD pack_way(const float *v)
+{
+    DWORD out = 0;
+    int i;
+    for (i = 0; i < 3; i++) out |= (DWORD)(BYTE)(signed char)(v[i] * 127 + (v[i] < 0 ? -0.5f : 0.5f)) << i * 8;
+    return out;
+}
+
+static unsigned bend_seed;
+static float grain(int x, int y, int z, int which)
+{
+    unsigned h = x * 374761393u + y * 668265263u + z * 2147483647u + which * 1274126177u + bend_seed;
+    h = (h ^ h >> 13) * 1274126177u;
+    return ((h ^ h >> 16) & 0xffff) / 32767.5f - 1;
+}
+/* Smooth random numbers, 3 at a time, that depend on the place only. */
+static void wave(const float *q, float times_over, float strength, float *add)
+{
+    int cell[3], i, x, y, z;
+    float in[3];
+    for (i = 0; i < 3; i++) { float v = q[i] * times_over; cell[i] = (int)floorf(v); v -= cell[i]; in[i] = v * v * (3 - 2 * v); }
+    for (x = 0; x < 2; x++) for (y = 0; y < 2; y++) for (z = 0; z < 2; z++) {
+        float part = strength * (x ? in[0] : 1 - in[0]) * (y ? in[1] : 1 - in[1]) * (z ? in[2] : 1 - in[2]);
+        for (i = 0; i < 3; i++) add[i] += part * grain(cell[0] + x, cell[1] + y, cell[2] + z, i);
+    }
+}
+static void bend_by(const float *q, float *add)
+{
+    add[0] = add[1] = add[2] = 0;
+    wave(q, 2.6f, 0.075f, add);
+    wave(q, 7, 0.026f, add);
+    wave(q, 17, 0.009f, add);
+}
+/* From the bent copy to the real planet. The ground stays exactly where it is. */
+static void bend(const float *q, float *at)
+{
+    float add[3], out = sqrtf(dot(q, q)), now, fix;
+    int i;
+    bend_by(q, add);
+    for (i = 0; i < 3; i++) at[i] = q[i] + add[i];
+    now = sqrtf(dot(at, at));
+    fix = out < 0.7f ? 0 : out > 1 ? 1 : (out - 0.7f) / 0.3f;
+    if (now > 0.001f) for (i = 0; i < 3; i++) at[i] *= 1 + fix * (out / now - 1);
+}
+/* And back, for a point on the ground. */
+static void unbend(const float *at, float *q)
+{
+    float add[3], v[3];
+    int i, again;
+    for (i = 0; i < 3; i++) q[i] = at[i];
+    for (again = 0; again < 10; again++) {
+        float scale;
+        bend_by(q, add);
+        for (i = 0; i < 3; i++) v[i] = q[i] + add[i];
+        scale = sqrtf(dot(v, v));               /* bend() gives v / scale, for a point at 1 */
+        for (i = 0; i < 3; i++) v[i] = at[i] * scale - add[i];
+        if (!make_unit(v)) return;
+        for (i = 0; i < 3; i++) q[i] = v[i];
+    }
+}
+
+static int put_triangle(Heap *heap, const Corner *a, const Corner *b, const Corner *c)
+{
+    if (heap->count + 3 > heap->room) {
+        unsigned room = heap->room ? heap->room * 2 : 384;
+        Corner *more = realloc(heap->corner, room * sizeof *more);
+        if (!more) return 0;
+        heap->corner = more;
+        heap->room = room;
+    }
+    heap->corner[heap->count++] = *a;
+    heap->corner[heap->count++] = *b;
+    heap->corner[heap->count++] = *c;
+    return 1;
+}
+
+#define MAX_SIDES        24
+/* Keep the part of a flat shape that's closer to centre a than to centre b. */
+static int clip(Corner *shape, int sides, const float *a, const float *b)
+{
+    Corner out[MAX_SIDES];
+    float way[3], far_away, side[MAX_SIDES];
+    int i, j, k, count = 0, all = 1;
+    for (i = 0; i < 3; i++) way[i] = b[i] - a[i];
+    far_away = (dot(b, b) - dot(a, a)) / 2;
+    for (i = 0; i < sides; i++) { side[i] = dot(shape[i].q, way) - far_away; if (side[i] > 0) all = 0; }
+    if (all) return sides;
+    for (i = 0; i < sides; i++) {
+        j = (i + 1) % sides;
+        if (side[i] <= 0 && count < MAX_SIDES) out[count++] = shape[i];
+        if ((side[i] <= 0) != (side[j] <= 0) && count < MAX_SIDES) {
+            float part = side[i] / (side[i] - side[j]), *to = (float *)&out[count];
+            const float *from = (const float *)&shape[i], *next = (const float *)&shape[j];
+            for (k = 0; k < 11; k++) to[k] = from[k] + part * (next[k] - from[k]);
+            out[count++].from = shape[part < 0.5f ? i : j].from;
+        }
+    }
+    memcpy(shape, out, count * sizeof *out);
+    return count < 3 ? 0 : count;
+}
+
+static int nearest_centre(const float *q, const float (*centre)[3], int count)
+{
+    int i, best = 0;
+    float least = 1e9f;
+    for (i = 0; i < count; i++) {
+        float v[3] = {q[0] - centre[i][0], q[1] - centre[i][1], q[2] - centre[i][2]}, d = dot(v, v);
+        if (d < least) { least = d; best = i; }
+    }
+    return best;
+}
+
+/* The ground: whole triangles go to the chunk they're in, the ones on a crack get cut. */
+static int share_ground(const Ball *ball, float size, const float (*centre)[3], int count, Chunkful *into)
+{
+    float (*q)[3] = malloc(ball->count * sizeof *q);
+    BYTE *in = malloc(ball->count);
+    unsigned i, t, part = 0;
+    int ok = q && in, j, k, n, sides;
+    for (i = 0; ok && i < ball->count; i++) {
+        float at[3] = {ball->at[i * 3] / size, ball->at[i * 3 + 1] / size, ball->at[i * 3 + 2] / size};
+        unbend(at, q[i]);
+        in[i] = nearest_centre(q[i], centre, count);
+    }
+    for (t = 0; ok && t + 2 < ball->corners; t += 3) {
+        Corner whole[3], shape[MAX_SIDES];
+        while (part + 1 < ball->parts && t >= ball->end[part]) part++;
+        for (k = 0; k < 3; k++) {
+            unsigned v = ball->index[t + k];
+            if (v >= ball->count) { ok = 0; break; }
+            memcpy(whole[k].q, q[v], sizeof whole[k].q);
+            for (j = 0; j < 3; j++) { whole[k].at[j] = ball->at[v * 3 + j]; whole[k].face[j] = (signed char)(ball->facing[v] >> j * 8) / 127.0f; }
+            whole[k].uv[0] = half_to_float(ball->uv[v] & 0xffff);
+            whole[k].uv[1] = half_to_float(ball->uv[v] >> 16);
+            whole[k].from = v;
+        }
+        if (!ok) break;
+        n = in[whole[0].from];
+        if (in[whole[1].from] == n && in[whole[2].from] == n) { ok = put_triangle(&into[n].ground[part], &whole[0], &whole[1], &whole[2]); continue; }
+        for (n = 0; ok && n < count; n++) {
+            memcpy(shape, whole, sizeof whole);
+            for (sides = 3, k = 0; sides && k < count; k++) if (k != n) sides = clip(shape, sides, centre[n], centre[k]);
+            for (k = 2; ok && k < sides; k++) ok = put_triangle(&into[n].ground[part], &shape[0], &shape[k - 1], &shape[k]);
+        }
+    }
+    free(q);
+    free(in);
+    return ok;
+}
+
+/* A corner of a broken face: where it really is, which way the rock faces there, and its spot on the rock picture. */
+static void finish_corner(Corner *c, float size, const float *right, const float *up, const float *way)
+{
+    float beside[3], above[3], a[3], b[3];
+    int i;
+    bend(c->q, c->at);
+    for (i = 0; i < 3; i++) { beside[i] = c->q[i] + right[i] * 0.012f; above[i] = c->q[i] + up[i] * 0.012f; }
+    bend(beside, a);
+    bend(above, b);
+    for (i = 0; i < 3; i++) { a[i] -= c->at[i]; b[i] -= c->at[i]; }
+    for (i = 0; i < 3; i++) c->face[i] = a[(i + 1) % 3] * b[(i + 2) % 3] - a[(i + 2) % 3] * b[(i + 1) % 3];
+    if (!make_unit(c->face)) memcpy(c->face, way, sizeof c->face);
+    c->uv[0] = dot(c->q, right) * 1.6f;
+    c->uv[1] = dot(c->q, up) * 1.6f;
+    c->from = 0;
+    for (i = 0; i < 3; i++) c->at[i] *= size;
+}
+
+/* The broken face between two chunks: a round sheet through the planet, cut down to where both of them meet. */
+#define RINGS            16
+#define SPOKES           48
+static int share_face(float size, const float (*centre)[3], int count, int a, int b, Chunkful *into)
+{
+    float way[3], right[3], up[3], out, wide, len = 0;
+    int i, j, k, ring, spoke, half, sides, ok = 1;
+    for (i = 0; i < 3; i++) { way[i] = centre[b][i] - centre[a][i]; len += way[i] * way[i]; }
+    len = sqrtf(len);
+    out = (dot(centre[b], centre[b]) - dot(centre[a], centre[a])) / 2 / len;
+    if (out >= 1 || out <= -1) return 1;
+    wide = sqrtf(1 - out * out);
+    make_unit(way);
+    for (k = 0, i = 1; i < 3; i++) if (fabsf(way[i]) < fabsf(way[k])) k = i;
+    for (i = 0; i < 3; i++) up[i] = (i == k) - way[i] * way[k];
+    make_unit(up);
+    for (i = 0; i < 3; i++) right[i] = up[(i + 1) % 3] * way[(i + 2) % 3] - up[(i + 2) % 3] * way[(i + 1) % 3];
+    for (ring = 0; ok && ring < RINGS; ring++) for (spoke = 0; ok && spoke < SPOKES; spoke++) for (half = 0; ok && half < 2; half++) {
+        static const char ring_of[2][3] = {{0, 1, 1}, {0, 1, 0}}, spoke_of[2][3] = {{0, 0, 1}, {0, 1, 1}};
+        Corner shape[MAX_SIDES], turned[3];
+        if (!ring && half) continue;
+        memset(shape, 0, 3 * sizeof *shape);
+        for (i = 0; i < 3; i++) {
+            float r = wide * (ring + ring_of[half][i]) / RINGS, turn = 6.2831853f * ((spoke + spoke_of[half][i]) % SPOKES) / SPOKES;
+            for (j = 0; j < 3; j++) shape[i].q[j] = way[j] * out + (right[j] * cosf(turn) + up[j] * sinf(turn)) * r;
+        }
+        for (sides = 3, k = 0; sides && k < count; k++) if (k != a && k != b) sides = clip(shape, sides, centre[a], centre[k]);
+        for (i = 0; i < sides; i++) finish_corner(&shape[i], size, right, up, way);
+        for (k = 2; ok && k < sides; k++) {
+            const Corner *three[3] = {&shape[0], &shape[k - 1], &shape[k]};
+            float mid[3], deep, add[3] = {0};
+            int glow;
+            for (i = 0; i < 3; i++) mid[i] = (three[0]->q[i] + three[1]->q[i] + three[2]->q[i]) / 3;
+            wave(mid, 9, 0.12f, add);
+            deep = sqrtf(dot(mid, mid)) + add[0];
+            glow = deep < 0.56f ? (int)((0.56f - deep) / 0.42f * GLOWS) : -1;       /* 0 is the coolest */
+            if (glow >= GLOWS) glow = GLOWS - 1;
+            ok = put_triangle(glow < 0 ? &into[a].rock : &into[a].hot[glow], three[0], three[1], three[2]);
+            for (i = 0; i < 3; i++) { turned[i] = *three[i]; for (j = 0; j < 3; j++) turned[i].face[j] *= -1; }
+            ok = ok && put_triangle(glow < 0 ? &into[b].rock : &into[b].hot[glow], &turned[0], &turned[2], &turned[1]);
+        }
+    }
+    return ok;
+}
+
+static void drop_chunkfuls(Chunkful *it, int count)
+{
+    int i, k;
+    for (i = 0; i < count; i++) {
+        for (k = 0; k < MAX_PARTS; k++) free(it[i].ground[k].corner);
+        for (k = 0; k < GLOWS; k++) free(it[i].hot[k].corner);
+        free(it[i].rock.corner);
+    }
+}
+
+static int cut_ball(const Ball *ball, float size, int count, Chunkful *into)
+{
+    float centre[CHUNKS][3], apart = 0.36f;
+    int i, j, tries, ok;
+    memset(into, 0, count * sizeof *into);
+    bend_seed = rand() * 32768u + rand();
+    for (i = 0; i < count; i++) for (tries = 0; ; tries++) {
+        float d = 9;
+        for (j = 0; j < 3; j++) centre[i][j] = chance(-0.95f, 0.95f);
+        if (dot(centre[i], centre[i]) > 0.9f) continue;
+        for (j = 0; j < i; j++) {
+            float v[3] = {centre[i][0] - centre[j][0], centre[i][1] - centre[j][1], centre[i][2] - centre[j][2]}, now = sqrtf(dot(v, v));
+            if (now < d) d = now;
+        }
+        if (d > apart) break;
+        if (tries > 60) { apart *= 0.9f; tries = 0; }
+    }
+    ok = share_ground(ball, size, centre, count, into);
+    for (i = 0; ok && i < count; i++) for (j = i + 1; ok && j < count; j++) ok = share_face(size, centre, count, i, j, into);
+    if (!ok) drop_chunkfuls(into, count);
+    return ok;
+}
+
+/* Our own looks for the rock: the game's rock but darker, and plain glowing colours that cool down. */
+#define ROCK_RED         0.6f
+#define ROCK_GREEN       0.45f
+#define ROCK_BLUE        0.37f
+static BYTE *rock_look, *core_look, *glow_look[GLOWS];
+static void colour_look(BYTE *look, float r, float g, float b)
+{
+    float __attribute__((aligned(16))) v[4] = {r, g, b, 1};
+    ((void (__thiscall *)(BYTE *, const char *, const float *))AT(0x674f00))(look, (const char *)AT(0xa07de4), v);
+}
+static void cool_glow(float time)
+{
+    float before = time < NOVA_BLAST ? time / NOVA_BLAST : 1, left = time < NOVA_BLAST ? 1 : expf(-(time - NOVA_BLAST) * 0.09f), hot;
+    int i;
+    for (i = 0; i < GLOWS; i++) {
+        if (i < WARM) {
+            hot = (i + 1.0f) / (WARM + 1) * left;
+            colour_look(glow_look[i], ROCK_RED + (1.3f - ROCK_RED) * hot, ROCK_GREEN + (0.16f - ROCK_GREEN) * hot, ROCK_BLUE + (0.04f - ROCK_BLUE) * hot);
+            continue;
+        }
+        hot = (i + 1.0f - WARM) / (GLOWS - WARM) * left;
+        colour_look(glow_look[i], 0.22f + 0.5f * hot + 2 * hot * hot, 0.03f + 0.9f * hot * hot * hot, 0.012f + 0.16f * hot * hot * hot * hot);
+    }
+    colour_look(core_look, 0.35f + 2.4f * before, 0.05f + 0.55f * before * before, 0.01f + 0.06f * before * before);
+}
+static BYTE *plain_look(const char *name)
+{
+    BYTE *look = NULL;
+    ((char (__thiscall *)(BYTE **, const char *, const char *))AT(0x84d980))(&look, (const char *)AT(0xa09738), name);
+    return look;
+}
+static int make_looks(void)
+{
+    BYTE *rocks = NULL;
+    char name[32];
+    int i;
+    ((void (__thiscall *)(BYTE **, const char *))AT(0x84cc70))(&rocks, "rocks");
+    if (!rocks) return 0;
+    rock_look = ((BYTE *(__cdecl *)(BYTE *, const char *, int))AT(0x8914e0))(rocks, "VillainRock", 1);
+    if (!rock_look || !(core_look = plain_look("VillainCore"))) return 0;
+    colour_look(rock_look, ROCK_RED, ROCK_GREEN, ROCK_BLUE);
+    for (i = 0; i < GLOWS; i++) {
+        snprintf(name, sizeof name, "VillainGlow%d", i);
+        glow_look[i] = i < WARM ? ((BYTE *(__cdecl *)(BYTE *, const char *, int))AT(0x8914e0))(rocks, name, 1) : plain_look(name);
+        if (!glow_look[i]) return 0;
+    }
+    cool_glow(0);
+    return 1;
+}
+
+/* Add triangles to a model of the game. Every kind of list the planet has gets filled, and then the game notes which look they have. */
+static void add_to_model(BYTE **model, const Heap *heap, BYTE *look, BYTE *planet, int ground)
+{
+    BYTE *m = *model, yes = 1;
+    unsigned points = *(unsigned *)(m + 0x20), corners = *(unsigned *)(m + 0x80), now, i, list;
+    if (!heap->count) return;
+    now = points + heap->count;
+    ((void (__thiscall *)(BYTE *, unsigned, BYTE *, int))AT(0x7d72d0))(m + 0x1c, now, planet + 0x1c, 1);
+    now = corners + heap->count;
+    ((void (__thiscall *)(BYTE *, unsigned *, BYTE *))AT(0x4a37c0))(m + 0x7c, &now, &yes);
+    for (i = 0; i < heap->count; i++) {
+        const Corner *c = &heap->corner[i];
+        float side[3] = {c->face[1], -c->face[0], 0};
+        memcpy(*(float **)(m + 0x1c) + (points + i) * 3, c->at, 12);
+        for (list = 0x28; list <= 0x64; list += 0xc) {
+            DWORD v;
+            if (*(unsigned *)(m + list + 4) < points + heap->count || *(unsigned *)(planet + list + 4) <= c->from) continue;
+            v = (*(DWORD **)(planet + list))[c->from];
+            if (list == 0x28) v = pack_way(c->face);
+            if (list == 0x4c) v = float_to_half(c->uv[0]) | float_to_half(c->uv[1]) << 16;
+            if (list == 0x34 && !ground) { if (!make_unit(side)) side[0] = 1; v = pack_way(side); }
+            (*(DWORD **)(m + list))[points + i] = v;
+        }
+        if (*(unsigned *)(m + 0x74) >= points + heap->count && *(unsigned *)(planet + 0x74) > c->from)
+            memcpy(*(BYTE **)(m + 0x70) + (points + i) * 12, *(BYTE **)(planet + 0x70) + c->from * 12, 12);
+        (*(unsigned **)(m + 0x7c))[corners + i] = points + i;
+    }
+    ((void (__thiscall *)(BYTE **, BYTE **, int, int))AT(0x85fea0))(model, &look, 0, 0);
+}
+
+static void new_chunk(BYTE **model, const float *middle)
+{
+    Chunk *k = &chunks.chunk[chunks.count];
+    BYTE *scene = GLOBAL(BYTE *, 0xa97f04), **ready;
+    int i;
+    ready = ((BYTE **(__thiscall *)(BYTE **))AT(0x856c10))(model);
+    ready = ((BYTE **(__thiscall *)(BYTE **, float, int))AT(0x856f40))(ready, 0.15f, 0);
+    *(DWORD *)(*ready + 0x18) &= 0xfddfffff;
+    ((void (__thiscall *)(BYTE *, BYTE *, int))AT(0x85e260))(*ready + 0x88, *ready + 0x1c, 0);
+    k->object = ((BYTE *(__cdecl *)(int))AT(0x44c670))(GLOBAL(int, TYPE_PIECE));
+    ((void (__thiscall *)(BYTE *, BYTE *))AT(0x4740b0))(scene, k->object);
+    k->object[0x190] = 0;
+    *(float *)(k->object + 0x194) = -3.4028235e38f;
+    ((void (__thiscall *)(BYTE *, int))AT(0x48e3f0))(k->object, GLOBAL(int, 0xa75b98));
+    *(DWORD *)(k->object + 0x10c) &= 0x35ffefe1;
+    (*(void (__thiscall **)(BYTE *, BYTE **))(*(BYTE **)k->object + 0x74))(k->object, model);
+    memcpy(k->middle, middle, sizeof k->middle);
+    for (i = 0; i < 3; i++) k->way[i] = middle[i] + chance(-0.12f, 0.12f) * chunks.size;
+    if (!make_unit(k->way)) k->way[0] = 1;
+    do for (i = 0; i < 3; i++) k->axis[i] = chance(-1, 1); while (!make_unit(k->axis));
+    k->speed = chance(0.35f, 0.8f);
+    k->spin = chance(0.12f, 0.5f);
+    chunks.count++;
+}
+
+/* A glowing ball inside, so the cracks shine. */
+static int make_core(Heap *heap, float size)
+{
+    enum { ROWS = 24, COLS = 48 };
+    static const char row_of[2][3] = {{0, 1, 1}, {0, 1, 0}}, col_of[2][3] = {{0, 0, 1}, {0, 1, 1}};
+    int row, col, half, i, k;
+    for (row = 0; row < ROWS; row++) for (col = 0; col < COLS; col++) for (half = 0; half < 2; half++) {
+        Corner three[3];
+        memset(three, 0, sizeof three);
+        for (i = 0; i < 3; i++) {
+            float down = 3.14159265f * (row + row_of[half][i]) / ROWS, round = 6.2831853f * (col + col_of[half][i]) / COLS;
+            three[i].face[0] = sinf(down) * cosf(round);
+            three[i].face[1] = cosf(down);
+            three[i].face[2] = -sinf(down) * sinf(round);
+            for (k = 0; k < 3; k++) three[i].at[k] = three[i].face[k] * size;
+        }
+        if (!put_triangle(heap, &three[0], &three[1], &three[2])) return 0;
+    }
+    return 1;
+}
+
+/* Leaves 0 pieces when the model can't be cut. */
+static int cut_planet(BYTE **model, const float *matrix)
+{
+    static Chunkful into[CHUNKS];
+    BYTE *planet = *model, *parts;
+    float middle[3], size;
+    unsigned k;
+    int i;
+    Ball ball;
+    Heap core = {0};
+    DWORD start = GetTickCount(), cutting;
+    memset(&chunks, 0, sizeof chunks);
+    memcpy(chunks.matrix, matrix, sizeof chunks.matrix);
+    if (!planet || !(size = model_size(planet, middle))) { mega->log("this planet's model has no points to cut"); return 0; }
+    ball.at = *(float **)(planet + 0x1c);
+    ball.count = *(unsigned *)(planet + 0x20);
+    ball.facing = *(DWORD **)(planet + 0x28);
+    ball.uv = *(DWORD **)(planet + 0x4c);
+    ball.index = *(unsigned **)(planet + 0x7c);
+    ball.corners = *(unsigned *)(planet + 0x80);
+    parts = *(BYTE **)(planet + 0x294);
+    ball.parts = *(unsigned *)(planet + 0x298);
+    if (*(unsigned *)(planet + 0x2c) < ball.count || *(unsigned *)(planet + 0x50) < ball.count || !ball.index || !parts || !ball.parts || ball.parts > MAX_PARTS) {
+        mega->log("can't cut this planet: %u points, %u facing, %u uv, %u corners, %u parts", ball.count, *(unsigned *)(planet + 0x2c), *(unsigned *)(planet + 0x50), ball.corners, ball.parts);
+        return 0;
+    }
+    for (k = 0; k < ball.parts; k++) ball.end[k] = *(unsigned *)(parts + k * 20 + 4) + *(unsigned *)(parts + k * 20 + 12);
+    chunks.size = size / sqrtf(3);              /* a ball's radius from its box */
+    if (!make_looks()) { mega->log("no rock for the cuts"); return 0; }
+    if (!cut_ball(&ball, chunks.size, CHUNKS, into)) { mega->log("cutting the planet failed"); return 0; }
+    cutting = GetTickCount();
+    for (i = 0; i < CHUNKS; i++) {
+        BYTE *piece = NULL;
+        ((BYTE **(__thiscall *)(BYTE **, const char *))AT(0x464cc0))(&piece, (const char *)AT(0xa5c66b));
+        if (!piece) continue;
+        for (k = 0; k < ball.parts; k++) add_to_model(&piece, &into[i].ground[k], *(BYTE **)(parts + k * 20), planet, 1);
+        add_to_model(&piece, &into[i].rock, rock_look, planet, 0);
+        for (k = 0; k < GLOWS; k++) add_to_model(&piece, &into[i].hot[k], glow_look[k], planet, 0);
+        if (model_size(piece, middle)) new_chunk(&piece, middle);
+        drop_model(&piece);
+    }
+    drop_chunkfuls(into, CHUNKS);
+    if (chunks.count && make_core(&core, chunks.size * 0.87f)) {
+        BYTE *piece = NULL;
+        ((BYTE **(__thiscall *)(BYTE **, const char *))AT(0x464cc0))(&piece, (const char *)AT(0xa5c66b));
+        if (piece) {
+            add_to_model(&piece, &core, core_look, planet, 0);
+            memset(middle, 0, sizeof middle);
+            new_chunk(&piece, middle);
+            chunks.chunk[chunks.count - 1].core = 1;
+            drop_model(&piece);
+        }
+    }
+    free(core.corner);
+    chunks.scene = GLOBAL(BYTE *, 0xa97f04);
+    mega->log("cut into %d pieces in %u + %u ms, %u points, %u parts, radius %.2f", chunks.count, (unsigned)(cutting - start), (unsigned)(GetTickCount() - cutting),
+              ball.count, ball.parts, chunks.size);
+    return chunks.count;
+}
+static int (*do_cut)(BYTE **, const float *) = cut_planet;
+static void (*do_place)(Chunk *, const float *) = place_chunk;
+static void (*do_cool)(float) = cool_glow;
+
+/* Every frame of play. The game drops the pieces itself when it leaves their scene. */
+static void run_chunks(float seconds)
+{
+    static BYTE __attribute__((aligned(16))) step[0x1000];
+    float __attribute__((aligned(16))) matrix[16];
+    BYTE *scene;
+    List *pieces;
+    unsigned i;
+    int k, shake;
+    if (!chunks.count || seconds <= 0) return;
+    chunks.time += seconds;
+    scene = planet_scene();
+    pieces = scene ? objects(scene, TYPE_PIECE) : NULL;
+    for (k = 0; k < chunks.count; k++) {
+        Chunk *it = &chunks.chunk[k];
+        if (!it->object) continue;
+        for (i = 0; pieces && i < pieces->count && pieces->items[i] != it->object; i++) {}
+        if (scene != chunks.scene || !pieces || i == pieces->count) {
+            mega->log("the pieces are gone after %.1f s", chunks.time);
+            chunks.count = 0;
+            return;
+        }
+        if (chunks.time >= CHUNKS_END) {
+            step_in(step, scene);
+            it->object[0x1c] |= 8;
+            ((char (__thiscall *)(BYTE *, int, unsigned))AT(0x873db0))(scene, GLOBAL(int, TYPE_PIECE), i);
+            step_out(step);
+            it->object = NULL;
+            continue;
+        }
+        chunk_matrix(it, chunks.time, chunks.size, chunks.matrix, matrix);
+        if (chunks.time < NOVA_BLAST)               /* it trembles, more and more */
+            for (shake = 0; shake < 3; shake++) matrix[12 + shake] += chance(-1, 1) * 0.006f * rock.radius * chunks.time / NOVA_BLAST;
+        do_place(it, matrix);
+        if (!k) do_cool(chunks.time);
+    }
+    if (chunks.time >= CHUNKS_END) { mega->log("the last pieces are gone"); chunks.count = 0; }
+}
+
+/* Stands in for the game peeling off the skin. */
+static void __attribute__((fastcall, force_align_arg_pointer)) my_peel(void *peeler, void *unused, BYTE **model, const float *matrix, int kind, const float *name, const float *where)
+{
+    (void)unused;
+    if (rock.going && rock.time == 0 && do_cut(model, matrix)) return;
+    ((void (__thiscall *)(void *, BYTE **, const float *, int, const float *, const float *))AT(PEELS_SKIN))(peeler, model, matrix, kind, name, where);
 }
 
 /* The game breaks a planet by itself when the build-up on its ground is over. This stands in for that call. */
@@ -1362,7 +1960,7 @@ static void leave_free_mode(void)
     }
     effect_left = 0;
     if (rock.going) mega->flash(0);
-    nova.going = rock.going = 0;
+    nova.going = rock.going = chunks.count = 0;
     breaking_until = 0;
     charge = 0;
 }
@@ -1408,6 +2006,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     watch_restart(player);
     run_nova(seconds);
     run_rock(seconds);
+    run_chunks(seconds);
     do_jobs();
     run_push(player);
     watch_game(player, before);
@@ -2064,6 +2663,7 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
     if (!connect_menu()) mega->log("Free Mode may stay locked until a menu is opened and closed");
     if (!connect_blast()) mega->log("multishot doesn't work for the blasts");
     if (!connect_beams()) mega->log("multishot doesn't work for heat vision");
+    if (!change_call(SKIN_PEELS, PEELS_SKIN, my_peel)) mega->log("rocky planets won't break into chunks");
     if (!change_call(GROUND_BREAKS, BREAKS_ROCK, my_break_rock)) mega->log("the Earth explodes the way it always did");
     if (!connect_balls()) mega->log("several megatons will look like one in the air");
     mega->on_frame(frame);

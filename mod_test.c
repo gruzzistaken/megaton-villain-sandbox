@@ -108,8 +108,29 @@ static void test_beams(void)
   GLOBAL(BYTE,FREE_MODE)=0; *(float*)(ray_player+BEAM_ON)=1; ray_runs=0; t_ray_run(); CHECK(ray_runs==1);
   shots=0; spread=3; beam.player=NULL; beam_go=go; beam_end=end; do_draw_beam=(DrawBeamFn)AT(BEAM_DRAW); GLOBAL(BYTE,FREE_MODE)=mode; GLOBAL(BYTE*,PLAYER)=was;
 }
+static void fake_cool(float t){ (void)t; }
+static int placed; static void fake_place_chunk(Chunk*k,const float*m){ CHECK(k->object&&m[15]==1); placed++; }
+/* The cutter, on a ball of our own: every chunk is closed, and together they fill the ball. */
+static void heap_sum(const Heap*h,double*room,double*open){ unsigned i; int k; for(i=0;i<h->count;i+=3){ const float*a=h->corner[i].at,*b=h->corner[i+1].at,*c=h->corner[i+2].at; for(k=0;k<3;k++){ int x=(k+1)%3,y=(k+2)%3; double n=(b[x]-a[x])*(double)(c[y]-a[y])-(b[y]-a[y])*(double)(c[x]-a[x]); open[k]+=n/2; *room+=a[k]*n/6; } for(k=0;k<3;k++){ float f=dot(h->corner[i+k].face,h->corner[i+k].face); if(!(f>.9f&&f<1.1f)||!(dot(h->corner[i+k].at,h->corner[i+k].at)<4.3f)) fails++; } } }
+#define NEAR(a,b) (fabs((a)-(b))<1e-3)
+static void test_cutter(void)
+{
+    { Heap h={0}; double room=0,open[3]={0}; CHECK(make_core(&h,1)); heap_sum(&h,&room,open); CHECK(room>4.1&&room<4.2&&fabs(open[0])+fabs(open[1])+fabs(open[2])<.01); free(h.corner); }
+    { Chunk k={0}; float __attribute__((aligned(16))) one[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1},m[16]; k.core=1; k.axis[0]=1; k.way[0]=1; k.speed=.5f; chunk_matrix(&k,5,1,one,m); CHECK(m[0]>1.05f&&m[0]<1.134f&&m[12]==0); chunk_matrix(&k,NOVA_BLAST+.3f,1,one,m); CHECK(NEAR(m[0],.001f)&&m[12]==0); }
+    enum{ROWS=60,COLS=120}; static float at[(ROWS+1)*(COLS+1)*3]; static DWORD facing[(ROWS+1)*(COLS+1)],uv[(ROWS+1)*(COLS+1)]; static unsigned index[ROWS*COLS*6]; static Chunkful into[CHUNKS];
+    Ball b={at,facing,uv,index,(ROWS+1)*(COLS+1),0,2,{0}}; int r,s,i,k,round; float v; unsigned n;
+    for(i=0x420;i<0x7800;i++) if(float_to_half(half_to_float(i))!=(unsigned)i) fails++; CHECK(float_to_half(-1)==0xbc00&&float_to_half(.5f)==0x3800);
+    for(r=0;r<=ROWS;r++) for(s=0;s<=COLS;s++){ float a=3.14159265f*r/ROWS,t=6.2831853f*(s%COLS)/COLS,p[3]; n=r*(COLS+1)+s; p[0]=sinf(a)*cosf(t); p[1]=r==0||r==ROWS?cosf(a):cosf(a); p[2]=-sinf(a)*sinf(t); if(r==0||r==ROWS) p[0]=p[2]=0; facing[n]=pack_way(p); for(k=0;k<3;k++) at[n*3+k]=p[k]*2; uv[n]=float_to_half((float)s/COLS)|float_to_half((float)r/ROWS)<<16; }
+    for(r=0;r<ROWS;r++) for(s=0;s<COLS;s++){ unsigned a=r*(COLS+1)+s,q[6]={a,a+COLS+1,a+COLS+2,a,a+COLS+2,a+1}; memcpy(index+b.corners,q,sizeof q); b.corners+=6; }
+    b.end[0]=b.corners/2/3*3; b.end[1]=b.corners;
+    for(round=0;round<4;round++){ double all=0; unsigned corners=0,hot=0; DWORD took=GetTickCount(); srand(round*77+1); CHECK(cut_ball(&b,2,CHUNKS,into)); took=GetTickCount()-took; v=9;
+        for(i=0;i<CHUNKS;i++){ double room=0,open[3]={0}; heap_sum(&into[i].ground[0],&room,open); heap_sum(&into[i].ground[1],&room,open); heap_sum(&into[i].rock,&room,open); for(k=0;k<GLOWS;k++){ heap_sum(&into[i].hot[k],&room,open); hot+=into[i].hot[k].count; }
+            if(!(room>.01&&fabs(open[0])+fabs(open[1])+fabs(open[2])<.05)) { printf("chunk %d room %.3f open %.3f %.3f %.3f\n",i,room,open[0],open[1],open[2]); fails++; } all+=room; if(room<v) v=room; corners+=into[i].rock.count+into[i].ground[0].count+into[i].ground[1].count; CHECK(into[i].rock.count+into[i].ground[0].count<65000); }
+        printf("cutter: %u ms, room %.2f of %.2f, smallest %.3f, %u corners, %u hot\n",(unsigned)took,all,4.18879*8,v,corners,hot); CHECK(fabs(all-4.18879*8)<.4&&hot>100&&took<1000); drop_chunkfuls(into,CHUNKS); }
+}
+
 int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_game(v[1])){puts("could not map the game");return 1;} printf("game code mapped at %p\n",base); mega=&t_api;
-  CHECK(right_game()); test_blast(); test_beams(); test_balls();
+  CHECK(right_game()); test_cutter(); test_blast(); test_beams(); test_balls();
   /* the reader, with the game's code */
   { Reader r={{(char*)AT(EMPTY_TEXT),1,1},NULL,0,-1}; const char*s="  // note\n  CScriptX { }"; 
     ((void(__thiscall*)(Reader*,const char*,unsigned,const char*))AT(0x82f9b0))(&r,s,strlen(s),NULL); CHECK(r.length==strlen(s)); CHECK(r.position==0); CHECK(r.data&&!strcmp(r.data,s));
@@ -163,6 +184,16 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
     rock.going=1; rock.time=0; rock.next=0; plays=0; run_rock(3); CHECK(plays==3); run_rock(1/60.f); CHECK(plays==3);     /* one slow frame */
     pl[0x1c]=0; rock.next=0; k=plays; run_rock(1/60.f); CHECK(!rock.going&&plays==k); rock.going=1;     /* a new one after a restart */
     lists_o[11].count=0; rock.next=0; run_rock(1/60.f); CHECK(!rock.going&&!steps); lists_o[11]=oldl; GLOBAL(int,TYPE_PLANET)=oldt; GLOBAL(BYTE*,PLAYER)=oldp; do_play=play_effect; }
+  /* the chunks: whole at first, a crack that opens, then apart; the rest of the planet's place and size stays */
+  { float planet[16]={2,0,0,0, 0,2,0,0, 0,0,2,0, 10,20,30,1},m[16],was=0,t; Chunk k={0}; int i,j,n; k.middle[0]=1; k.way[0]=1; k.axis[1]=1; k.speed=.5f; k.spin=.3f;
+    for(t=0;t<CHUNKS_END-3;t+=1/60.f){ float at[3],away=0; chunk_matrix(&k,t,3,planet,m); for(j=0;j<3;j++) at[j]=k.middle[0]*m[j]+m[12+j]; away=at[0]-12; CHECK(away>=was&&away-was<.12f&&fabs(at[1]-20)<.001&&fabs(at[2]-30)<.001); was=away; for(i=0;i<3;i++) CHECK(fabs(m[i*4]*m[i*4]+m[i*4+1]*m[i*4+1]+m[i*4+2]*m[i*4+2]-4)<.001); if(t<.02f) CHECK(away<.03f); if(t<NOVA_BLAST) CHECK(away<.9f); } CHECK(was>8);
+    chunk_matrix(&k,CHUNKS_END,3,planet,m); CHECK(fabs(m[0])<.01);
+    static BYTE obj[3][0x400]; static BYTE*objs[3]; int oldt=GLOBAL(int,TYPE_PIECE); List oldl=lists_o[14]; GLOBAL(int,TYPE_PIECE)=14; for(i=0;i<3;i++) objs[i]=obj[i]; lists_o[14].items=objs; lists_o[14].count=3; step_in=fake_in; step_out=fake_out; do_place=fake_place_chunk; do_cool=fake_cool;
+    static BYTE player2[0x1000],pl2[0x400]; static BYTE*pls2[1]={pl2}; BYTE*oldp=GLOBAL(BYTE*,PLAYER); int oldk=GLOBAL(int,TYPE_PLANET); List oldpl=lists_o[11]; GLOBAL(BYTE*,PLAYER)=player2; GLOBAL(int,TYPE_PLANET)=11; lists_o[11].items=pls2; lists_o[11].count=1;
+    memset(&chunks,0,sizeof chunks); chunks.count=2; chunks.scene=outer; chunks.size=1; memcpy(chunks.matrix,planet,sizeof planet); for(i=0;i<2;i++){ chunks.chunk[i]=k; chunks.chunk[i].object=obj[i+1]; }
+    run_chunks(1/60.f); CHECK(placed==2&&chunks.count==2); for(n=0;n<60*46;n++) run_chunks(1/60.f); CHECK(!chunks.count&&(obj[1][0x1c]&8)&&(obj[2][0x1c]&8)&&!(obj[0][0x1c]&8)&&!steps); n=placed; run_chunks(1/60.f); CHECK(placed==n);
+    chunks.count=2; chunks.time=1; for(i=0;i<2;i++) chunks.chunk[i].object=obj[i+1]; lists_o[14].count=2; run_chunks(1/60.f); CHECK(!chunks.count);      /* the game dropped one */
+    lists_o[14]=oldl; GLOBAL(int,TYPE_PIECE)=oldt; do_place=place_chunk; do_cool=cool_glow; lists_o[11]=oldpl; GLOBAL(int,TYPE_PLANET)=oldk; GLOBAL(BYTE*,PLAYER)=oldp; }
   /* changing the game's effects: every setting goes back exactly, curves and colours included */
   { static BYTE copy[3][0x200],copy2[10][64]; int k,p; get_part=fake_part; for(k=0;k<3;k++)for(p=0;p<0x200;p++)parts_mem[k][p]=(BYTE)(k*7+p*3); for(k=0;k<10;k++)for(p=0;p<64;p++)points_mem[k][p]=(BYTE)(k+p*5);
     p=0; for(k=1;k<3;k++){ static const int at[]={0x28,0x3c,0xd4,0x14c}; int q; for(q=0;q<4;q++){ *(BYTE**)(parts_mem[k]+at[q]+8)=points_mem[p++]; *(int*)(parts_mem[k]+at[q]+12)=1; } *(BYTE**)(parts_mem[k]+0x11c+16)=points_mem[p++]; *(int*)(parts_mem[k]+0x11c+20)=2; }
