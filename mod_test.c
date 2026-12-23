@@ -165,7 +165,7 @@ static void set_planet(BYTE*p,const float*turn,const float*at,float size){ int i
 static void test_map(void)
 {
     static BYTE p[5][0x400]; static BYTE*list[5]; float axis[3]={.6f,0,.8f},one[16],two[16],at[5][3]={{0,0,0},{100,5,0},{0,300,40},{-38000,20,900},{7,7,-900}},move[3]={-400,1200,60},to[3],way[3]={1,0,0}; int i,k,oldk=GLOBAL(int,TYPE_PLANET); List oldl=lists_o[11]; static BYTE pl[0x1000]; BYTE*oldp=GLOBAL(BYTE*,PLAYER);
-    GLOBAL(BYTE*,PLAYER)=pl; GLOBAL(int,TYPE_PLANET)=11; for(i=0;i<5;i++) list[i]=p[i]; lists_o[11].items=list; lists_o[11].count=5; do_refresh=fake_refresh;
+    GLOBAL(BYTE*,PLAYER)=pl; GLOBAL(int,TYPE_PLANET)=11; for(i=0;i<5;i++) list[i]=p[i]; lists_o[11].items=list; lists_o[11].count=5; do_refresh=fake_refresh; dusk.going=0;
     turn_matrix(axis,.3f,one); for(i=0;i<5;i++) set_planet(p[i],one,at[i],3+i);
     memset(&props,0,sizeof props); props.count=1; props.middle[0]=10; props.prop[0].way[0]=1; for(i=0;i<16;i+=5) props.matrix[i]=1; follow_map(); CHECK(marks[3].planet==p[3]); follow_map(); CHECK(props.middle[0]==10);
     /* one planet on its own is not the map */
@@ -178,8 +178,21 @@ static void test_map(void)
     { float sun[3]={1,.8f,.5f},red[3]={1,.5f,.5f},red2[3]={1,.35f,.3f},blue[3]={.7f,.9f,1}; CHECK(star_kind(sun)==YELLOW&&star_kind(red)==RED&&star_kind(red2)==RED&&star_kind(blue)==BLUE); }
 }
 
+static int nearest_calls; static void __cdecl fake_nearest(void){ nearest_calls++; }
+static void test_light(void)
+{
+    static BYTE star[0x500]; float at[3]={5,6,7},red[3]={1,.35f,.3f}; static const DWORD reads[]={0x6c957e,0x6c9651,0x6c968b,0x6c96dd}; int i;
+    memset(&dusk,0,sizeof dusk); GLOBAL(BYTE*,NEAREST_STAR)=star; CHECK(connect_light()); CHECK(light_star==star); CHECK(!connect_light());
+    for(i=0;i<4;i++){ BYTE*code=AT(reads[i]); CHECK(*(BYTE***)(code+(*code==0xa1?1:2))==&light_star); }
+    { BYTE*call=AT(0x6c92ba); CHECK(call+5+*(int*)(call+1)==(BYTE*)my_nearest); }
+    real_nearest=fake_nearest; keep_light(at,red); my_nearest(); CHECK(nearest_calls==1&&light_star==star);
+    GLOBAL(BYTE*,NEAREST_STAR)=NULL; my_nearest(); CHECK(light_star==gone_star&&!*(int*)(gone_star+0xe0)&&((float*)(gone_star+0x60))[1]==6&&((float*)(gone_star+0x210))[1]==.35f);
+    GLOBAL(BYTE*,NEAREST_STAR)=star; my_nearest(); CHECK(dusk.going&&light_star==star); dusk.start-=3000; my_nearest(); CHECK(!dusk.going);
+    GLOBAL(BYTE*,NEAREST_STAR)=NULL; my_nearest(); CHECK(!light_star);
+}
+
 int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_game(v[1])){puts("could not map the game");return 1;} printf("game code mapped at %p\n",base); mega=&t_api;
-  CHECK(right_game()); test_cutter(); test_blast(); test_beams(); test_balls();
+  CHECK(right_game()); test_light(); test_cutter(); test_blast(); test_beams(); test_balls();
   /* the reader, with the game's code */
   { Reader r={{(char*)AT(EMPTY_TEXT),1,1},NULL,0,-1}; const char*s="  // note\n  CScriptX { }"; 
     ((void(__thiscall*)(Reader*,const char*,unsigned,const char*))AT(0x82f9b0))(&r,s,strlen(s),NULL); CHECK(r.length==strlen(s)); CHECK(r.position==0); CHECK(r.data&&!strcmp(r.data,s));

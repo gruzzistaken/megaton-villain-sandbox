@@ -746,6 +746,61 @@ static void (*step_in)(BYTE *, BYTE *) = enter_scene, (*step_out)(BYTE *) = leav
 #define AIR_COLOR        (0x1a4 + 0x6c) /* red, green, blue: what a star is coloured with */
 #define NOVA_BLAST       6.0f           /* the game's shock ring and sound start here */
 typedef struct StarLook StarLook;
+/* In space, the game lights everything from the nearest star, and turns that light off when there is none. On the ground it has
+ * another light that stays. So planets went black when their star blew up, until you got close. The light now stays where the
+ * star was. Only the light is told about it, or the game would draw a star there too. */
+#define NEAREST_STAR     0xa8b800
+#define STAR_LIGHT       0x308
+static struct { int going; DWORD start; float at[3], color[3]; } dusk;
+static BYTE *light_star;                /* the star the light comes from */
+static BYTE __attribute__((aligned(16))) gone_star[0x500];
+static void (__cdecl *real_nearest)(void);
+
+static void keep_light(const float *at, const float *color)
+{
+    memcpy(dusk.at, at, sizeof dusk.at);
+    memcpy(dusk.color, color, sizeof dusk.color);
+    dusk.start = GetTickCount();
+    dusk.going = 1;
+    mega->log("its light stays at %.1f %.1f %.1f", at[0], at[1], at[2]);
+}
+static void pick_light(void)
+{
+    light_star = GLOBAL(BYTE *, NEAREST_STAR);
+    if (light_star && dusk.going && GetTickCount() - dusk.start > 2000) dusk.going = 0;     /* another star has taken over */
+    if (light_star || !dusk.going) return;
+    memcpy(gone_star + 0x60, dusk.at, sizeof dusk.at);          /* where it is, when it's not part of something else */
+    memcpy(gone_star + AIR_COLOR, dusk.color, sizeof dusk.color);
+    *(float *)(gone_star + AIR_COLOR + 12) = 1;
+    *(float *)(gone_star + STAR_LIGHT) = 1;
+    light_star = gone_star;
+}
+static void __cdecl my_nearest(void) { real_nearest(); pick_light(); }
+
+static int connect_light(void)
+{
+    static const DWORD reads[] = {0x6c957e, 0x6c9651, 0x6c968b, 0x6c96dd};
+    BYTE *call = AT(0x6c92ba), *first = AT(reads[0]);
+    DWORD old;
+    int i;
+    if (call[0] != 0xe8 || call + 5 + *(int *)(call + 1) != (BYTE *)AT(0x5f3730)) return 0;
+    for (i = 0; i < COUNT(reads); i++) {
+        BYTE *code = AT(reads[i]);
+        if (*(BYTE **)(code + (*code == 0xa1 ? 1 : 2)) != (BYTE *)AT(NEAREST_STAR)) return 0;
+    }
+    if (!VirtualProtect(call, first + 0x200 - call, PAGE_EXECUTE_READWRITE, &old)) return 0;
+    real_nearest = (void (__cdecl *)(void))AT(0x5f3730);
+    pick_light();
+    for (i = 0; i < COUNT(reads); i++) {
+        BYTE *code = AT(reads[i]);
+        *(BYTE ***)(code + (*code == 0xa1 ? 1 : 2)) = &light_star;
+    }
+    *(int *)(call + 1) = (int)((BYTE *)my_nearest - (call + 5));
+    VirtualProtect(call, first + 0x200 - call, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), call, first + 0x200 - call);
+    return 1;
+}
+
 static struct { BYTE *star; float time, size, color[3]; int going, kind, belts, layer; float next, middle[3], seen_from[3], radius; const StarLook *look; } nova;
 
 /* A gas planet: shivers and falls in on itself, slowly and then all at once, and bursts. */
@@ -2655,6 +2710,7 @@ static void run_nova(float seconds)
         }
         if (nova.time >= NOVA_BLAST + 0.1f) {
             mega->log("it is gone");
+            if (nova.kind == 2) keep_light(nova.middle, nova.color);
             remove_rings(scene, planet_name(nova.star));
             remove_object(scene, TYPE_PLANET, i);
             nova.star = NULL;
@@ -2725,7 +2781,7 @@ static void follow_map(void)
     float now[COUNT(marks)][12];
     int k, i, lead = -1, agree = 0, against = 0, here[COUNT(marks)] = {0}, count = 0;
     unsigned n;
-    if (!props.count && !chunks.count && !nova.going && !rock.going) { memset(marks, 0, sizeof marks); return; }
+    if (!props.count && !chunks.count && !nova.going && !rock.going && !dusk.going) { memset(marks, 0, sizeof marks); return; }
     scene = planet_scene();
     planets = scene ? objects(scene, TYPE_PLANET) : NULL;
     if (!planets) return;
@@ -2754,6 +2810,7 @@ static void follow_map(void)
             if (GetTickCount() - said > 5000) { said = GetTickCount(); mega->log("the map moved by %.1f %.1f %.1f, %d of %d planets agree", b[9] - a[9], b[10] - a[10], b[11] - a[11], agree + 1, count); }
             map_place(a, b, props.middle); map_matrix(a, b, props.matrix); map_matrix(a, b, chunks.matrix);
             map_place(a, b, nova.middle); map_place(a, b, nova.seen_from); map_place(a, b, rock.middle); map_place(a, b, rock.seen_from);
+            map_place(a, b, dusk.at);
             for (i = 0; i < props.count; i++) {
                 for (k = 0; k < 3; k++) map_turn(a, b, props.prop[i].base + k * 3);
                 map_turn(a, b, props.prop[i].way);
@@ -3067,7 +3124,7 @@ static void leave_free_mode(void)
     }
     effect_left = 0;
     if (rock.going) mega->flash(0);
-    nova.going = rock.going = chunks.count = props.count = 0;
+    dusk.going = nova.going = rock.going = chunks.count = props.count = 0;
     breaking_until = 0;
     charge = 0;
 }
@@ -3771,6 +3828,7 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
         VirtualProtect(slot, sizeof *slot, old, &old);
     }
     if (!connect_menu()) mega->log("Free Mode may stay locked until a menu is opened and closed");
+    if (!connect_light()) mega->log("planets stay dark when their star is gone");
     if (!connect_blast()) mega->log("multishot doesn't work for the blasts");
     if (!connect_beams()) mega->log("multishot doesn't work for heat vision");
     if (!change_call(SKIN_PEELS, PEELS_SKIN, my_peel)) mega->log("rocky planets won't break into chunks");
