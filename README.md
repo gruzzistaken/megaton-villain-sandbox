@@ -1,0 +1,62 @@
+# Villain Sandbox for Megaton Rainfall
+
+A free-roam mod for Megaton Rainfall. Travel to any city or planet, change your powers' cooldowns, spawn enemies, and blow up whole planets and the Sun. It comes with MegaLoader, a small mod loader made for it.
+
+![Saturn seen from space, right after travelling to it](docs/saturn.jpg)
+
+[Website](https://gruzzistaken.github.io/megaton-villain-sandbox/) · [Download](https://github.com/gruzzistaken/megaton-villain-sandbox/releases/latest)
+
+## Install
+
+You need Megaton Rainfall for Windows. The mod is written for one exact build of the game, from August 2019. With any other build it stays off, and `Mods\loader_log.txt` says "this is a different version of the game".
+
+1. Download `VillainSandbox.zip` from the [latest release](https://github.com/gruzzistaken/megaton-villain-sandbox/releases/latest).
+2. Open the folder that holds `MegatonRainfall.exe`.
+3. Copy `dinput8.dll` and the `Mods` folder from the zip into it.
+4. Start the game and choose **Free Mode**. The mod unlocks it.
+
+To uninstall, delete `dinput8.dll` and the `Mods` folder. No game file is changed.
+
+## Keys
+
+| Key | What it does |
+| --- | --- |
+| Keypad 0 | Open or close the menu |
+| Arrow keys | In the menu: up and down pick a row, left and right change it |
+| Keypad . | Open the city and planet picker. Type a name, then press Enter |
+| Keypad 7 / 9 | Previous or next enemy |
+| Keypad 8 / 5 | Spawn 1 or 5 of that enemy |
+| K | Remove all enemies |
+
+The menu sets the megaton's charge speed, the cooldown of each power, and the enemy.
+
+## Blow up a planet
+
+1. Travel to a planet with the picker and fly right up to it.
+2. Hold the megaton until "Planet breaker ready" shows. A higher charge speed makes this quicker.
+3. Aim at the planet and let go.
+
+The mod moves you back until you can see all of it. Rocky planets and moons break apart, gas planets collapse and burst into a ring, and stars go supernova. Black holes and neutron stars can't be broken.
+
+## Good to know
+
+- **Log:** the loader writes `Mods\loader_log.txt`, to help find problems. It lists the keys and mouse buttons you press while the game is in front, along with what the mod does. It stays on your PC; neither the loader nor the mod goes online.
+- **Antivirus:** the mod changes the running game's memory and uses the name of a Windows file (`dinput8.dll`) so that the game loads it. Some antivirus programs distrust that. The source is all here if you want to check or build it yourself.
+- **Crash at the start:** if the game closes within its first seconds, the loader skips all mods once on the next start.
+- **VR:** not tested.
+
+## Build it
+
+Get the x86 version of [w64devkit](https://github.com/skeeto/w64devkit), then run this from its shell:
+
+```sh
+W64DEVKIT=/path/to/w64devkit sh build.sh
+```
+
+`sh build.sh test` also runs the tests. They need your own copy of the game: set `GAME_EXE` to its `MegatonRainfall.exe`.
+
+To write your own mod for MegaLoader, start from `first_mod.c` and `megaloader.h`.
+
+---
+
+Fan-made. Not affiliated with Pentadimensional Games. This repository contains no game files.

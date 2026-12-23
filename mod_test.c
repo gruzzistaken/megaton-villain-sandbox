@@ -1,0 +1,136 @@
+/* Checks villain_sandbox.c against the real game file: its code is copied to
+ * a free address (as Windows does), and the functions that work without a running
+ * game are called for real. */
+#include "villain_sandbox.c"
+static int fails; static char shown[4096]; static BYTE keys_down[256], keys_new[256], hid[256]; static int blocked;
+#define CHECK(c) do{ if(!(c)){printf("FAILED line %d: %s\n",__LINE__,#c);fails++;} }while(0)
+static void t_log(const char*f,...){va_list a;va_start(a,f);printf("  log: ");vprintf(f,a);puts("");va_end(a);}
+static void t_frame(void(*f)(void)){(void)f;} static int t_held(int k){return keys_down[k];} static int t_new(int k){return keys_new[k];}
+static void t_block(int on){blocked=on;} static void t_text(const char*s){snprintf(shown,sizeof shown,"%s",s?s:"");} static void t_hide(int k,int on){hid[k]=on;}
+static float flashed; static void t_flash(float a){ flashed=a; }
+static const MegaApi t_api={3,t_log,t_frame,t_held,t_new,t_block,t_text,t_hide,t_flash};
+static void tap(int k){keys_down[k]=keys_new[k]=1;last_update=GetTickCount();frame();keys_new[k]=0;keys_down[k]=0;last_update=GetTickCount();frame();}
+static int map_game(const char*path){ FILE*f=fopen(path,"rb"); static BYTE file[8000000]; size_t n=fread(file,1,sizeof file,f); IMAGE_NT_HEADERS*nt=(void*)(file+((IMAGE_DOS_HEADER*)file)->e_lfanew); IMAGE_SECTION_HEADER*s=IMAGE_FIRST_SECTION(nt); int i;
+  BYTE*m=VirtualAlloc(NULL,nt->OptionalHeader.SizeOfImage,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE); IMAGE_IMPORT_DESCRIPTOR*d; fclose(f); if(!n||!m)return 0;
+  memcpy(m,file,nt->OptionalHeader.SizeOfHeaders); for(i=0;i<nt->FileHeader.NumberOfSections;i++)memcpy(m+s[i].VirtualAddress,file+s[i].PointerToRawData,s[i].SizeOfRawData<s[i].Misc.VirtualSize?s[i].SizeOfRawData:s[i].Misc.VirtualSize);
+  base=m; { BYTE*q=m+nt->OptionalHeader.DataDirectory[5].VirtualAddress,*e=q+nt->OptionalHeader.DataDirectory[5].Size; DWORD by=(DWORD)m-0x400000; /* move the addresses inside the code, as Windows does */
+    while(q<e&&((DWORD*)q)[1]){ DWORD page=((DWORD*)q)[0],size=((DWORD*)q)[1],k; WORD*w=(WORD*)(q+8); for(k=0;k<(size-8)/2;k++)if(w[k]>>12==3)*(DWORD*)(m+page+(w[k]&0xfff))+=by; q+=size; } }
+  for(d=(void*)(m+nt->OptionalHeader.DataDirectory[1].VirtualAddress);d->Name;d++){ HMODULE h; IMAGE_THUNK_DATA*a=(void*)(m+d->OriginalFirstThunk),*b=(void*)(m+d->FirstThunk); char*nm=(char*)m+d->Name; if(_stricmp(nm,"MSVCR100.dll")&&_stricmp(nm,"MSVCP100.dll")&&_stricmp(nm,"KERNEL32.dll"))continue; h=LoadLibraryA(nm); if(!h){printf("no %s\n",nm);return 0;}
+    for(;a->u1.AddressOfData;a++,b++)if(!IMAGE_SNAP_BY_ORDINAL(a->u1.Ordinal))b->u1.Function=(DWORD)GetProcAddress(h,((IMAGE_IMPORT_BY_NAME*)(m+a->u1.AddressOfData))->Name);} return 1; }
+static BYTE outer[0x1000],inner[0x1000],subs[0x400],game_app[0x2000]; static List lists_o[200],*tab_o[200],lists_i[200],*tab_i[200];
+static BYTE ufo_mem[3][0x700],*ufos_o[1],*ufos_i[2],*sub_items[1];
+static int built; static int __attribute__((thiscall)) fake_menu(void*self,int a){ built=self==(void*)0x1234&&a==77&&GLOBAL(BYTE,FREE_UNLOCKED)==1; return 42; }
+static const char*gone=""; static int fake_gone(const char*n){ return !strcmp(n,gone); }
+static BYTE place_mem[3][0x100],*kids[4]; static float put[3]; static BYTE*seen_scene;
+static BYTE*fake_place(const char*n,const char*p,float*w,float d){ BYTE*q=place_mem[2]; CHECK(!strcmp(p,strncmp(n,"go_",3)?"earth":n+3)&&d==0); *(const char**)(q+8)=strdup(n); memcpy(put,w,12); seen_scene=GLOBAL(BYTE*,CURRENT_SCENE); kids[1]=q; *(int*)(place_mem[0]+0x78)=2; return q; }
+static int runs,deep=1; static char order[64]; static void fake_run(const char*s){ if(strlen(order)<60)strcat(order,strstr(s,"CloseUfoGroup")?"|":strstr(s,"SpawnObject")?"S":"."); if(++runs<50){ do_jobs(); if(deep)do_jobs_once(); } }
+static int blasts,shot_ends; static float blast_at[3]; static void fake_blast(const float*a,const float*w){ blasts++; memcpy(blast_at,a,12); CHECK(w[1]==-1); }
+static BYTE parts_mem[3][0x200],points_mem[10][64]; static BYTE*fake_part(const char*e,int n,int p,BYTE*k){ (void)n; (void)k; return !strcmp(e,WAKE)?parts_mem[2]:p==1?parts_mem[0]:parts_mem[1]; }
+static int steps; static void fake_in(BYTE*a,BYTE*b){ (void)a; CHECK(b==outer||b==inner); steps++; } static void fake_out(BYTE*a){ (void)a; steps--; }
+static int far_breaks; static int fake_break(BYTE*p){ (void)p; far_breaks++; return 1; }
+static void __thiscall fake_shot(BYTE*s,float d){ float*a=(float*)(s+SHOT_AT),*w=(float*)(s+SHOT_WAY); int i; for(i=0;i<3;i++)a[i]+=w[i]*25000*d; *(float*)(s+SHOT_GONE)+=25000*d; if(shot_ends&&a[1]<=0){ s[SHOT_LANDED]=1; if(shot_ends==2)*(float*)(subs+BLAST_ENDS)=*(float*)(game_app+GAME_TIME)+21.5f; } }
+static void fire(BYTE*s,int n,float held,float y){ float*w=(float*)(s+SHOT_WAY); memset(s,0,0x280); *(int*)(s+SHOT_KIND)=1; *(int*)(s+SHOT_NUMBER)=n; *(float*)(s+SHOT_AT+4)=4557; w[0]=.6f; w[1]=y; *(float*)(s+SHOT_SPEED)=25000; *(float*)(s+SHOT_RANGE)=50000; charge=held; for(n=0;n<200&&!s[SHOT_LANDED]&&!(s[0x1c]&8);n++)my_shot_update(s,NULL,1/60.f); }
+static void __thiscall fake_player(BYTE*p,float d){ (void)p;(void)d; }
+int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_game(v[1])){puts("could not map the game");return 1;} printf("game code mapped at %p\n",base); mega=&t_api;
+  CHECK(right_game());
+  /* the reader, with the game's code */
+  { Reader r={{(char*)AT(EMPTY_TEXT),1,1},NULL,0,-1}; const char*s="  // note\n  CScriptX { }"; 
+    ((void(__thiscall*)(Reader*,const char*,unsigned,const char*))AT(0x82f9b0))(&r,s,strlen(s),NULL); CHECK(r.length==strlen(s)); CHECK(r.position==0); CHECK(r.data&&!strcmp(r.data,s));
+    ((void(__thiscall*)(Reader*,int))AT(0x82f530))(&r,0); printf("reader stops at: %s\n",r.data+r.position); CHECK(!strncmp(r.data+r.position,"CScriptX",8)); ((void(__cdecl*)(void*))GLOBAL(void*,0x9ea2cc))(r.data); }
+  /* enemies in two scenes, removed with the game's own function */
+  GLOBAL(int,TYPE_UFO)=5; GLOBAL(int,TYPE_SUBSCENE)=6; GLOBAL(int,TYPE_BOMB)=7; GLOBAL(int,TYPE_GRAVITY_BOMB)=8; GLOBAL(int,TYPE_DRILL_BOMB)=9; GLOBAL(int,TYPE_TITLE)=10;
+  for(i=0;i<200;i++){tab_o[i]=&lists_o[i];tab_i[i]=&lists_i[i];} *(List***)(outer+0x1c)=tab_o; *(List***)(inner+0x1c)=tab_i;
+  ufos_o[0]=ufo_mem[0]; ufos_i[0]=ufo_mem[1]; ufos_i[1]=ufo_mem[2]; lists_o[5].items=ufos_o; lists_o[5].count=1; lists_i[5].items=ufos_i; lists_i[5].count=2; sub_items[0]=subs; lists_o[6].items=sub_items; lists_o[6].count=1; *(BYTE**)(subs+0x190)=inner;
+  *(BYTE**)(game_app+0x7c)=outer; GLOBAL(BYTE*,GAME)=game_app;
+  CHECK(count_everywhere(TYPE_UFO)==3); CHECK(remove_everywhere(TYPE_UFO)==3); CHECK(*(int*)(outer+0x110)==1); CHECK(*(int*)(inner+0x110)==2); CHECK(remove_everywhere(TYPE_UFO)==0); CHECK(remove_everywhere(TYPE_BOMB)==0);
+  /* enemy chains: the crash was a -> b with nothing back from b */
+  { BYTE*a=ufo_mem[1],*b=ufo_mem[2]; 
+#define LINK(u,o) (*(BYTE**)((u)+(o)))
+    a[UFO_OPEN]=b[UFO_OPEN]=1; LINK(a,UFO_AFTER)=b; LINK(b,UFO_BEFORE)=a; CHECK(tidy_groups()==0&&LINK(a,UFO_AFTER)==b&&LINK(b,UFO_BEFORE)==a&&!a[UFO_OPEN]&&!b[UFO_OPEN]);
+    LINK(b,UFO_BEFORE)=NULL; CHECK(tidy_groups()==1&&!LINK(a,UFO_AFTER)); LINK(b,UFO_BEFORE)=(BYTE*)0x10; LINK(a,UFO_AFTER)=(BYTE*)0x20; CHECK(tidy_groups()==2&&!LINK(a,UFO_AFTER)&&!LINK(b,UFO_BEFORE)); }
+  /* the planet breaker: aimed too flat, fizzling out, left to the game, missing, aimed up, not held long enough, planet already going */
+  { static BYTE pl[0x1000],s[0x280]; BYTE*old=GLOBAL(BYTE*,PLAYER); BYTE of=GLOBAL(BYTE,FREE_MODE); GLOBAL(BYTE*,PLAYER)=pl; GLOBAL(BYTE,FREE_MODE)=1; GLOBAL(void*,DEFORMER)=pl; *(void**)(pl+NEAR_PLANET)=pl; BYTE*oe=GLOBAL(BYTE*,EARTH); GLOBAL(BYTE*,EARTH)=pl; start_break=fake_break; real_shot_update=fake_shot; start_blast=fake_blast; *(int*)(subs+RESTART_IN)=-1; *(float*)(subs+BLAST_ENDS)=-1e30f;
+    shot_ends=1; breaking_until=0; fire(s,1,31,-.05f); CHECK(blasts==1&&blast_at[0]==0&&blast_at[1]>0&&blast_at[1]<500&&s[SHOT_BREAKER]&&(s[0x1c]&8));
+    shot_ends=2; breaking_until=0; fire(s,2,31,-.05f); CHECK(blasts==1&&s[SHOT_BREAKER]); *(float*)(subs+BLAST_ENDS)=-1e30f;
+    shot_ends=0; breaking_until=0; fire(s,3,31,-.9f); CHECK(blasts==2);
+    breaking_until=0; fire(s,4,31,.8f); CHECK(blasts==2&&!s[SHOT_BREAKER]&&strstr(message,"Aim at the ground")); message[0]=0; message_until=0;
+    shot_ends=1; fire(s,5,8,-.9f); CHECK(blasts==2&&!s[SHOT_BREAKER]);
+    breaking_until=GetTickCount()+5000; fire(s,6,31,-.9f); CHECK(blasts==2&&!s[SHOT_BREAKER]); breaking_until=0;
+    GLOBAL(void*,DEFORMER)=NULL; fire(s,7,31,-.9f); CHECK(blasts==2&&far_breaks==1); breaking_until=0;
+    /* another planet: any aim inside its own area, towards it in open space, none near, not charged */
+    { static BYTE mars[0x400]; *(void**)(pl+NEAR_PLANET)=mars; GLOBAL(void*,DEFORMER)=pl; shot_ends=0; fire(s,8,31,.8f); CHECK(blasts==2&&far_breaks==2&&(s[0x1c]&8)); breaking_until=0;
+      pl[IN_SPACE]=1; *(float*)(mars+0x64)=90000; fire(s,9,31,-.9f); CHECK(far_breaks==2); fire(s,10,31,.9f); CHECK(far_breaks==3); breaking_until=0; fire(s,11,8,.9f); CHECK(far_breaks==3); pl[IN_SPACE]=0;
+      *(void**)(pl+NEAR_PLANET)=NULL; fire(s,12,31,-.9f); CHECK(blasts==2&&far_breaks==3); CHECK(!strcmp(planet_name(NULL),"none")&&!strcmp(class_name(NULL),"nothing")); }
+    GLOBAL(BYTE*,EARTH)=oe; breaking_until=0; message[0]=0; message_until=0; GLOBAL(BYTE*,PLAYER)=old; GLOBAL(BYTE,FREE_MODE)=of; charge=0; }
+  /* the supernova: smooth, grows, white before the star goes, clear at the end */
+  { float s,l,w,ps=1,pw=0,t; for(t=0;t<9.1f;t+=1/60.f){ nova_look(t,&s,&l,&w); CHECK(s>.9f&&s<1.75f&&l>.4f&&l<5&&w>=0&&w<=1); CHECK(fabs(s-ps)<.04f&&fabs(w-pw)<.05f); ps=s; pw=w; if(t>=NOVA_BLAST&&t<NOVA_BLAST+.3f)CHECK(w==1); } CHECK(w==0); }
+  /* run it on a stand-in star with the game's own scene code */
+  { static BYTE star[0x400]; static BYTE*stars[1]; static BYTE pl[0x1000]; int k; BYTE*oldp=GLOBAL(BYTE*,PLAYER); GLOBAL(BYTE*,PLAYER)=pl; GLOBAL(int,TYPE_PLANET)=11; stars[0]=star; lists_o[11].items=stars; lists_o[11].count=1; static BYTE ring[2][0x400]; static BYTE*rings[2]={ring[0],ring[1]}; int oldt=GLOBAL(int,TYPE_RING); List oldl=lists_o[12]; GLOBAL(int,TYPE_RING)=12; lists_o[12].items=rings; lists_o[12].count=2; *(const char**)(star+8)="saturn"; *(const char**)(ring[0]+8)="other_ring"; *(const char**)(ring[1]+8)="saturn_ring"; *(float*)(star+SIZE)=2; *(int*)(star+PLANET_KIND)=2; nova.star=star; nova.size=2; nova.color[0]=1; nova.time=0; nova.going=1; nova.kind=2; step_in=fake_in; step_out=fake_out;
+    for(k=0;k<60*5;k++)run_nova(1/60.f); CHECK(*(float*)(star+SIZE)>2.4f&&*(float*)(star+AIR_COLOR)>1.5f&&nova.going&&flashed==0); printf("star is %.2f times bigger, %.2f times brighter\n",*(float*)(star+SIZE)/2,*(float*)(star+AIR_COLOR));
+    for(;k<60*6+20;k++)run_nova(1/60.f); CHECK(!nova.star&&(star[0x1c]&8)&&flashed==1&&!steps); CHECK((ring[1][0x1c]&8)&&!(ring[0][0x1c]&8)); lists_o[12]=oldl; GLOBAL(int,TYPE_RING)=oldt; for(;k<60*10;k++)run_nova(1/60.f); CHECK(!nova.going&&flashed==0);
+    lists_o[11].count=0; nova.star=star; nova.time=0; nova.going=1; flashed=1; run_nova(1/60.f); CHECK(!nova.going&&flashed==0); nova.star=NULL; GLOBAL(BYTE*,PLAYER)=oldp; }
+  /* a gas planet: smooth, shrinks to a small core, bursts, clears */
+  { float s,l,w,ps=1,pw=0,t; for(t=0;t<9.1f;t+=1/60.f){ gas_look(t,&s,&l,&w); CHECK(s>.1f&&s<1.03f&&l>=1&&l<=3&&w>=0&&w<=.81f); CHECK(fabs(s-ps)<.03f&&fabs(w-pw)<.08f); ps=s; pw=w; } CHECK(w==0&&s<.13f); }
+  /* changing the game's effects: every setting goes back exactly, curves and colours included */
+  { static BYTE copy[3][0x200],copy2[10][64]; int k,p; get_part=fake_part; for(k=0;k<3;k++)for(p=0;p<0x200;p++)parts_mem[k][p]=(BYTE)(k*7+p*3); for(k=0;k<10;k++)for(p=0;p<64;p++)points_mem[k][p]=(BYTE)(k+p*5);
+    p=0; for(k=1;k<3;k++){ static const int at[]={0x28,0x3c,0xd4,0x14c}; int q; for(q=0;q<4;q++){ *(BYTE**)(parts_mem[k]+at[q]+8)=points_mem[p++]; *(int*)(parts_mem[k]+at[q]+12)=1; } *(BYTE**)(parts_mem[k]+0x11c+16)=points_mem[p++]; *(int*)(parts_mem[k]+0x11c+20)=2; }
+    memcpy(copy,parts_mem,sizeof copy); memcpy(copy2,points_mem,sizeof copy2);
+    { float c[3]={.1f,.2f,.3f}; fit_ring(10); gas_disk(c); printf("%d settings changed\n",changes); CHECK(changes>20&&changes<COUNT(changed)); CHECK(*(float*)(parts_mem[0]+0x10)==60&&*(float*)(parts_mem[0]+0x20)==.2f&&*(float*)(parts_mem[1]+0x3c)==6.5f&&*(int*)(parts_mem[1]+0x78)==50); CHECK(*(float*)(parts_mem[2]+0x120)==.2f&&*(float*)(points_mem[9]+20+8)==.2f&&*(float*)(points_mem[1]+4)==6.5f); }
+    effect_left=EFFECT_TIME; for(k=0;k<60*23;k++)run_nova(1/60.f); CHECK(changes>0); for(;k<60*25;k++)run_nova(1/60.f); CHECK(!changes&&!memcmp(copy,parts_mem,sizeof copy)&&!memcmp(copy2,points_mem,sizeof copy2)); }
+  { static BYTE pl[0x400]; static const char*nm="neptune"; float c[3]; *(const char**)(pl+8)=nm; gas_colour(pl,c); CHECK(c[2]==1&&c[0]<.4f); *(const char**)(pl+8)="x"; gas_colour(pl,c); CHECK(c[0]==1); *(float*)(pl+AIR_COLOR+4)=.5f; gas_colour(pl,c); CHECK(c[1]==1&&c[0]==0); }
+  /* each power gets its own cooldown, and a wait that's already longer is cut */
+  { static BYTE pl[0x1000]; BYTE*old=GLOBAL(BYTE*,PLAYER); BYTE of=GLOBAL(BYTE,FREE_MODE); UpdateFn ou=real_update; float*l=(float*)(pl+RELOAD_LEFT),*g=&GLOBAL(float,POWER_RELOADS); CHECK(g[0]==45&&g[1]==45&&g[2]==45);
+    GLOBAL(BYTE*,PLAYER)=pl; GLOBAL(BYTE,FREE_MODE)=1; real_update=fake_player; *(int*)(subs+RESTART_IN)=-1; reload[0]=6; reload[1]=0; reload[2]=2; l[0]=l[1]=l[2]=45; my_update(pl,NULL,1/60.f);
+    CHECK(g[0]==45&&g[1]==.1f&&g[2]==2); CHECK(l[0]==45&&l[1]==.1f&&l[2]==2); reload[1]=reload[2]=6; l[0]=0; my_update(pl,NULL,1/60.f); CHECK(g[1]==45&&g[2]==45); enemy_count=0; message[0]=0; message_until=0; GLOBAL(BYTE*,PLAYER)=old; GLOBAL(BYTE,FREE_MODE)=of; real_update=ou; }
+  /* the restart notice */
+  { static BYTE pl[0x1000]; int*ti=(int*)(subs+RESTART_IN); float*tf=(float*)ti; pl[CASUALTIES_COUNT]=1; *ti=-1; watch_restart(pl); CHECK(!pl[CASUALTIES_COUNT]&&!message[0]&&*ti==-1);
+    *tf=15; watch_restart(pl); CHECK(*ti==-1&&!message[0]); *tf=20; watch_restart(pl); CHECK(*ti==-1); *tf=6; watch_restart(pl); CHECK(*ti==-1);
+    *tf=21.48f; watch_restart(pl); CHECK(*tf==21.48f&&strstr(message,"breaking up")); *tf=14; watch_restart(pl); CHECK(*tf==14); *tf=.5f; watch_restart(pl); CHECK(*tf==.5f);
+    *ti=-1; watch_restart(pl); *tf=15; watch_restart(pl); CHECK(*ti==-1); message[0]=0; message_until=0; }
+  /* the game log */
+  { static BYTE pl[0x1000]; *(float*)(pl+HOLD)=1.6f; enemy_count=2; watch_game(pl,1.4f); *(float*)(pl+HOLD)=0; *(float*)(pl+RELOAD_LEFT)=5; enemy_count=1; watch_game(pl,1.6f); *(float*)(pl+RELOAD_LEFT)=0; watch_game(pl,0); enemy_count=0; }
+  /* Free Mode is unlocked before a menu is built */
+  { CHECK(connect_menu()); CHECK(real_build_menu==(void*)AT(BUILD_MENU)); for(i=0;i<4;i++){BYTE*call=AT(build_menu_calls[i]); CHECK(call+5+*(int*)(call+1)==(BYTE*)my_build_menu);} CHECK(!connect_menu());
+    real_build_menu=fake_menu; GLOBAL(BYTE,FREE_UNLOCKED)=0; CHECK(((int(__thiscall*)(void*,int))my_build_menu)((void*)0x1234,77)==42); CHECK(built); }
+  /* small cities get a place on the map; the game's own search has to find it */
+  { static City towns[2]={{"tokyo",6,6,31480498,139.751389,35.685,1},{"klerksdorp",11,11,178928,26.666719,-26.852128,0}};
+    CHECK(sizeof(City)==40); GLOBAL(City*,CITIES)=towns; GLOBAL(int,CITIES+4)=2; *(char**)(place_mem[0]+8)="universe"; *(char**)(place_mem[1]+8)="earth"; kids[0]=place_mem[1]; *(BYTE***)(place_mem[0]+0x74)=kids; *(int*)(place_mem[0]+0x78)=1;
+    GLOBAL(BYTE*,PLACES)=place_mem[0]; GLOBAL(BYTE*,CURRENT_SCENE)=inner; GLOBAL(BYTE*,LAST_PLACE)=inner; add_place=fake_place; is_destroyed=fake_gone;
+    /* the push: gets there bit by bit, then breaks the planet once; a planet that isn't on the map just breaks */
+    { static BYTE pl[0x400]; static BYTE*one[1]; int oldt=GLOBAL(int,TYPE_PLANET),k; void*oldr=(void*)run_commands; List oldl=lists_o[13]; double h=0; one[0]=pl; GLOBAL(int,TYPE_PLANET)=13; lists_o[13].items=one; lists_o[13].count=1;
+      *(const char**)(pl+8)="earth"; *(int*)(pl+PLANET_KIND)=1; do_break=fake_break; run_commands=fake_run; far_breaks=runs=0;
+      for(k=0;k<=20;k++){ CHECK(push_height(k/20.)>h); h=push_height(k/20.); } CHECK(fabs(h-PUSH_TO)<1e-9);
+      CHECK(push_then_break(pl)&&!far_breaks&&push.planet[0]&&fabs(push.size-6.37e6)<2e5); CHECK(!push_then_break(pl)); static BYTE man[0x1000]; float*y=(float*)(man+0x198); *y=8.9f; run_push(man); CHECK(runs==1&&!far_breaks&&push.planet[0]&&flashed==1&&fabs(*y-6.371*2.2)<.05&&*y==*(float*)(man+0xd14)); push.start-=PUSH_TIME/2; run_push(man); CHECK(runs==1&&*y>6.371*2.5&&*y<6.371*4&&flashed<1);
+      push.busy=1; push.start-=PUSH_TIME; run_push(man); CHECK(runs==1&&!far_breaks); push.busy=0; run_push(man); CHECK(runs==1&&far_breaks==1&&!push.planet[0]&&flashed==0&&fabs(*y-6.371*4)<.05); run_push(man); CHECK(runs==1&&far_breaks==1); CHECK(push_then_break(pl)); push.start-=PUSH_TIME; *y=-3000; run_push(man); CHECK(runs==3&&*y==-3000&&far_breaks==2&&!push.planet[0]); far_breaks=1;
+      *(float*)(pl+SIZE)=250; CHECK(push_then_break(pl)&&fabs(push.size-2.5e8)<1); push.planet[0]=0;
+      *(const char**)(pl+8)="unknown"; CHECK(push_then_break(pl)&&far_breaks==2&&!push.planet[0]);
+      place_mem[2][0]=0; *(int*)(place_mem[0]+0x78)=1; seen_scene=NULL; runs=0; breaking_until=0; do_break=break_from_space; run_commands=(void(*)(const char*))oldr; lists_o[13]=oldl; GLOBAL(int,TYPE_PLANET)=oldt; }
+    CHECK(make_place("earth")&&!seen_scene); CHECK(!make_place("nowhere")&&!seen_scene); CHECK(make_place("klerksdorp")); CHECK(seen_scene==outer&&GLOBAL(BYTE*,CURRENT_SCENE)==inner&&GLOBAL(BYTE*,LAST_PLACE)==inner);
+    CHECK(fabs(put[0]+0.7973)<.001&&fabs(put[1]+0.4517)<.001&&fabs(put[2]+0.4004)<.001); seen_scene=NULL; CHECK(make_place("klerksdorp")&&!seen_scene); check_map();
+    /* planets: a spot on the side facing the Sun, once; nothing for one that's gone; the Sun itself works too */
+    { static char mars[]="mars"; char nm[64]; BYTE*q=place_mem[2]; float*at=(float*)(place_mem[1]+0x20); *(char**)(place_mem[1]+8)=mars; at[0]=3000; at[1]=0; at[2]=4000; seen_scene=NULL;
+      CHECK(make_planet_place("mars",nm,sizeof nm)&&!strcmp(nm,"go_mars")&&seen_scene==outer&&GLOBAL(BYTE*,CURRENT_SCENE)==inner&&GLOBAL(BYTE*,LAST_PLACE)==inner); CHECK(fabs(put[0]+.6)<.001&&fabs(put[1]-.3)<.001&&fabs(put[2]+.8)<.001);
+      seen_scene=NULL; CHECK(make_planet_place("mars",nm,sizeof nm)&&!seen_scene); run_commands=fake_run; runs=0; strcpy(want_city,"@mars"); do_jobs(); CHECK(runs==1&&!want_city[0]);
+      gone="mars"; CHECK(!make_planet_place("mars",nm,sizeof nm)&&!seen_scene); strcpy(want_city,"@mars"); do_jobs(); CHECK(runs==1&&strstr(message,"any more")); message[0]=0; gone="earth"; strcpy(want_city,"klerksdorp"); do_jobs(); CHECK(runs==1&&strstr(message,"any more")); gone="";
+      *(const char**)(place_mem[1]+8)="sun_sun"; at[0]=at[2]=0; CHECK(make_planet_place("sun_sun",nm,sizeof nm)&&fabs(put[0]-.6)<.001); *(const char**)(place_mem[1]+8)="earth"; *(const char**)(q+8)="klerksdorp"; runs=0; order[0]=0; message[0]=0; message_until=0; }
+    run_commands=fake_run; strcpy(want_city,"klerksdorp"); do_jobs(); CHECK(runs==1&&!want_city[0]); runs=0; want_spawn=1; do_jobs(); CHECK(!strcmp(order+1,".S")&&!want_spawn); order[0]=0; enemy=1; want_spawn=3; do_jobs(); CHECK(!strcmp(order,".SSS")); order[0]=0; for(enemy=0;strcmp(enemies[enemy].name,"Delusion");enemy++); want_spawn=2; deep=0; do_jobs(); CHECK(!strcmp(order,".S")&&want_spawn==1); do_jobs(); CHECK(!strcmp(order,".S.S")&&!want_spawn); enemy=0; fighting=0; runs=0; want_clear=1; do_jobs(); CHECK(runs==1&&!want_clear); run_commands=run; clear_check=0; message_until=0; }
+  /* charge */
+  { float h=0,d=1/60.f; int n=0; while(h<=FULL_HOLD&&n<9999){h=charged(h,h+d,1);n++;} CHECK(n>=90&&n<=92); h=0;n=0; while(h<=FULL_HOLD&&n<9999){h=charged(h,h+d,3);n++;} CHECK(n>=30&&n<=31); h=0;n=0; while(h<=FULL_HOLD&&n<9999){h=charged(h,h+d,.25f);n++;} CHECK(n>=360&&n<=363); CHECK(charged(1.6f,0,3)==0); h=1.6f;n=0; while(h<=PLANET_HOLD&&n<9999){h=charged(h,h+d,50);n++;} CHECK(n>=168&&n<=174); h=1.6f;n=0; while(h<=PLANET_HOLD&&n<9999){h=charged(h,h+d,1);n++;} CHECK(n>=1700&&n<=1708); CHECK(charged(-1e30f,-1e30f,3)<0); }
+  /* menu, city list and keys */
+  last_update=GetTickCount(); frame(); CHECK(!hid[PAD8]); GLOBAL(BYTE,FREE_MODE)=1; frame(); CHECK(hid[PAD8]&&hid[PAD0]);
+  CHECK(!shown[0]); tap(PAD0); CHECK(strstr(shown,"VILLAIN SANDBOX")); tap(PAD9); CHECK(strstr(shown,"< Shooter >  (2/19)")); tap(PAD7); tap(PAD7); CHECK(strstr(shown,"Mothership")); CHECK(hid[UP]&&hid[LEFT]&&!hid[0x11]); CHECK(strstr(shown,">  Megaton charge speed:  < x1 >  (normal)")); tap(RIGHT); CHECK(strstr(shown,"speed:  < x2 >")); for(i=0;i<20;i++)tap(RIGHT); CHECK(strstr(shown,"< x50 >")); for(i=0;i<20;i++)tap(LEFT); CHECK(strstr(shown,"< x0.25 >"));
+  tap(DOWN); tap(LEFT); CHECK(strstr(shown,">  Megaton cooldown:  < 20 s >")&&strstr(shown,"    Heat vision cooldown:  < 45 s >  (normal)")); tap(DOWN); tap(LEFT); tap(LEFT); CHECK(strstr(shown,">  Heat vision cooldown:  < 10 s >")&&strstr(shown,"Megaton cooldown:  < 20 s >")); tap(DOWN); tap(RIGHT); CHECK(strstr(shown,">  Paralyze cooldown:  < 90 s >"));
+  tap(DOWN); tap(RIGHT); CHECK(strstr(shown,">  Enemy:  < ")&&strstr(shown,"(1/19)")); tap(LEFT); CHECK(strstr(shown,"(19/19)")); tap(DOWN); CHECK(row==ROW_SPEED); tap(UP); CHECK(row==ROW_ENEMY); { int s=speed; tap(0x40); tap(0x3D); CHECK(s==speed&&reload[0]==5); }
+  puts(shown); tap(PAD0); message_until=0; frame(); CHECK(!shown[0]); CHECK(!hid[UP]&&!hid[LEFT]); { int s=speed,q=row; tap(RIGHT); tap(DOWN); CHECK(s==speed&&q==row); }
+  tap(PAD8); CHECK(want_spawn==1); tap(PAD5); CHECK(want_spawn==5); tap(KEY_K); CHECK(want_clear==1); want_spawn=want_clear=0;
+  /* the city list comes out of the game's memory: biggest first, tidy names, odd ones left out */
+  { static City towns[]={{"new york mills",14,14,3500,0,0,0},{NULL,0,0,9,0,0,0},{"cordoba_",8,8,300000,0,0,0},{"new york",8,8,8107916,0,0,0},{"bad|name",8,8,5,0,0,0},{"port-au-prince",14,14,1234750,0,0,0},{"santiago de cuba",16,16,555865,0,0,0}};
+    City*o=GLOBAL(City*,CITIES); int oc=GLOBAL(int,CITIES+4); GLOBAL(City*,CITIES)=NULL; CHECK(!*city_lines()); GLOBAL(City*,CITIES)=towns; GLOBAL(int,CITIES+4)=COUNT(towns);
+    CHECK(!strcmp(city_lines(),"new york|New York|\nport-au-prince|Port-Au-Prince|\nsantiago de cuba|Santiago de Cuba|\ncordoba_|Cordoba|\nnew york mills|New York Mills|\n")); GLOBAL(City*,CITIES)=o; GLOBAL(int,CITIES+4)=oc; }
+  tap(PAD_DOT); CHECK(blocked&&strstr(shown,"GO TO A CITY")); { const char*w="new yor"; for(;*w;w++){for(i=0;i<(int)sizeof letters-1;i++)if(letters[i]==*w)break; tap(i);} } message_until=0; frame(); puts(shown); CHECK(strstr(shown,">  New York\n")); CHECK(!want_spawn&&!want_clear);
+  tap(PAD9); CHECK(choice==(found_count>1)); tap(PAD7); tap(BACKSPACE); CHECK(!strcmp(typed,"new yo")); tap(ENTER); CHECK(!strcmp(want_city,"new york")&&!strcmp(message,"Welcome to New York")); CHECK(!typing&&!blocked); want_city[0]=0;
+  tap(PAD_DOT); CHECK(strstr(shown,">  Sun (star)")&&strstr(shown,"Neptune (planet)")); { const char*w="gany"; for(;*w;w++){for(i=0;i<(int)sizeof letters-1;i++)if(letters[i]==*w)break; tap(i);} } CHECK(strstr(shown,">  Ganymede (moon)")); tap(ENTER); CHECK(!strcmp(want_city,"@ganimedes")); want_city[0]=0; message_until=0;
+  tap(PAD_DOT); tap(0x25); CHECK(!want_clear&&!strcmp(typed,"k")); tap(PAD0); CHECK(!typing&&!menu_open&&!blocked);
+  lists_o[10].items=sub_items; lists_o[10].count=1; frame(); CHECK(!hid[PAD8]); CHECK(strstr(shown,"Free Mode")); lists_o[10].count=0;
+  printf(fails?"%d FAILED\n":"MOD ALL OK\n",fails); 
+  return fails; }

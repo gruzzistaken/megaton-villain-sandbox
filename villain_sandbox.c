@@ -1,0 +1,1450 @@
+/* Villain Sandbox for MegaLoader. Written fresh; uses nothing from the old
+ * Lua mod or the game's own mod system.
+ *
+ * Play it in the game's own Free Mode, which already has every power and no
+ * casualty limit. The mod unlocks that menu entry while it is loaded.
+ *
+ * The addresses below belong to one exact MegatonRainfall.exe. mod_start
+ * checks for it and refuses to run on any other. */
+#include <windows.h>
+#include <stdarg.h>
+#include <math.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include "megaloader.h"
+
+static const MegaApi *mega;
+
+/* ------------------------------------------------------- inside the game */
+static BYTE *base;                  /* where Windows put the game this time */
+#define AT(address) (base + ((address) - 0x400000))
+#define GLOBAL(type, address) (*(type *)AT(address))
+
+#define PLAYER_UPDATE_SLOT 0xa06ed0     /* CPlayer's table of functions, entry 5 */
+#define PLAYER_UPDATE      0x5aff40
+#define POWER_RELOADS      0xa73008     /* float[3]: seconds for the megaton, heat vision and paralyze, all normally 45 */
+#define FREE_UNLOCKED      0xa88dd1     /* byte: Free Mode can be chosen */
+#define FREE_MODE          0xa88dc6     /* byte: playing Free Mode */
+#define PLAYER             0xa88db4
+#define GAME               0xa947f4     /* +0x7c: the outermost scene */
+#define EMPTY_TEXT         0xa9e378
+
+#define TYPE_UFO           0xa88d0c     /* each holds the number of an object type */
+#define TYPE_TITLE         0xa88c04     /* CGameTitle: only in the main menu */
+#define TYPE_BOMB          0xa88d18
+#define TYPE_GRAVITY_BOMB  0xa88d08
+#define TYPE_DRILL_BOMB    0xa88d04
+#define TYPE_SUBSCENE      0xa73788
+
+#define DEFEATS 0xa88db8               /* int: times the casualties ended a game */
+
+#define CASUALTIES_COUNT 0x722          /* CPlayer, byte: 0 turns the casualty limit off */
+#define PLANET_HOLD 30.0f               /* held longer than this and fired straight down, it breaks the Earth */
+#define BLAST_ENDS 0x3c8                /* world manager: game time when the last big blast is over */
+#define RESTART_IN 0x3c4                /* world manager: seconds until the game restarts, or -1 */
+#define GAME_TIME 0x268                 /* the game: seconds, as used for blasts */
+#define HOLD 0xccc                      /* CPlayer: seconds the shot has been held */
+#define RELOAD_LEFT 0xcd0               /* CPlayer: float[3], seconds until each power is ready again */
+#define FULL_HOLD 1.5f                  /* held longer than this, it's a megaton */
+
+typedef struct { BYTE **items; unsigned count; } List;
+typedef struct { char *text; int length, room; } Text;
+typedef struct { Text name; char *data; unsigned length; int position; } Reader;
+typedef struct Command { void **functions; } Command;
+
+static List *objects(BYTE *scene, unsigned type_address)
+{
+    int type = GLOBAL(int, type_address);
+    List **lists = *(List ***)(scene + 0x1c);
+    return type < 0 || !lists ? NULL : lists[type];
+}
+
+/* Runs commands written the way the game's own mission files are. */
+static void run(const char *commands)
+{
+    typedef void (__thiscall *OpenFn)(Reader *, const char *, unsigned, const char *);
+    typedef void (__thiscall *SkipFn)(Reader *, int);
+    typedef Command **(__cdecl *ParserFn)(void);
+    typedef void (__thiscall *ParseFn)(void *, Reader *, Text *, Command **);
+    typedef void (__thiscall *ExecuteFn)(Command *);
+    typedef void *(__thiscall *DeleteFn)(Command *, int);
+    typedef void (__cdecl *FreeFn)(void *);
+    char *empty = (char *)AT(EMPTY_TEXT);
+    Reader reader = {{empty, 1, 1}, NULL, 0, -1};
+    Text word = {empty, 1, 1};
+    Command *list[16];
+    int count = 0, i;
+
+    ((OpenFn)AT(0x82f9b0))(&reader, commands, strlen(commands), NULL);
+    while (count < 16) {
+        void *parser;
+        ((SkipFn)AT(0x82f530))(&reader, 0);
+        if (reader.position == -1 || (unsigned)reader.position >= reader.length || !reader.data[reader.position]) break;
+        list[count] = NULL;
+        parser = ((ParserFn)AT(0x59afd0))();
+        ((ParseFn)(*(void ***)parser)[0])(parser, &reader, &word, &list[count]);
+        count++;
+    }
+    for (i = 0; i < count; i++) {
+        if (!list[i]) continue;
+        ((ExecuteFn)list[i]->functions[1])(list[i]);
+        ((DeleteFn)list[i]->functions[0])(list[i], 1);
+    }
+    if (word.text && word.text != empty) ((FreeFn)AT(0x9198e8))(word.text);
+    if (reader.name.text && reader.name.text != empty) ((FreeFn)AT(0x9198e8))(reader.name.text);
+    if (reader.data) GLOBAL(FreeFn, 0x9ea2cc)(reader.data);
+}
+
+/* The world is scenes inside scenes. Enemies can be in any of them. */
+static BYTE *first_scene(void)
+{
+    BYTE *game = GLOBAL(BYTE *, GAME);
+    return game ? *(BYTE **)(game + 0x7c) : NULL;
+}
+
+static BYTE *inner_scene(BYTE *scene)
+{
+    List *list = objects(scene, TYPE_SUBSCENE);
+    return list && list->count ? *(BYTE **)(list->items[0] + 0x190) : NULL;
+}
+
+static int count_everywhere(unsigned type)
+{
+    BYTE *scene;
+    int total = 0, depth = 0;
+    for (scene = first_scene(); scene && depth < 16; scene = inner_scene(scene), depth++) {
+        List *list = objects(scene, type);
+        if (list) total += list->count;
+    }
+    return total;
+}
+
+/* Marks an object as finished and queues it for removal, as the game does. */
+static int remove_everywhere(unsigned type)
+{
+    typedef char (__thiscall *RemoveFn)(BYTE *, int, unsigned);
+    BYTE *scene;
+    int removed = 0, depth = 0;
+    for (scene = first_scene(); scene && depth < 16; scene = inner_scene(scene), depth++) {
+        List *list = objects(scene, type);
+        unsigned i;
+        for (i = 0; list && i < list->count; i++) {
+            BYTE *object = list->items[i];
+            if (object[0x1c] & 8) continue;             /* already going */
+            object[0x1c] |= 8;
+            ((RemoveFn)AT(0x873db0))(scene, GLOBAL(int, type), i);
+            removed++;
+        }
+    }
+    return removed;
+}
+
+/* --------------------------------------------------------------- settings */
+static const float speeds[] = {0.25f, 0.5f, 1, 2, 3, 5, 10, 50};
+static const float reloads[] = {0.1f, 1, 2, 5, 10, 20, 45, 90};
+#define COUNT(list) ((int)(sizeof(list) / sizeof *(list)))
+static const char *const powers[] = {"Megaton", "Heat vision", "Paralyze"};
+/* all start at the game's normal values */
+static int speed = 2, reload[COUNT(powers)] = {6, 6, 6};
+
+static const struct { const char *name, *parts; } enemies[] = {
+    {"Sweep ray", "component \"ufo_sweep_ray\""},
+    {"Shooter", "component \"ufo_shoot\""},
+    {"Morpher", "component \"ufo_morpher\""},
+    {"Chameleon", "component \"ufo_chameleon\""},
+    {"Saw", "component \"ufo_saw\""},
+    {"Dasher", "component \"ufo_dash\""},
+    {"Drill", "component \"ufo_drill\""},
+    {"Crown", "component \"ufo_crown\""},
+    {"Magnet", "component \"ufo_magnet\""},
+    {"Burger", "component \"ufo_burguer\""},
+    {"Drop", "component \"ufo_drop\""},
+    {"Spike", "component \"ufo_spike\""},
+    {"Wrecking ball", "component \"ufo_wrecking_ball\""},
+    {"Delusion", "component \"ufo_delusion\" { delusions 5 }"},
+    {"Disintegrator", "component \"ufo_disintegrator\""},
+    {"Bomber", "bool invulnerable yes component \"ufo_bombs\" { bombs_to_launch 2 }"},
+    {"Spider", "component \"ufo_spider\""},
+    {"Butcher", "component \"ufo_butcher\""},
+    {"Mothership", "component \"ufo_mothership\" component \"ufo_runes\" { bool complex no }"},
+};
+#define WAVE 5
+static int enemy;
+
+/* Keys, as DirectInput numbers */
+enum { PAD0 = 0x52, PAD_DOT = 0x53, PAD7 = 0x47, PAD8 = 0x48, PAD9 = 0x49, PAD5 = 0x4C, KEY_K = 0x25,
+       UP = 0xC8, DOWN = 0xD0, LEFT = 0xCB, RIGHT = 0xCD, ENTER = 0x1C, PAD_ENTER = 0x9C, BACKSPACE = 0x0E };
+static const BYTE own_keys[] = {PAD0, PAD_DOT, PAD7, PAD8, PAD9, PAD5, KEY_K};
+static const BYTE menu_keys[] = {UP, DOWN, LEFT, RIGHT};     /* the mod's only while its menu is open */
+enum { ROW_SPEED, ROW_RELOADS, ROW_ENEMY = ROW_RELOADS + COUNT(powers), ROWS };
+static int row;
+
+/* ----------------------------------------------------------------- cities */
+/* The game's own list of every city, in its memory: City *, count */
+#define CITIES        0xa88de8
+typedef struct { char *name; int length, room, people; double longitude, latitude; BYTE flags; } City;
+
+/* "santiago de cuba" -> "Santiago de Cuba". The game ends the second of two equal names with _ */
+static char *nice_name(const char *name, char *out)
+{
+    static const char *const small[] = {"de", "da", "do", "dos", "das", "del", "di", "es", "na", "of"};
+    const char *start = name;
+    int i;
+    for (; *name; name++) {
+        int first = name == start || name[-1] == ' ' || name[-1] == '-', length = (int)strcspn(name, " -_");
+        if (*name == '_') continue;
+        if (first && name != start)
+            for (i = 0; i < COUNT(small); i++) if ((int)strlen(small[i]) == length && !strncmp(name, small[i], length)) first = 0;
+        *out++ = first && *name >= 'a' && *name <= 'z' ? *name - 32 : *name;
+    }
+    *out = 0;
+    return out;
+}
+
+static int more_people(const void *a, const void *b)
+{
+    const City *one = *(const City *const *)a, *two = *(const City *const *)b;
+    return (two->people > one->people) - (two->people < one->people);
+}
+
+/* Written out once as lines, biggest first: name in the game|name to show| */
+static const char *city_lines(void)
+{
+    static char *lines;
+    const City *list = GLOBAL(const City *, CITIES), **order;
+    unsigned count = GLOBAL(unsigned, CITIES + 4), i, n = 0;
+    size_t size = 1;
+    char *out;
+    if (lines) return lines;
+    if (!list || !count || count > 1000000 || !(order = malloc(count * sizeof *order))) return "";
+    for (i = 0; i < count; i++) {
+        size_t length = list[i].name ? strlen(list[i].name) : 0;
+        if (!length || length > 100 || strpbrk(list[i].name, "|\n")) continue;
+        order[n++] = &list[i];
+        size += 2 * length + 3;
+    }
+    qsort(order, n, sizeof *order, more_people);
+    if ((out = malloc(size)) != NULL) {
+        lines = out;
+        for (i = 0; i < n; i++) {
+            strcpy(out, order[i]->name);
+            out += strlen(out);
+            *out++ = '|';
+            out = nice_name(order[i]->name, out);
+            *out++ = '|'; *out++ = '\n';
+        }
+        *out = 0;
+        mega->log("the game knows %u cities", n);
+    }
+    free(order);
+    return lines ? lines : "";
+}
+
+/* Planets and moons, in the same form as the cities; @ marks them. The first part is the game's
+ * name, the last how big it is in thousands of km. */
+static const char planet_data[] =
+    "@sun_sun|Sun|star|86\n@mercury|Mercury|planet|2.44\n@venus|Venus|planet|6.052\n@earth|Earth|planet|6.371\n@moon|Moon|moon|1.738\n@mars|Mars|planet|3.39\n"
+    "@jupiter|Jupiter|planet|69.911\n@saturn|Saturn|planet|58.232\n@uranus|Uranus|planet|25.362\n@neptune|Neptune|planet|24.622\n"
+    "@fobos|Phobos|moon|0.222\n@deimos|Deimos|moon|0.126\n@io|Io|moon|3.643\n@europa|Europa|moon|3.122\n@ganimedes|Ganymede|moon|5.262\n@calisto|Callisto|moon|4.821\n"
+    "@encelado|Enceladus|moon|0.499\n@tetis|Tethys|moon|1.046\n@dione|Dione|moon|1.118\n@rea|Rhea|moon|1.528\n@titan|Titan|moon|5.15\n@japeto|Iapetus|moon|1.436\n"
+    "@ariel|Ariel|moon|1.158\n@umbriel|Umbriel|moon|1.169\n@titania|Titania|moon|1.577\n@oberon|Oberon|moon|1.522\n@triton|Triton|moon|2.707\n";
+
+#define SHOWN 10
+#define MAX_TYPED 30
+static const char letters[] =                       /* indexed by key number */
+    "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0" "qwertyuiop\0\0\0\0as" "dfghjkl\0\0\0\0\0zxcv" "bnm\0\0\0\0\0\0 ";
+static char typed[MAX_TYPED + 1];
+static const char *found[SHOWN];
+static int found_count, choice;
+
+/* Compares ignoring case, spaces and punctuation. 2 same, 1 starts with, 0 no;
+ * -1 when it only appears later in the name. */
+static int matches(const char *city, const char *want)
+{
+    char plain[128];
+    int n = 0;
+    size_t length = strlen(want);
+    for (; *city && *city != '|' && n < 127; city++) {
+        char c = *city | 32;
+        if (c >= 'a' && c <= 'z') plain[n++] = c;
+    }
+    plain[n] = 0;
+    if (strncmp(plain, want, length) == 0) return plain[length] ? 1 : 2;
+    return strstr(plain, want) ? -1 : 0;
+}
+
+static void search(void)
+{
+    const char *exact[SHOWN], *starts[SHOWN], *inside[SHOWN], *line;
+    int e = 0, s = 0, n = 0, i, list;
+    char want[MAX_TYPED + 1], *w = want;
+    for (i = 0; typed[i]; i++) if (typed[i] != ' ') *w++ = typed[i];
+    *w = 0;
+    for (list = 0; list < 2; list++) for (line = list ? city_lines() : planet_data; *line; line = strchr(line, '\n') + 1) {
+        int m = matches(list ? line : strchr(line, '|') + 1, want);
+        if (m == 2 && e < SHOWN) exact[e++] = line;
+        else if (m == 1 && s < SHOWN) starts[s++] = line;
+        else if (m == -1 && n < SHOWN) inside[n++] = line;
+    }
+    found_count = choice = 0;
+    for (i = 0; i < e && found_count < SHOWN; i++) found[found_count++] = exact[i];
+    for (i = 0; i < s && found_count < SHOWN; i++) found[found_count++] = starts[i];
+    for (i = 0; i < n && found_count < SHOWN; i++) found[found_count++] = inside[i];
+}
+
+/* Copies one of the three parts of a city's line. */
+static const char *part(const char *line, int which, char *out, size_t size)
+{
+    size_t n = 0;
+    while (which--) line = strchr(line, '|') + 1;
+    while (*line != '|' && *line != '\n' && n + 1 < size) out[n++] = *line++;
+    out[n] = 0;
+    return out;
+}
+
+/* ------------------------------------------------- jobs for the game thread */
+/* Keys only leave requests here; the player update below carries them out, at
+ * the moment the game itself runs mission commands. */
+static volatile int want_spawn, want_clear;
+static char want_city[128];
+static volatile DWORD last_update;      /* when the player last moved on */
+static volatile int enemy_count;
+static DWORD message_until, clear_check, fight_check;
+static int fighting;
+static char message[160];
+
+static void say(const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    vsnprintf(message, sizeof message, format, args);
+    va_end(args);
+    message_until = GetTickCount() + 4000;
+}
+
+static int in_free_mode(void)
+{
+    BYTE *scene = first_scene();
+    List *title = scene ? objects(scene, TYPE_TITLE) : NULL;
+    return GLOBAL(BYTE, FREE_MODE) == 1 && !(title && title->count);
+}
+
+/* The game knows every city, but it only gives the ones with over two million
+ * people (and a few more) a named place on the map, and it can only travel to
+ * named places. So a smaller city gets its place here, made with the game's own
+ * function and the same sums the game uses for the big ones. */
+#define PLACES        0xa8b7cc          /* the tree of named places */
+#define LAST_PLACE    0xa8b7d0
+#define CURRENT_SCENE 0xa97f04
+typedef BYTE *(__thiscall *FindPlaceFn)(BYTE *, const char *);
+typedef BYTE *(__cdecl *AddPlaceFn)(const char *name, const char *parent, float *where, float distance);
+static AddPlaceFn add_place;
+
+/* The game notes "jupiter" = "destroyed" when Jupiter's gone, but its place stays on the map. Travelling
+ * there never ends, and the game hangs. */
+static int noted_destroyed(const char *body)
+{
+    const char *note = *((const char **(__cdecl *)(const char *))AT(0x50d320))(body);
+    return note && !strcmp(note, "destroyed");
+}
+static int (*is_destroyed)(const char *) = noted_destroyed;     /* tests replace this */
+
+static BYTE *find_place(const char *name)
+{
+    BYTE *root = GLOBAL(BYTE *, PLACES);
+    return root ? ((FindPlaceFn)AT(0x45a790))(root, name) : NULL;
+}
+
+static City *find_city(const char *name)
+{
+    City *list = GLOBAL(City *, CITIES);
+    unsigned i, count = GLOBAL(unsigned, CITIES + 4);
+    for (i = 0; list && i < count; i++) if (list[i].name && !strcmp(list[i].name, name)) return &list[i];
+    return NULL;
+}
+
+/* Where a city is, as a direction from the middle of the Earth. */
+static void direction(const City *city, float *where)
+{
+    double turn = city->longitude * 0.017453292519943295 + 3.14159265358979, up = city->latitude * 0.017453292519943295;
+    where[0] = (float)(cos(turn) * cos(up));
+    where[1] = (float)sin(up);
+    where[2] = (float)(sin(turn) * cos(up));
+}
+
+static int make_place(const char *name)
+{
+    City *city;
+    BYTE *scene, *last;
+    float where[3];
+    if (find_place(name)) return 1;
+    city = find_city(name);
+    if (!city || !first_scene() || !find_place("earth")) return 0;
+    direction(city, where);
+    scene = GLOBAL(BYTE *, CURRENT_SCENE);
+    last = GLOBAL(BYTE *, LAST_PLACE);
+    GLOBAL(BYTE *, CURRENT_SCENE) = first_scene();      /* the Earth's place is found through this */
+    add_place(name, "earth", where, 0.0f);
+    GLOBAL(BYTE *, CURRENT_SCENE) = scene;
+    GLOBAL(BYTE *, LAST_PLACE) = last;
+    mega->log("put %s on the map at %.4f %.4f %.4f", name, where[0], where[1], where[2]);
+    return find_place(name) != NULL;
+}
+
+/* How far above a planet to arrive, in the game's metres: far enough to see all of it. */
+static double view_height(const char *planet)
+{
+    const char *line;
+    char name[64], size[16];
+    for (line = planet_data; *line; line = strchr(line, '\n') + 1)
+        if (!strcmp(part(line, 0, name, sizeof name) + 1, planet)) return atof(part(line, 3, size, sizeof size)) * 2.2e6;
+    return 44000000;    /* one that isn't on the list */
+}
+
+/* The same for a planet or moon: a spot on it, on the side that faces the Sun. */
+static int make_planet_place(const char *planet, char *name, size_t size)
+{
+    BYTE *body = find_place(planet), *scene, *last;
+    float where[3] = {0.6f, 0.5f, -0.6f}, *at, far_out;
+    snprintf(name, size, "go_%s", planet);
+    if (!body || is_destroyed(planet) || !first_scene()) return 0;
+    if (find_place(name)) return 1;
+    at = (float *)(body + 0x20);
+    far_out = (float)sqrt(at[0] * at[0] + at[1] * at[1] + at[2] * at[2]);
+    if (far_out > 1) {
+        where[0] = -at[0] / far_out; where[1] = -at[1] / far_out + 0.3f; where[2] = -at[2] / far_out;
+    }
+    scene = GLOBAL(BYTE *, CURRENT_SCENE);
+    last = GLOBAL(BYTE *, LAST_PLACE);
+    GLOBAL(BYTE *, CURRENT_SCENE) = first_scene();
+    add_place(name, planet, where, 0.0f);
+    GLOBAL(BYTE *, CURRENT_SCENE) = scene;
+    GLOBAL(BYTE *, LAST_PLACE) = last;
+    mega->log("put %s on the map at %.4f %.4f %.4f, planet at %.1f %.1f %.1f", name, where[0], where[1], where[2], at[0], at[1], at[2]);
+    return find_place(name) != NULL;
+}
+
+/* Notes whether the sums above agree with a place the game made itself. */
+static void check_map(void)
+{
+    static int done;
+    City *city;
+    BYTE *place;
+    float where[3], *real;
+    if (done) return;
+    done = 1;
+    city = find_city("tokyo");
+    place = find_place("tokyo");
+    if (!city || !place) { mega->log("map check: Tokyo not found"); return; }
+    direction(city, where);
+    real = (float *)(place + 0x20);
+    mega->log("map check: Tokyo is at %.4f %.4f %.4f, worked out as %.4f %.4f %.4f", real[0], real[1], real[2], where[0], where[1], where[2]);
+}
+
+static void (*run_commands)(const char *) = run;
+
+/* The game chains each new enemy to one that's already here and still open to
+ * others. A Delusion rebuilds its own chain when it splits, which leaves anyone
+ * else on it with a one-sided link, and the game crashes on that a bit later.
+ * So each frame every enemy here is closed to newcomers, and one-sided links are
+ * cut. What spawns together in one frame still fights as a group. */
+#define UFO_BEFORE 0x60c
+#define UFO_AFTER  0x610
+#define UFO_OPEN   0x614
+static int is_listed(const List *list, const BYTE *ufo)
+{
+    unsigned i;
+    for (i = 0; i < list->count; i++) if (list->items[i] == ufo) return 1;
+    return 0;
+}
+
+static int tidy_groups(void)
+{
+    BYTE *scene;
+    int depth = 0, cut = 0;
+    for (scene = first_scene(); scene && depth < 16; scene = inner_scene(scene), depth++) {
+        List *list = objects(scene, TYPE_UFO);
+        unsigned i;
+        for (i = 0; list && i < list->count; i++) {
+            BYTE *ufo = list->items[i], **before = (BYTE **)(ufo + UFO_BEFORE), **after = (BYTE **)(ufo + UFO_AFTER);
+            ufo[UFO_OPEN] = 0;
+            if (*after && (!is_listed(list, *after) || *(BYTE **)(*after + UFO_BEFORE) != ufo)) { *after = NULL; cut++; }
+            if (*before && (!is_listed(list, *before) || *(BYTE **)(*before + UFO_AFTER) != ufo)) { *before = NULL; cut++; }
+        }
+    }
+    if (cut) mega->log("cut %d broken links between enemies", cut);
+    return cut;
+}
+
+static void do_jobs_once(void)
+{
+    DWORD now = GetTickCount();
+    if (want_city[0]) {
+        char text[256], city[sizeof want_city + 4];
+        int planet = want_city[0] == '@', ready;
+        strcpy(city, want_city);
+        want_city[0] = 0;       /* first, because travelling updates the player again */
+        check_map();
+        if (planet) {
+            char body[sizeof want_city];
+            strcpy(body, city + 1);
+            ready = make_planet_place(body, city, sizeof city);
+            snprintf(text, sizeof text, "CScriptTeleportPlayer { pos { \"%s\" { 0.0 %.1f 0.0 } } pitch -1.5 }", city, view_height(body));
+        } else {
+            ready = !is_destroyed("earth") && make_place(city);
+            snprintf(text, sizeof text, "CScriptTeleportPlayer { pos { \"%s\" { 0.0 500.0 0.0 } } }", city);
+        }
+        if (ready) {
+            mega->log("going to %s", city);
+            run_commands(text);
+            mega->log("travel done");
+        } else {
+            mega->log("could not find %s on the map", city);
+            say(planet || is_destroyed("earth") ? "It isn't there any more" : "The game can't find that city");
+        }
+    }
+    if (want_spawn) {
+        char text[512];
+        int n = want_spawn, i;
+        want_spawn = 0;
+        mega->log("spawning %d x %s", n, enemies[enemy].name);
+        run_commands("CScriptSetVariable { \"in_mission\" \"yes\" } CScriptSetVariable { \"ufo_spawn\" \"\" } CScriptSetVariable { \"ia\" \"enabled\" }");
+        if (enemy == COUNT(enemies) - 1)
+            run_commands("CScriptSetVariable { \"max_runes_attacks\" \"1000\" } CScriptSetVariable { \"runes_move\" \"yes\" }");
+        snprintf(text, sizeof text, "CScriptSpawnObject { object UFO { %s } }", enemies[enemy].parts);
+        if (strstr(text, "ufo_delusion")) { want_spawn = n - 1; n = 1; }     /* one each frame, see tidy_groups */
+        for (i = 0; i < n; i++) run_commands(text);
+        fighting = 1;
+        fight_check = now + 3000;
+    }
+    if (want_clear) {
+        int n;
+        want_clear = 0;
+        n = remove_everywhere(TYPE_UFO);
+        n += remove_everywhere(TYPE_BOMB) + remove_everywhere(TYPE_GRAVITY_BOMB) + remove_everywhere(TYPE_DRILL_BOMB);
+        run_commands("CScriptRemoveObject { type \"DISINTEGRATOR_WAVES\" } CScriptSetVariable { \"in_mission\" \"no\" }");
+        mega->log("K: removing %d things", n);
+        fighting = 0;
+        clear_check = now + 1000;
+    }
+    enemy_count = count_everywhere(TYPE_UFO);
+    if (clear_check && (int)(now - clear_check) >= 0) {
+        clear_check = 0;
+        mega->log("K: %d enemies left", enemy_count);
+        if (enemy_count) say("%d enemies are still here", enemy_count);
+        else say("Enemies removed");
+    }
+    if (fighting && (int)(now - fight_check) >= 0) {
+        fight_check = now + 1000;
+        if (!enemy_count) {
+            fighting = 0;
+            run_commands("CScriptSetVariable { \"in_mission\" \"no\" }");
+        }
+    }
+}
+
+/* A command can make the game update the player again before it's finished, which
+ * would bring us back here. Only the first call may do anything. */
+static void do_jobs(void)
+{
+    static int busy;
+    if (busy) return;
+    busy = 1;
+    tidy_groups();
+    do_jobs_once();
+    busy = 0;
+}
+
+#define EARTH            0xa8b7fc       /* the Earth, or NULL */
+#define NEAR_PLANET      0x614          /* CPlayer: the planet it's at */
+/* The planet's name, as the game's own files have it. */
+static const char *planet_name(BYTE *planet)
+{
+    const char *name = planet ? *(const char **)(planet + 8) : NULL;
+    return !planet ? "none" : name && *name ? name : "unnamed";
+}
+
+/* The game restarts Free Mode by itself a little after a megaton destroys a city
+ * or the Earth. Only the Earth's restart is let through: with a city gone there's
+ * plenty left to play. How long the game waits tells them apart: 21.5 s for the
+ * Earth, 20 s or less for anything else. */
+static void watch_restart(BYTE *player)
+{
+    static int earth;
+    BYTE *planet = *(BYTE **)(player + NEAR_PLANET);
+    BYTE *scene = first_scene();
+    List *managers = scene ? objects(scene, TYPE_SUBSCENE) : NULL;
+    BYTE *timer;
+    player[CASUALTIES_COUNT] = 0;
+    if (!managers || !managers->count) return;
+    timer = managers->items[0] + RESTART_IN;
+    if (*(int *)timer == -1) {
+        earth = 0;
+    } else if (!earth && *(float *)timer > 20.8f && planet && planet != GLOBAL(BYTE *, EARTH)) {
+        mega->log("planet breaking up: %s. Stopped the restart", planet_name(planet));
+        say("The planet is breaking up");
+        *(int *)timer = -1;
+    } else if (!earth && *(float *)timer > 20.8f) {
+        earth = 1;
+        mega->log("the game restarts in %.1f s (the Earth is breaking up)", *(float *)timer);
+        say("The Earth is breaking up. The game restarts in %.0f s", *(float *)timer);
+    } else if (!earth) {
+        mega->log("stopped a restart that was due in %.1f s", *(float *)timer);
+        *(int *)timer = -1;
+    }
+}
+
+typedef void (__thiscall *UpdateFn)(BYTE *, float);
+
+/* ------------------------------------------------------ planet breaker
+ * The game has a real explosion for the Earth, but only for a megaton held for 30
+ * seconds that comes down within 30 degrees of straight down. Aimed flatter than
+ * that, nothing much happens. So a planet breaker aimed anywhere but up is turned
+ * to go straight down, and if the game still lets it fizzle out, the mod starts
+ * the same explosion where it landed. */
+#define SHOT_UPDATE_SLOT 0xa020d0       /* CShoot's update */
+#define DEFORMER         0xa8b708       /* bends the ground to follow the Earth; NULL out in space */
+#define SHOT_AT          0x19c
+#define SHOT_WAY         0x1b4
+#define SHOT_VELOCITY    0x1c0
+#define SHOT_HIT_AT      0x214
+#define SHOT_HIT         0x234          /* the object it hit, or NULL */
+#define SHOT_SPEED       0x240
+#define SHOT_GONE        0x244          /* how far it has flown, and how far it can */
+#define SHOT_RANGE       0x248
+#define SHOT_KIND        0x25c          /* 1: the player's megaton */
+#define SHOT_LANDED      0x266
+#define SHOT_BREAKER     0x267          /* breaks the planet */
+#define SHOT_NUMBER      0x268
+static float charge;                    /* how long the last shot was held */
+static UpdateFn real_shot_update;
+
+static void break_planet(const float *at, const float *way)
+{
+    float place[4];
+    void *blast;
+    ((float *(__thiscall *)(void *, float *, const float *))AT(0x5d5200))(GLOBAL(void *, DEFORMER), place, at);
+    blast = ((void *(__thiscall *)(void *))AT(0x630520))(GLOBAL(void *, 0xa97f04));
+    ((void (__thiscall *)(void *, const float *, const float *, int))AT(0x70d000))(blast, place, way, 1);
+}
+static void (*start_blast)(const float *, const float *) = break_planet;
+
+/* A planet takes 8.5 s to go; a second blast on it meanwhile would be one too many. */
+static DWORD breaking_until;
+static int doomed(void)
+{
+    return breaking_until && (int)(breaking_until - GetTickCount()) > 0;
+}
+
+/* The class of a game object, from the type information the compiler left. */
+static const char *class_name(BYTE *object)
+{
+    BYTE *table = object ? *(BYTE **)object : NULL, *type;
+    if (!table || table < base || table >= base + EXE_SIZE) return "nothing";
+    table = *(BYTE **)(table - 4);
+    if (!table || table < base || table >= base + EXE_SIZE) return "unknown";
+    type = *(BYTE **)(table + 12);
+    return type && type >= base && type < base + EXE_SIZE ? (const char *)type + 8 : "unknown";
+}
+
+/* True when the game has just begun to blow up the planet by itself. */
+/* The scene that holds the planets, or NULL. The game's own search (0x466220) makes new objects when there is none. */
+static BYTE *planet_scene(void)
+{
+    BYTE *scene;
+    int depth = 0;
+    for (scene = first_scene(); scene && depth < 16; scene = inner_scene(scene), depth++) {
+        List *list = objects(scene, 0xa88d24);
+        if (list && list->count) return scene;
+    }
+    return NULL;
+}
+
+/* Work in another scene for a moment, with the game's own code for it. */
+static void enter_scene(BYTE *step, BYTE *scene)
+{
+    ((void *(__thiscall *)(void *, void *))AT(0x45ab80))(step, scene);
+}
+static void leave_scene(BYTE *step)
+{
+    ((void (__thiscall *)(void *))AT(0x88b0c0))(step + 0x20);
+    GLOBAL(void *, 0xa9ce48) = *(void **)(step + 0x10);
+    GLOBAL(BYTE, 0xa8171c) = 1;
+    **(void ***)(step + 4) = *(void **)step;
+}
+
+static void (*step_in)(BYTE *, BYTE *) = enter_scene, (*step_out)(BYTE *) = leave_scene;   /* tests replace these */
+
+/* ---- the supernova. The game has no explosion for a star, so this makes one: the star pulses
+ * faster and faster and swells, the screen goes white, and behind the white the star is gone.
+ * The glow, sparks, shaking, shock ring and sound come from the game's planet explosion, minus its rocks. */
+#define PLANET_KIND      0x1a8          /* 0 rock, 1 gas, 2 star, 3 neutron star, 4 black hole. The game only breaks 0 */
+#define TYPE_PLANET      0xa88d24
+#define TYPE_RING        0xa88cc0       /* a planet's rings are an asteroid field of their own, "saturn_ring" */
+#define SIZE             0xd0           /* three numbers: x, y, z */
+#define AIR_COLOR        (0x1a4 + 0x6c) /* red, green, blue: what a star is coloured with */
+#define NOVA_BLAST       6.0f           /* the game's shock ring and sound start here */
+static struct { BYTE *star; float time, size, color[3]; int going, kind; } nova;
+
+/* A gas planet: shivers and falls in on itself, slowly and then all at once, and bursts. */
+static void gas_look(float time, float *size, float *light, float *white)
+{
+    float along = time / NOVA_BLAST;
+    if (along > 1) along = 1;
+    *size = 1 - 0.88f * along * along * along + 0.012f * (float)sin(time * 25) * along * (1 - along) * 4;
+    *light = 1 + 2 * along * along;
+    *white = time < NOVA_BLAST - 0.2f ? 0 : time < NOVA_BLAST ? (time - NOVA_BLAST + 0.2f) * 4 : 0.8f - (time - NOVA_BLAST) / 1.5f;
+    if (*white < 0) *white = 0;
+}
+
+/* How big, how bright and how white at a moment. */
+static void nova_look(float time, float *size, float *light, float *white)
+{
+    float along = time / NOVA_BLAST, beat;
+    if (along > 1) along = 1;
+    beat = (float)sin(6.2832 * (0.5 * time + 0.25 * time * time));      /* half a beat a second, then up to 3.5 */
+    *size = 1 + 0.6f * along * along * along + 0.05f * beat * (0.3f + along);
+    *light = 1 + 3 * along * along + 0.6f * beat * along;
+    *white = time < NOVA_BLAST - 0.5f ? 0 : time < NOVA_BLAST ? (time - NOVA_BLAST + 0.5f) * 2 :
+             time < NOVA_BLAST + 0.4f ? 1 : 1 - (time - NOVA_BLAST - 0.4f) / 2.5f;
+    if (*white < 0) *white = 0;
+}
+
+static void resize(BYTE *object, float size)
+{
+    ((void (__thiscall *)(void *, float))AT(0x47fe90))(object, size);
+}
+
+/* One of the game's effects by name. The parts numbered in skip (bits) are left out if the effect has exactly that many parts. */
+static void play_effect(const char *name, const float *at, float size, unsigned parts, unsigned skip)
+{
+    static const float straight[4] = {0, 0, 0, 1};
+    BYTE *effect = NULL;
+    void **list, *kept[32];
+    unsigned i, count;
+    ((char (__thiscall *)(BYTE **, const char *, int))AT(0x892a50))(&effect, name, 0);
+    if (!effect) { mega->log("no effect called %s", name); return; }
+    list = *(void ***)(effect + 0x20);
+    count = *(unsigned *)(effect + 0x24);
+    if (count != parts || count > 32) { if (skip) mega->log("%s has %u parts, not %u", name, count, parts); skip = 0; }
+    for (i = 0; skip && i < count; i++) { kept[i] = list[i]; if (skip >> i & 1) list[i] = NULL; }
+    ((void *(__thiscall *)(BYTE **, void *, const float *, const float *, float, void *, int, float))AT(0x892ac0))
+        (&effect, NULL, at, straight, size, NULL, 1, 1);
+    for (i = 0; skip && i < count; i++) list[i] = kept[i];
+}
+
+/* The game's effects are made for the Earth. While a star or gas planet goes, some of their settings are
+ * changed, and put back afterwards. Each change is found again by effect and part when it's put back. */
+#define COMMON           "planet_explosion_common"
+#define WAKE             "planet_wake"          /* what the flying bits of COMMON leave behind them */
+#define RING             ((BYTE *)AT(0xa01018)) /* what kind of part it is */
+#define BITS             ((BYTE *)AT(0xa048c4))
+#define EFFECT_TIME      24.0f          /* 6 s wait, 10 s of ring, then the last gas, and some to spare */
+static struct { const char *effect; int parts, part, offset; BYTE *kind; DWORD old; } changed[48];
+static int changes;
+static float effect_left;
+
+static BYTE *find_part(const char *name, int parts, int part, BYTE *kind)
+{
+    BYTE *effect = NULL, *found;
+    ((char (__thiscall *)(BYTE **, const char *, int))AT(0x892a50))(&effect, name, 0);
+    if (!effect || *(int *)(effect + 0x24) != parts) return NULL;
+    found = (*(BYTE ***)(effect + 0x20))[part];
+    return found && *(BYTE **)found == kind ? found : NULL;
+}
+static BYTE *(*get_part)(const char *, int, int, BYTE *) = find_part;
+
+/* offset is into the part, or below 0 into the points of the curve or colour curve there: -(where * 1000 + byte). */
+static DWORD *setting(BYTE *part, int offset)
+{
+    if (offset >= 0) return (DWORD *)(part + offset);
+    offset = -offset;
+    return (DWORD *)(*(BYTE **)(part + offset / 1000) + offset % 1000);
+}
+static void change(const char *effect, int parts, int part, BYTE *kind, int offset, DWORD value)
+{
+    BYTE *found = get_part(effect, parts, part, kind);
+    if (!found || changes == COUNT(changed)) { mega->log("couldn't change part %d of %s", part, effect); return; }
+    changed[changes].effect = effect; changed[changes].parts = parts; changed[changes].part = part;
+    changed[changes].offset = offset; changed[changes].kind = kind; changed[changes++].old = *setting(found, offset);
+    *setting(found, offset) = value;
+}
+static DWORD bits(float value) { DWORD d; memcpy(&d, &value, 4); return d; }
+
+/* A number that can follow a curve: the value, how random it is, then the points (time, value). */
+static void change_curve(const char *effect, int parts, int part, int offset, float value)
+{
+    BYTE *found = get_part(effect, parts, part, BITS);
+    int i, points = found ? *(int *)(found + offset + 12) : 0;
+    change(effect, parts, part, BITS, offset, bits(value));
+    for (i = 0; i < points && i < 4; i++) change(effect, parts, part, BITS, -((offset + 8) * 1000 + i * 8 + 4), bits(value));
+}
+static void change_colour(const char *effect, int parts, int part, int offset, const float *colour)
+{
+    BYTE *found = get_part(effect, parts, part, BITS);
+    int i, c, points = found ? *(int *)(found + offset + 20) : 0;
+    for (c = 0; c < 3; c++) change(effect, parts, part, BITS, offset + c * 4, bits(colour[c]));
+    for (i = 0; i < points && i < 4; i++)
+        for (c = 0; c < 3; c++) change(effect, parts, part, BITS, -((offset + 16) * 1000 + i * 20 + 4 + c * 4), bits(colour[c]));
+}
+static void put_effects_back(void)
+{
+    while (changes > 0) {
+        BYTE *found = get_part(changed[changes - 1].effect, changed[changes - 1].parts, changed[changes - 1].part, changed[changes - 1].kind);
+        changes--;
+        if (found) *setting(found, changed[changes].offset) = changed[changes].old;
+    }
+}
+
+/* The ring grows 6 a second for 10 s whatever explodes: right for the Earth, but it never gets out of a star. */
+static void fit_ring(float times)
+{
+    change(COMMON, 11, 1, RING, 0x10, bits(6 * times));
+    change(COMMON, 11, 1, RING, 0x14, bits(0.1f / times));      /* the pattern on it, stretched to match */
+}
+
+/* Gas: the bits that fly out in all directions stay flat instead, keep up with the ring, and
+ * leave a trail of gas in the planet's colour. The trails thin out and fade as they go. */
+static void gas_disk(const float *colour)
+{
+    int c, part;
+    for (c = 0; c < 3; c++) change(COMMON, 11, 1, RING, 0x1c + c * 4, bits(colour[c]));
+    for (part = 4; part <= 5; part++) {
+        change(COMMON, 11, part, BITS, 0x78, part == 4 ? 20 : 50);              /* how many */
+        change(COMMON, 11, part, BITS, 0x64 + 4, bits(0.06f));                  /* how far up or down */
+        change_curve(COMMON, 11, part, 0x28, 1);                                /* starts at the small core */
+    }
+    change_curve(COMMON, 11, 5, 0x3c, 6.5f);                                    /* speed, just ahead of the ring */
+    change_curve(COMMON, 11, 5, 0xd4, 9);                                       /* seconds */
+    change_colour(WAKE, 1, 0, 0x11c, colour);
+    change_curve(WAKE, 1, 0, 0x14c, 1.4f);                                      /* bigger, softer puffs */
+}
+
+/* What colour a gas planet's gas is. The game keeps that in pictures, so the known ones are listed. */
+static void gas_colour(BYTE *planet, float *colour)
+{
+    static const struct { const char *name; float colour[3]; } known[] = {
+        {"jupiter", {1.0f, 0.72f, 0.48f}}, {"saturn", {1.0f, 0.86f, 0.58f}}, {"uranus", {0.55f, 0.92f, 1.0f}}, {"neptune", {0.35f, 0.52f, 1.0f}}};
+    float most = 0;
+    int i;
+    memcpy(colour, planet + AIR_COLOR, 3 * sizeof *colour);
+    for (i = 0; i < COUNT(known); i++) if (!strcmp(planet_name(planet), known[i].name)) memcpy(colour, known[i].colour, sizeof known[i].colour);
+    for (i = 0; i < 3; i++) if (colour[i] > most) most = colour[i];
+    if (!(most > 0.05f)) { colour[0] = 1; colour[1] = 0.8f; colour[2] = 0.6f; most = 1; }
+    for (i = 0; i < 3; i++) colour[i] /= most;
+}
+
+static int start_nova(BYTE *scene, BYTE *star)
+{
+    static BYTE __attribute__((aligned(16))) step[0x1000];
+    float middle[3], radius;
+    if (nova.going) return 0;
+    memcpy(middle, ((float *(__thiscall *)(void *))AT(0x44b430))(star), sizeof middle);
+    radius = ((float (__thiscall *)(void *))AT(0x44b500))(star);
+    nova.star = star;
+    nova.time = 0;
+    nova.size = *(float *)(star + SIZE);
+    memcpy(nova.color, star + AIR_COLOR, sizeof nova.color);
+    nova.going = 1;
+    nova.kind = *(int *)(star + PLANET_KIND);
+    mega->log("%s: %s, radius %.2f, size %.2f, colour %.2f %.2f %.2f", nova.kind == 2 ? "supernova" : "gas planet", planet_name(star), radius, nova.size, nova.color[0], nova.color[1], nova.color[2]);
+    step_in(step, scene);
+    put_effects_back();
+    effect_left = EFFECT_TIME;
+    fit_ring(radius > 6.37f ? radius / 6.37f : 1);
+    if (nova.kind == 2) {
+        play_effect("planet_explosion", middle, radius / 6.37f, 0, 0);
+        play_effect(COMMON, middle, radius / 6.37f, 11, 3 << 8);
+    } else {
+        float colour[3];
+        gas_colour(star, colour);
+        gas_disk(colour);
+        play_effect(COMMON, middle, radius / 6.37f, 11, 1 << 6 | 7 << 8);      /* no glare, rocks or sparks */
+    }
+    step_out(step);
+    return 1;
+}
+
+/* Off the map for good, the way the game does it when a planet explodes. */
+static void remove_object(BYTE *scene, unsigned type, unsigned place)
+{
+    static BYTE __attribute__((aligned(16))) step[0x1000];
+    BYTE *star = objects(scene, type)->items[place], *root = GLOBAL(BYTE *, 0xa8b7cc), *entry;
+    if (root) {
+        entry = ((BYTE *(__thiscall *)(void *, void *))AT(0x45a790))(root, *(void **)(star + 8));
+        if (entry) ((void (__cdecl *)(void *, const char *))AT(0x55e590))(entry + 8, (const char *)AT(0xa0a2d4));
+    }
+    step_in(step, scene);
+    star[0x1c] |= 8;
+    ((char (__thiscall *)(BYTE *, int, unsigned))AT(0x873db0))(scene, GLOBAL(int, type), place);
+    step_out(step);
+}
+
+/* A planet's rings go with it. */
+static void remove_rings(BYTE *scene, const char *planet)
+{
+    List *rings = objects(scene, TYPE_RING);
+    char name[64];
+    unsigned i;
+    snprintf(name, sizeof name, "%s_ring", planet);
+    for (i = 0; rings && i < rings->count; i++) {
+        if (rings->items[i][0x1c] & 8 || strcmp(planet_name(rings->items[i]), name)) continue;
+        remove_object(scene, TYPE_RING, i);
+        mega->log("%s is gone too", name);
+        return;
+    }
+    mega->log("no %s here, %u rings in all", name, rings ? rings->count : 0);
+}
+
+/* Every frame of play. The star is looked up again each time, in case the game dropped it. */
+static void run_nova(float seconds)
+{
+    BYTE *scene;
+    List *planets;
+    float size, light, white;
+    unsigned i;
+    int c;
+    if (seconds <= 0) return;
+    if (effect_left > 0 && (effect_left -= seconds) <= 0) { put_effects_back(); mega->log("the explosion is over"); }
+    if (!nova.going) return;
+    nova.time += seconds;
+    (nova.kind == 1 ? gas_look : nova_look)(nova.time, &size, &light, &white);
+    if (nova.star) {
+        scene = planet_scene();
+        planets = scene ? objects(scene, TYPE_PLANET) : NULL;
+        for (i = 0; planets && i < planets->count && planets->items[i] != nova.star; i++) {}
+        if (!planets || i == planets->count || *(int *)(nova.star + PLANET_KIND) != nova.kind) {
+            mega->log("it is out of reach, stopped after %.1f s", nova.time);
+            nova.going = 0;
+            mega->flash(0);
+            return;
+        }
+        if (nova.time >= NOVA_BLAST + 0.1f) {
+            mega->log("it is gone");
+            remove_rings(scene, planet_name(nova.star));
+            remove_object(scene, TYPE_PLANET, i);
+            nova.star = NULL;
+        } else {
+            resize(nova.star, nova.size * size);
+            for (c = 0; c < 3; c++) ((float *)(nova.star + AIR_COLOR))[c] = nova.color[c] * light;
+        }
+    }
+    mega->flash(white);
+    if (nova.time > NOVA_BLAST + 3) nova.going = 0;
+}
+
+/* Blow up a planet from space, the way the game does when its build-up on the ground is over:
+ * step into the scene that holds the planets, break it on the side facing the player, step back. */
+#define IN_SPACE         0x620
+static int break_from_space(BYTE *planet)
+{
+    static BYTE __attribute__((aligned(16))) step[0x1000];
+    BYTE *scene = planet_scene();
+    List *planets = scene ? objects(scene, 0xa88d24) : NULL;
+    float from[3];
+    unsigned i;
+    for (i = 0; planets && i < planets->count && planets->items[i] != planet; i++) {}
+    if (planets && i < planets->count && (*(int *)(planet + PLANET_KIND) == 1 || *(int *)(planet + PLANET_KIND) == 2))
+        return start_nova(scene, planet);
+    if (*(int *)(planet + PLANET_KIND)) return 0;
+    if (!planets || i == planets->count) return 0;
+    memcpy(from, scene + 0x2e0, sizeof from);
+    step_in(step, scene);
+    ((void (__thiscall *)(void *, const float *, float))AT(0x7265d0))(planet, from, 6);
+    step_out(step);
+    return 1;
+}
+
+static int (*do_break)(BYTE *) = break_from_space;       /* tests replace this */
+
+/* Before a planet blows up, slide the player back from it, on its sunny side, until all of it is in view.
+ * The planet breaks when that's done. It starts with a trip like the picker's, to get to the scene the
+ * planets are in. That leaves the picture dark for a moment, which the blast's white flash hides. From
+ * there the player is moved a bit each frame. Out there the planet's middle is 0 0 0, up is away from it,
+ * and 1 is a thousand km. A trip makes the game update the player again, so none of this may start inside itself. */
+#define PUSH_TIME        2000           /* thousandths of a second */
+#define PUSH_FROM        1.2            /* heights, in planet sizes. Much closer and the game uses its near-ground scene */
+#define PUSH_TO          3.0
+static struct { char planet[64], place[80]; DWORD start; int steps, trips, busy; double size; } push;      /* size in metres */
+
+static double push_height(double along)
+{
+    along = 1 - (1 - along) * (1 - along) * (1 - along);        /* fast at first, then easing off */
+    return PUSH_FROM + (PUSH_TO - PUSH_FROM) * along;
+}
+
+static void push_trip(double height)
+{
+    char text[256];
+    snprintf(text, sizeof text, "CScriptTeleportPlayer { pos { \"%s\" { 0.0 %.1f 0.0 } } pitch -1.5 }", push.place, height * push.size);
+    push.busy = 1;
+    run_commands(text);
+    push.busy = 0;
+}
+
+/* Up or down to that height, if the player is where the trip should have left it. The game keeps four copies. */
+static int push_move(BYTE *player, double height)
+{
+    static const int copies[] = {0x198, 0x370, 0xcb8, 0xd14};
+    float to = (float)((1 + height) * push.size / 1e6), now = *(float *)(player + 0x198);
+    int i;
+    if (!(now > push.size / 1e6 && now < (PUSH_TO + 2) * push.size / 1e6)) return 0;
+    for (i = 0; i < COUNT(copies); i++) *(float *)(player + copies[i]) = to;
+    return 1;
+}
+
+static void run_push(BYTE *player)
+{
+    double along, white;
+    BYTE *scene;
+    List *planets;
+    unsigned i;
+    if (!push.planet[0] || push.busy) return;
+    along = (GetTickCount() - push.start) / (double)PUSH_TIME;
+    if (along > 1) along = 1;
+    if (!push.steps++) push_trip(PUSH_FROM);
+    if (!push_move(player, push_height(along)) && (push.trips < 4 || along >= 1)) {
+        mega->log("the player wasn't where it should be, at height %.1f", *(float *)(player + 0x198));
+        push.trips++;
+        push_trip(along >= 1 ? PUSH_TO : push_height(along) + 0.3 * push.trips);
+        push_move(player, push_height(along));
+    }
+    white = 1 - (along * PUSH_TIME - 250) / 700;
+    mega->flash(white > 1 ? 1 : white > 0 ? (float)white : 0);
+    if (along < 1) return;
+    mega->log("pushed back from %s in %d steps, %lu ms", push.planet, push.steps, GetTickCount() - push.start);
+    scene = planet_scene();
+    planets = scene ? objects(scene, TYPE_PLANET) : NULL;
+    for (i = 0; planets && i < planets->count && strcmp(planet_name(planets->items[i]), push.planet); i++) {}
+    push.planet[0] = 0;
+    breaking_until = GetTickCount() + 10000;
+    if (planets && i < planets->count && do_break(planets->items[i])) mega->log("it broke");
+    else { breaking_until = 0; mega->log("it couldn't be broken after the push"); }
+}
+
+static int push_then_break(BYTE *planet)
+{
+    int kind = *(int *)(planet + PLANET_KIND);
+    const char *name = planet_name(planet);
+    if (push.planet[0] || nova.going) return 0;
+    if (kind < 0 || kind > 2 || strlen(name) >= sizeof push.planet || !make_planet_place(name, push.place, sizeof push.place)) return do_break(planet);
+    strcpy(push.planet, name);
+    push.size = *(float *)(planet + SIZE) * 1e6;        /* its real size, so it also fits planets that aren't on the list */
+    if (!(push.size > 1000)) push.size = view_height(name) / 2.2;
+    push.start = GetTickCount();
+    push.steps = push.trips = 0;
+    mega->log("pushing the player back from %s", name);
+    return 1;
+}
+static int (*start_break)(BYTE *) = push_then_break;
+
+/* In open space the nearest planet can be anywhere, so the shot has to go towards it. */
+static int aimed_at(BYTE *player, BYTE *planet, const float *at, const float *way)
+{
+    float *middle, x, y, z, along;
+    if (!player[IN_SPACE]) return 1;
+    middle = ((float *(__thiscall *)(void *))AT(0x44b430))(planet);
+    x = middle[0] - at[0], y = middle[1] - at[1], z = middle[2] - at[2];
+    along = x * way[0] + y * way[1] + z * way[2];
+    return along > 0 && along * along > 0.5f * (x * x + y * y + z * z);
+}
+
+static int breaking_up(void)
+{
+    BYTE *scene = first_scene();
+    List *managers = scene ? objects(scene, TYPE_SUBSCENE) : NULL;
+    float left;
+    if (!managers || !managers->count) return 0;
+    left = *(float *)(managers->items[0] + BLAST_ENDS) - *(float *)(GLOBAL(BYTE *, GAME) + GAME_TIME);
+    return left > 20.8f && left < 22;
+}
+
+static void __attribute__((fastcall, force_align_arg_pointer)) my_shot_update(BYTE *shot, void *unused, float seconds)
+{
+    static int last = -1, breaker = -1, low;
+    static float limit;
+    int number = *(int *)(shot + SHOT_NUMBER), landed;
+    float *way = (float *)(shot + SHOT_WAY), *at = (float *)(shot + SHOT_AT), before[3];
+    BYTE *player = GLOBAL(BYTE *, PLAYER);
+    (void)unused;
+    if (*(int *)(shot + SHOT_KIND) != 1 || !player || !in_free_mode() || (shot[0x1c] & 8) || shot[SHOT_LANDED]) {
+        real_shot_update(shot, seconds);
+        return;
+    }
+    if (number != last) {
+        int ready = charge > PLANET_HOLD, ground = *(void **)(player + NEAR_PLANET) != NULL;
+        BYTE *planet = *(BYTE **)(player + NEAR_PLANET);
+        /* on the Earth the ground is below; near other planets the shot goes where it's aimed */
+        int on_earth = planet && planet == GLOBAL(BYTE *, EARTH) && at[1] > -1000 && at[1] < 60000;
+        last = number;
+        mega->log("megaton leaves %.0f %.0f %.0f, aimed %.2f %.2f %.2f, held %.1f, planet breaker: %s (game says %d, planet %s, bent ground %d)",
+                  at[0], at[1], at[2], way[0], way[1], way[2], charge, ready ? "yes" : "no", shot[SHOT_BREAKER], planet_name(planet), GLOBAL(void *, DEFORMER) != NULL);
+        charge = 0;
+        if (doomed()) {
+            shot[SHOT_BREAKER] = 0;                 /* once is enough for one planet */
+        } else if (ready && ground && !on_earth && aimed_at(player, planet, at, way)) {
+            breaker = number;
+            low = 0;
+            limit = 25000;                          /* one second of flight */
+        } else if (ready && on_earth && way[1] < 0.2f) {
+            float *velocity = (float *)(shot + SHOT_VELOCITY);
+            breaker = number;
+            low = 1;
+            way[0] = way[2] = velocity[0] = velocity[2] = 0;
+            way[1] = -1;
+            velocity[1] = -*(float *)(shot + SHOT_SPEED);
+            shot[SHOT_BREAKER] = 1;
+            limit = (at[1] > 0 ? at[1] : 0) + 5000;
+            if (*(float *)(shot + SHOT_RANGE) < limit + 5000) *(float *)(shot + SHOT_RANGE) = limit + 5000;
+        } else if (ready) {
+            say(on_earth ? "Aim at the ground to break the planet" : ground ? "Aim at the planet to break it" : "No planet close enough to break");
+        }
+    }
+    memcpy(before, at, sizeof before);
+    real_shot_update(shot, seconds);
+    landed = shot[SHOT_LANDED] || (shot[0x1c] & 8);
+    if (landed) mega->log("megaton ended near %.0f %.0f %.0f after %.0f, hit %s", before[0], before[1], before[2],
+                          *(float *)(shot + SHOT_GONE), class_name(*(BYTE **)(shot + SHOT_HIT)));
+    if (number != breaker || (!landed && *(float *)(shot + SHOT_GONE) < limit)) return;
+    breaker = -1;
+    breaking_until = GetTickCount() + 10000;
+    if (breaking_up()) {
+        mega->log("the game is breaking up the planet");
+    } else if (*(void **)(player + NEAR_PLANET) && (!low || !GLOBAL(void *, DEFORMER))) {
+        BYTE *planet = *(BYTE **)(player + NEAR_PLANET);
+        mega->log("breaking %s from space", planet_name(planet));
+        shot[SHOT_LANDED] = 1;
+        shot[0x1c] |= 8;
+        if (planet[0x1c] & 8) mega->log("the game broke it already");
+        else if (start_break(planet)) { say(*(int *)(planet + PLANET_KIND) == 2 ? "Supernova!" : *(int *)(planet + PLANET_KIND) == 1 ? "The planet is collapsing" : "Planet destroyed"); }
+        else { breaking_until = 0; mega->log("it can't be broken"); say("This one can't be broken"); }
+    } else if (*(void **)(player + NEAR_PLANET)) {
+        static const float down[3] = {0, -1, 0};
+        mega->log("the game let the planet breaker fizzle out, so the mod breaks the planet (%s)", planet_name(*(BYTE **)(player + NEAR_PLANET)));
+        shot[SHOT_LANDED] = 1;
+        shot[0x1c] |= 8;
+        start_blast(before, down);
+        if (!breaking_up()) mega->log("the blast didn't take");
+    }
+}
+
+/* Notes what goes on in the game: blasts, enemies coming and going, and every
+ * five seconds where the player and the enemies are. Enemies whose place never
+ * changes are the ones that just sit there. */
+static void watch_game(BYTE *player, float before)
+{
+    static DWORD next;
+    static int enemies_before = -1;
+    static float reload_before;
+    float after = *(float *)(player + HOLD), left = *(float *)(player + RELOAD_LEFT), *at = (float *)(player + 0x194);
+    DWORD now = GetTickCount();
+    if (before <= FULL_HOLD && after > FULL_HOLD) mega->log("megaton fully charged%s", left > 0 ? ", but still reloading" : "");
+    static BYTE *earth_before, *planet_before;
+    BYTE *planet = *(BYTE **)(player + NEAR_PLANET);
+    BYTE *earth = GLOBAL(BYTE *, EARTH);
+    if (after > 0) charge = after;
+    if (earth_before && !earth) mega->log("the Earth is gone");
+    earth_before = earth;
+    if (planet != planet_before) mega->log("nearest planet: %s", planet_name(planet));
+    planet_before = planet;
+    if (before <= PLANET_HOLD && after > PLANET_HOLD) {
+        mega->log("planet breaker ready");
+        say("Planet breaker ready. Aim at the ground and let go");
+    }
+    if (left > reload_before + 0.05f) mega->log("megaton fired, reload %.1f s", left);
+    if (reload_before > 0 && left <= 0) mega->log("megaton reloaded");
+    reload_before = left;
+    if (enemy_count != enemies_before) {
+        if (enemies_before >= 0) mega->log("enemies: %d -> %d", enemies_before, enemy_count);
+        enemies_before = enemy_count;
+    }
+    if ((int)(now - next) >= 0) {
+        BYTE *scene;
+        int depth = 0, shown = 0;
+        next = now + 5000;
+        mega->log("player at %.0f %.0f %.0f", at[0], at[1], at[2]);
+        for (scene = first_scene(); scene && depth < 16; scene = inner_scene(scene), depth++) {
+            List *list = objects(scene, TYPE_UFO);
+            unsigned i;
+            for (i = 0; list && i < list->count && shown < 10; i++, shown++) {
+                BYTE *ufo = list->items[i];
+                float *place = (float *)(ufo + (*(int *)(ufo + 0xe0) ? 0xa0 : 0x60));
+                mega->log("  enemy %p: scene %d, state %d, at %.0f %.0f %.0f", ufo, depth, *(int *)(ufo + 0x1b0), place[0], place[1], place[2]);
+            }
+        }
+    }
+}
+
+static UpdateFn real_update;
+
+/* What the extra charge should be, given the time held before and after one
+ * step of the game. Kept apart from the rest so it can be tested. */
+static float charged(float before, float after, float times)
+{
+    float gained = after - before, result;
+    if (before < 0 || gained <= 0 || gained > 0.5f) return after;
+    /* On to the planet breaker. At most 10 times as fast, about 3 seconds, so an
+     * ordinary megaton doesn't turn into one by accident. */
+    if (before > FULL_HOLD) return before + gained * (times < 1 ? 1 : times > 10 ? 10 : times);
+    result = before + gained * times;
+    /* just over the line is enough; far over it gains nothing */
+    return result > FULL_HOLD + 0.1f ? FULL_HOLD + 0.1f : result;
+}
+
+static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *player, void *unused, float seconds)
+{
+    static float left_before[COUNT(powers)];
+    float before = *(float *)(player + HOLD), after;
+    int i;
+    (void)unused;
+    real_update(player, seconds);
+    if (player != GLOBAL(BYTE *, PLAYER)) return;
+    if (!in_free_mode()) return;
+    if (seconds > 0) last_update = GetTickCount();
+    after = *(float *)(player + HOLD);
+    *(float *)(player + HOLD) = charged(before, after, speeds[speed]);
+    for (i = 0; i < COUNT(powers); i++) {
+        float *left = (float *)(player + RELOAD_LEFT) + i, most = reloads[reload[i]];
+        (&GLOBAL(float, POWER_RELOADS))[i] = most;
+        if (*left > most) *left = most;
+        if (i && *left > left_before[i] + 0.05f) mega->log("%s used, cooldown %.1f s", powers[i], *left);
+        left_before[i] = *left;
+    }
+    watch_restart(player);
+    run_nova(seconds);
+    do_jobs();
+    run_push(player);
+    watch_game(player, before);
+}
+
+/* --------------------------------------------------------- menu and keys */
+static int menu_open, typing, closing, was_playing;
+static DWORD held_since[256], last_repeat[256];
+
+/* True when a key goes down, and again while it's held. */
+static int repeats(int key)
+{
+    DWORD now = GetTickCount();
+    if (mega->key_pressed(key)) { held_since[key] = last_repeat[key] = now; return 1; }
+    if (mega->key_held(key) && held_since[key] && now - held_since[key] > 400 && now - last_repeat[key] > 60) {
+        last_repeat[key] = now;
+        return 1;
+    }
+    return 0;
+}
+
+static void draw(int playing)
+{
+    char text[2048], a[128], b[16];
+    int n = 0, i;
+#define ADD(...) (n += snprintf(text + n, n < (int)sizeof text ? sizeof text - n : 0, __VA_ARGS__))
+    text[0] = 0;
+    if (!playing) {
+        BYTE *scene = first_scene();
+        List *title = scene ? objects(scene, TYPE_TITLE) : NULL;
+        if (title && title->count) ADD("Villain Sandbox is ready. Choose Free Mode to play it.\n");
+    } else if (typing) {
+        ADD("GO TO A CITY OR PLANET\nType a name: %s_\n\n", typed);
+        for (i = 0; i < found_count; i++)
+            {
+                part(found[i], 1, a, sizeof a);
+                part(found[i], 2, b, sizeof b);
+                ADD(*b ? "%s%s (%s)\n" : "%s%s\n", i == choice ? ">  " : "    ", a, b);
+            }
+        if (!found_count) ADD("Nothing found\n");
+        ADD("\nUp / Down or Keypad 7 / 9: choose     Enter: go     Keypad 0: close\n");
+    } else if (menu_open) {
+        ADD("VILLAIN SANDBOX\nKeypad 0: open or close this menu\nKeypad . : go to a city, planet or moon\n\n");
+#define ARROW(n) ((n) == row ? ">  " : "    ")
+        ADD("%sMegaton charge speed:  < x%g >%s\n", ARROW(ROW_SPEED), speeds[speed], speeds[speed] == 1 ? "  (normal)" : "");
+        for (i = 0; i < COUNT(powers); i++)
+            ADD("%s%s cooldown:  < %g s >%s\n", ARROW(ROW_RELOADS + i), powers[i], reloads[reload[i]], reloads[reload[i]] == 45 ? "  (normal)" : "");
+        ADD("%sEnemy:  < %s >  (%d/%d)\n\n", ARROW(ROW_ENEMY), enemies[enemy].name, enemy + 1, COUNT(enemies));
+#undef ARROW
+        ADD("Up / Down: select     Left / Right: change\n");
+        ADD("Keypad 8: spawn 1     Keypad 5: spawn %d     K: remove all\nKeypad 7 / 9: change enemy without the menu\nEnemies here now: %d\n", WAVE, enemy_count);
+    }
+    if (playing && message_until && (int)(message_until - GetTickCount()) > 0) ADD("%s%s\n", n ? "\n" : "", message);
+    if (n >= (int)sizeof text) n = sizeof text - 1;
+    if (n && text[n - 1] == '\n') text[n - 1] = 0;
+    mega->show_text(text);
+#undef ADD
+}
+
+static void stop_typing(void)
+{
+    if (typing) mega->log("city picker closed, typed \"%s\"", typed);
+    typing = 0;
+    closing = 1;
+}
+
+static void type_keys(void)
+{
+    int key, changed = 0, length = strlen(typed);
+    for (key = 0; key < (int)sizeof letters - 1; key++)
+        if (letters[key] && mega->key_pressed(key) && length < MAX_TYPED) {
+            typed[length++] = letters[key];
+            typed[length] = 0;
+            changed = 1;
+        }
+    if (repeats(BACKSPACE) && length) { typed[--length] = 0; changed = 1; }
+    if (changed) search();
+    if (found_count) {
+        int up = repeats(UP), pad_up = repeats(PAD7), down = repeats(DOWN), pad_down = repeats(PAD9);
+        if (up || pad_up) choice = (choice + found_count - 1) % found_count;
+        if (down || pad_down) choice = (choice + 1) % found_count;
+        if (mega->key_pressed(ENTER) || mega->key_pressed(PAD_ENTER)) {
+            char name[128], country[16];
+            part(found[choice], 0, want_city, sizeof want_city);
+            part(found[choice], 1, name, sizeof name);
+            part(found[choice], 2, country, sizeof country);
+            say(*country ? "Welcome to %s (%s)" : "Welcome to %s", name, country);
+            stop_typing();
+        }
+    }
+}
+
+static int step(int index, int by, int count)
+{
+    index += by;
+    return index < 0 ? 0 : index >= count ? count - 1 : index;
+}
+
+/* The arrow keys in the menu. Returns which way to change the enemy, if that's
+ * the row they were used on. */
+static int menu_arrows(void)
+{
+    int down = repeats(DOWN), up = repeats(UP), right = repeats(RIGHT), left = repeats(LEFT), by = right - left;
+    row = (row + down - up + ROWS) % ROWS;
+    if (!by || row == ROW_ENEMY) return by;
+    if (row == ROW_SPEED) {
+        speed = step(speed, by, COUNT(speeds));
+        mega->log("megaton charge speed x%g", speeds[speed]);
+    } else {
+        int i = row - ROW_RELOADS;
+        reload[i] = step(reload[i], by, COUNT(reloads));
+        mega->log("%s cooldown %g s", powers[i], reloads[reload[i]]);
+    }
+    return 0;
+}
+
+static void frame(void)
+{
+    static int arrows_taken;
+    int playing, i;
+    GLOBAL(BYTE, FREE_UNLOCKED) = 1;
+    playing = last_update && GetTickCount() - last_update < 300 && in_free_mode();
+    if (playing != was_playing) {
+        was_playing = playing;
+        if (!playing) mega->flash(0);       /* a supernova carries on after a pause */
+        mega->log(playing ? "playing Free Mode" : "not playing (menu, loading or another mode)");
+        for (i = 0; i < COUNT(own_keys); i++) mega->hide_key(own_keys[i], playing);
+        if (!playing) { stop_typing(); want_spawn = want_clear = 0; want_city[0] = 0; if (push.planet[0]) mega->flash(0); push.planet[0] = 0; }
+    }
+    if (closing && !typing) {               /* the keys come back once all are up */
+        for (i = 0; i < 256 && !mega->key_held(i); i++) {}
+        if (i == 256 || !playing) { closing = 0; mega->block_game_keys(0); }
+    }
+    if (playing && !closing) {
+        if (mega->key_pressed(PAD0)) {
+            if (typing) stop_typing();
+            else { menu_open = !menu_open; mega->log(menu_open ? "menu opened" : "menu closed"); }
+        } else if (typing) {
+            type_keys();
+        } else if (mega->key_pressed(PAD_DOT)) {
+            typing = 1;
+            mega->log("city picker opened");
+            menu_open = 0;
+            typed[0] = 0;
+            search();
+            mega->block_game_keys(1);
+        } else {
+            int turn = repeats(PAD9) - repeats(PAD7);
+            if (menu_open) turn += menu_arrows();
+            if (turn) {
+                enemy = (enemy + (turn > 0 ? 1 : COUNT(enemies) - 1)) % COUNT(enemies);
+                mega->log("enemy chosen: %s", enemies[enemy].name);
+                if (!menu_open) say("Enemy: %s (%d/%d). Keypad 8 spawns it", enemies[enemy].name, enemy + 1, COUNT(enemies));
+            }
+            if (mega->key_pressed(PAD8)) { want_spawn = 1; say("Spawned %s", enemies[enemy].name); }
+            if (mega->key_pressed(PAD5)) { want_spawn = WAVE; say("Spawned %d x %s", WAVE, enemies[enemy].name); }
+            if (mega->key_pressed(KEY_K)) want_clear = 1;
+        }
+    }
+    if (arrows_taken != (playing && menu_open)) {
+        arrows_taken = !arrows_taken;
+        for (i = 0; i < COUNT(menu_keys); i++) mega->hide_key(menu_keys[i], arrows_taken);
+    }
+    draw(playing);
+}
+
+/* ------------------------------------------------------------------ start */
+static int right_game(void)
+{
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+    return nt->FileHeader.TimeDateStamp == EXE_TIMESTAMP && nt->OptionalHeader.SizeOfImage == EXE_SIZE &&
+           GLOBAL(BYTE *, PLAYER_UPDATE_SLOT) == AT(PLAYER_UPDATE);
+}
+
+/* The main menu decides which entries can be chosen while it is being built, and
+ * the first one is built before frame() ever runs. So every call that builds a
+ * menu goes through here, which unlocks Free Mode first. */
+static const DWORD build_menu_calls[] = {0x4589cc, 0x5afecc, 0x5aff35, 0x5c797e};
+#define BUILD_MENU 0x5af030             /* CMenu's constructor */
+void *real_build_menu;
+BYTE *free_unlocked;
+
+__attribute__((naked)) void my_build_menu(void)
+{
+    __asm__("pushl %eax\n\t"
+            "movl _free_unlocked, %eax\n\t"
+            "movb $1, (%eax)\n\t"
+            "popl %eax\n\t"
+            "jmp *_real_build_menu");
+}
+
+static int connect_menu(void)
+{
+    DWORD old;
+    int i;
+    for (i = 0; i < COUNT(build_menu_calls); i++) {
+        BYTE *call = AT(build_menu_calls[i]);
+        if (call[0] != 0xe8 || call + 5 + *(int *)(call + 1) != (BYTE *)AT(BUILD_MENU)) return 0;
+    }
+    real_build_menu = AT(BUILD_MENU);
+    free_unlocked = AT(FREE_UNLOCKED);
+    for (i = 0; i < COUNT(build_menu_calls); i++) {
+        BYTE *call = AT(build_menu_calls[i]);
+        if (!VirtualProtect(call, 5, PAGE_EXECUTE_READWRITE, &old)) return 0;
+        *(int *)(call + 1) = (int)((BYTE *)my_build_menu - (call + 5));
+        VirtualProtect(call, 5, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), call, 5);
+    }
+    return 1;
+}
+
+__declspec(dllexport) int mod_start(const MegaApi *api)
+{
+    void **slot;
+    DWORD old;
+    if (api->version < 3) return 0;
+    mega = api;
+    base = (BYTE *)GetModuleHandleA(NULL);
+    add_place = (AddPlaceFn)AT(0x4ca280);
+    if (!right_game()) { mega->log("Villain Sandbox: this is a different version of the game"); return 0; }
+    slot = (void **)AT(PLAYER_UPDATE_SLOT);
+    if (!VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old)) return 0;
+    real_update = (UpdateFn)*slot;
+    *slot = (void *)my_update;
+    VirtualProtect(slot, sizeof *slot, old, &old);
+    slot = (void **)AT(SHOT_UPDATE_SLOT);
+    if (VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old)) {
+        real_shot_update = (UpdateFn)*slot;
+        *slot = (void *)my_shot_update;
+        VirtualProtect(slot, sizeof *slot, old, &old);
+    }
+    if (!connect_menu()) mega->log("Free Mode may stay locked until a menu is opened and closed");
+    mega->on_frame(frame);
+    return 1;
+}
