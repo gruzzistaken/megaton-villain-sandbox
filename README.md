@@ -1,6 +1,6 @@
 # Villain Sandbox for Megaton Rainfall
 
-A free-roam mod for Megaton Rainfall. Travel to any city or planet, change your powers' cooldowns, spawn enemies, and blow up whole planets and the Sun. The download includes [MegaLoader](https://github.com/gruzzistaken/megaloader), the mod loader it runs on.
+A free-roam mod for Megaton Rainfall. Travel to any city or planet, change your powers' cooldowns, spawn enemies, and blow up planets and stars in any star system. The download includes [MegaLoader](https://github.com/gruzzistaken/megaloader), the mod loader it runs on.
 
 ![Saturn seen from space, right after travelling to it](docs/saturn.jpg)
 
@@ -36,7 +36,9 @@ The menu sets the megaton's charge speed, the cooldown of each power, and the en
 2. Hold the megaton until "Planet breaker ready" shows. A higher charge speed makes this quicker.
 3. Aim at the planet and let go.
 
-The mod moves you back until you can see all of it. Rocky planets and moons break apart, gas planets collapse and burst into a ring, and stars go supernova. Black holes and neutron stars can't be broken.
+The mod moves you back until you can see all of it. Rocky planets and moons break apart, gas planets collapse and burst into a ring, and stars go supernova. This works in every star system, not only ours. Black holes and neutron stars can't be broken.
+
+The picker lists the planets and moons of our solar system. To reach other star systems, fly there.
 
 ## Good to know
 
