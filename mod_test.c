@@ -179,6 +179,19 @@ static void test_map(void)
     { float sun[3]={1,.8f,.5f},red[3]={1,.5f,.5f},red2[3]={1,.35f,.3f},blue[3]={.7f,.9f,1}; CHECK(star_kind(sun)==YELLOW&&star_kind(red)==RED&&star_kind(red2)==RED&&star_kind(blue)==BLUE); }
 }
 
+/* a trip: to a star of the galaxy, then to one of its planets, never to a star or a planet from our own solar system */
+static void trip_step(BYTE*pl){ Sleep(310); run_trip(pl); }
+static void test_trip(void)
+{
+    static BYTE pl[0x1000],scene[0x400],space[0x400],cloud[0x400],part_of[0x20],p[3][0x400]; static BYTE*spaces[1]={space},*list[3]={p[0],p[1],p[2]}; static float stars[3]={7000,-400,20}; static List li[200],*tab[200]; int i,olds=GLOBAL(int,TYPE_STARS),oldp=GLOBAL(int,TYPE_PLANET); float*at=(float*)(pl+0x194),one[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1},spots[3][3]={{0,0,0},{500,0,90},{5,0,3}};
+    for(i=0;i<200;i++) tab[i]=&li[i]; *(List***)(scene+0x1c)=tab; GLOBAL(int,TYPE_STARS)=13; GLOBAL(int,TYPE_PLANET)=11; do_refresh=fake_refresh; push.planet[0]=0;
+    li[13].items=spaces; li[13].count=1; *(BYTE**)(space+0x23c)=cloud; *(BYTE**)(cloud+0x294)=part_of; *(float**)(cloud+0x1c)=stars; *(int*)(cloud+0x20)=*(int*)(part_of+0x10)=1; li[11].items=list;
+    for(i=0;i<3;i++) set_planet(p[i],one,spots[i],2); *(int*)(p[0]+PLANET_KIND)=2; *(const char**)(p[2]+8)="mars"; for(i=0;i<3;i++) *(float*)(p[i]+SIZE)=2; ((float*)(pl+LOOKS_AT))[0]=1; *(BYTE**)(pl+PLAYER_SCENE)=scene;
+    trip_next=0; run_trip(pl); CHECK(!at[0]); trip_next=TRIP_STAR; run_trip(pl); trip_step(pl); CHECK(fabsf(at[0]-7000.1f)<.01f&&*(float*)(pl+0x36c)==at[0]&&*(float*)(pl+0xcb4)==at[0]&&*(float*)(pl+0xd10)==at[0]&&trip_next==TRIP_STAR);
+    li[11].count=3; run_trip(pl); CHECK(trip_next==TRIP_PLANET); run_trip(pl); trip_step(pl); CHECK(trip_next==TRIP_CHECK&&fabsf(at[0]-492)<.01f&&at[2]==90); run_trip(pl); trip_step(pl); CHECK(!trip_next&&strstr(message,"new planet"));
+    message[0]=0; message_until=0; run_trip(pl); li[11].count=0; li[13].count=0; GLOBAL(int,TYPE_STARS)=olds; GLOBAL(int,TYPE_PLANET)=oldp; do_refresh=refresh_planet;
+}
+
 static int nearest_calls; static void __cdecl fake_nearest(void){ nearest_calls++; }
 static void test_light(void)
 {
@@ -193,7 +206,7 @@ static void test_light(void)
 }
 
 int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_game(v[1])){puts("could not map the game");return 1;} printf("game code mapped at %p\n",base); mega=&t_api;
-  CHECK(right_game()); test_light(); test_cutter(); test_blast(); test_beams(); test_balls();
+  CHECK(right_game()); test_light(); test_trip(); test_cutter(); test_blast(); test_beams(); test_balls();
   /* the reader, with the game's code */
   { Reader r={{(char*)AT(EMPTY_TEXT),1,1},NULL,0,-1}; const char*s="  // note\n  CScriptX { }"; 
     ((void(__thiscall*)(Reader*,const char*,unsigned,const char*))AT(0x82f9b0))(&r,s,strlen(s),NULL); CHECK(r.length==strlen(s)); CHECK(r.position==0); CHECK(r.data&&!strcmp(r.data,s));
@@ -310,8 +323,8 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
     { static BYTE space[0x400],cloud[2][0x400],part_of[2][0x20]; static BYTE*spaces[1]={space}; static float near_ones[9]={0,0,0, 0,40,10, 5,100000,5},far_ones[6]={-52,-546,-267, 248,354,-435}; char nm[64]; int k,seen[3]={0},oldt=GLOBAL(int,TYPE_GALAXIES); List oldl=lists_o[13]; 
       const char**named=(const char**)(place_mem[2]+8),*was=*named; GLOBAL(int,TYPE_GALAXIES)=13; lists_o[13].items=spaces; lists_o[13].count=1; for(k=0;k<2;k++){ *(BYTE**)(space+0x238+k*4)=cloud[k]; *(BYTE**)(cloud[k]+0x294)=part_of[k]; *(float**)(cloud[k]+0x1c)=k?near_ones:far_ones; *(int*)(cloud[k]+0x20)=*(int*)(part_of[k]+0x10)=k?3:2; }
       seen_scene=NULL; for(k=0;k<300;k++){ float at[3]; CHECK(random_galaxy(at)); seen[at[0]==0&&at[1]==40?0:at[0]==-52&&at[1]==-546?1:at[0]==248?2:99]++; } CHECK(seen[0]>40&&seen[1]>40&&seen[2]>40);
-      run_commands=fake_run; runs=0; order[0]=0; make_galaxy_place(nm,sizeof nm); CHECK(!strcmp(nm,"go_galaxy_0")&&seen_scene==outer&&GLOBAL(BYTE*,CURRENT_SCENE)==inner&&GLOBAL(BYTE*,LAST_PLACE)==inner); CHECK((put[0]==-4.5f&&put[1]==42&&put[2]==10)||(put[0]==-56.5f&&put[1]==-544)||(put[0]==243.5f&&put[1]==356));
-      make_galaxy_place(nm,sizeof nm); CHECK(!strcmp(nm,"go_galaxy_1"));
+      run_commands=fake_run; runs=0; order[0]=0; make_galaxy_place(nm,sizeof nm,0); CHECK(!strcmp(nm,"go_galaxy_0")&&seen_scene==outer&&GLOBAL(BYTE*,CURRENT_SCENE)==inner&&GLOBAL(BYTE*,LAST_PLACE)==inner); CHECK((put[0]==-4.5f&&put[1]==42&&put[2]==10)||(put[0]==-56.5f&&put[1]==-544)||(put[0]==243.5f&&put[1]==356));
+      make_galaxy_place(nm,sizeof nm,0); CHECK(!strcmp(nm,"go_galaxy_1")); make_galaxy_place(nm,sizeof nm,1); CHECK(!strcmp(nm,"go_galaxy_2")&&((put[0]==-.5f&&put[1]==40.03f)||(put[0]==-52.5f)||(put[0]==247.5f))); strcpy(want_city,ANY_PLANET); do_jobs(); CHECK(runs==1&&trip_next==TRIP_STAR&&!want_city[0]); trip_next=0; runs=0; order[0]=0;
       lists_o[13].count=0; strcpy(want_city,GALAXY); do_jobs(); CHECK(!runs&&!want_city[0]&&strstr(message,"find a galaxy")); message[0]=0; message_until=0; order[0]=0;
       lists_o[13]=oldl; GLOBAL(int,TYPE_GALAXIES)=oldt; *named=was; }
     run_commands=fake_run; strcpy(want_city,"klerksdorp"); do_jobs(); CHECK(runs==1&&!want_city[0]); runs=0; want_spawn=1; do_jobs(); CHECK(!strcmp(order+1,".S")&&!want_spawn); order[0]=0; enemy=1; want_spawn=3; do_jobs(); CHECK(!strcmp(order,".SSS")); order[0]=0; for(enemy=0;strcmp(enemies[enemy].name,"Delusion");enemy++); want_spawn=2; deep=0; do_jobs(); CHECK(!strcmp(order,".S")&&want_spawn==1); do_jobs(); CHECK(!strcmp(order,".S.S")&&!want_spawn); enemy=0; fighting=0; runs=0; want_clear=1; do_jobs(); CHECK(runs==1&&!want_clear); run_commands=run; clear_check=0; message_until=0; }
@@ -332,7 +345,7 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
     CHECK(!strcmp(city_lines(),"new york|New York|\nport-au-prince|Port-Au-Prince|\nsantiago de cuba|Santiago de Cuba|\ncordoba_|Cordoba|\nnew york mills|New York Mills|\n")); GLOBAL(City*,CITIES)=o; GLOBAL(int,CITIES+4)=oc; }
   tap(PAD_DOT); CHECK(blocked&&strstr(shown,"GO TO A CITY")); { const char*w="new yor"; for(;*w;w++){for(i=0;i<(int)sizeof letters-1;i++)if(letters[i]==*w)break; tap(i);} } message_until=0; frame(); puts(shown); CHECK(strstr(shown,">  New York\n")); CHECK(!want_spawn&&!want_clear);
   tap(PAD9); CHECK(choice==(found_count>1)); tap(PAD7); tap(BACKSPACE); CHECK(!strcmp(typed,"new yo")); tap(ENTER); CHECK(!strcmp(want_city,"new york")&&!strcmp(message,"Welcome to New York")); CHECK(!typing&&!blocked); want_city[0]=0;
-  tap(PAD_DOT); CHECK(strstr(shown,">  Random galaxy")&&!strstr(shown,"galaxy ()")&&strstr(shown,"    Sun (star)")&&strstr(shown,"Neptune (planet)")); { const char*w="gany"; for(;*w;w++){for(i=0;i<(int)sizeof letters-1;i++)if(letters[i]==*w)break; tap(i);} } CHECK(strstr(shown,">  Ganymede (moon)")); tap(ENTER); CHECK(!strcmp(want_city,"@ganimedes")); want_city[0]=0; message_until=0;
+  tap(PAD_DOT); CHECK(strstr(shown,">  Random galaxy")&&strstr(shown,"    Random planet\n")&&!strstr(shown,"galaxy ()")&&strstr(shown,"    Sun (star)")&&strstr(shown,"Neptune (planet)")); { const char*w="gany"; for(;*w;w++){for(i=0;i<(int)sizeof letters-1;i++)if(letters[i]==*w)break; tap(i);} } CHECK(strstr(shown,">  Ganymede (moon)")); tap(ENTER); CHECK(!strcmp(want_city,"@ganimedes")); want_city[0]=0; message_until=0;
   tap(PAD_DOT); tap(0x25); CHECK(!want_clear&&!strcmp(typed,"k")); tap(PAD0); CHECK(!typing&&!menu_open&&!blocked);
   lists_o[10].items=sub_items; lists_o[10].count=1; frame(); CHECK(!hid[PAD8]); CHECK(strstr(shown,"Free Mode")); lists_o[10].count=0;
   printf(fails?"%d FAILED\n":"MOD ALL OK\n",fails); 

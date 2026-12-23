@@ -248,15 +248,17 @@ static const char *city_lines(void)
 /* Planets and moons, in the same form as the cities; @ marks them. The first part is the game's
  * name, the last how big it is in thousands of km. */
 #define GALAXY "@@galaxy"      /* a new one every time */
+#define ANY_PLANET "@@planet"  /* this too */
 static const char planet_data[] =
     GALAXY "|Random galaxy|\n"
+    ANY_PLANET "|Random planet|\n"
     "@sun_sun|Sun|star|86\n@mercury|Mercury|planet|2.44\n@venus|Venus|planet|6.052\n@earth|Earth|planet|6.371\n@moon|Moon|moon|1.738\n@mars|Mars|planet|3.39\n"
     "@jupiter|Jupiter|planet|69.911\n@saturn|Saturn|planet|58.232\n@uranus|Uranus|planet|25.362\n@neptune|Neptune|planet|24.622\n"
     "@fobos|Phobos|moon|0.222\n@deimos|Deimos|moon|0.126\n@io|Io|moon|3.643\n@europa|Europa|moon|3.122\n@ganimedes|Ganymede|moon|5.262\n@calisto|Callisto|moon|4.821\n"
     "@encelado|Enceladus|moon|0.499\n@tetis|Tethys|moon|1.046\n@dione|Dione|moon|1.118\n@rea|Rhea|moon|1.528\n@titan|Titan|moon|5.15\n@japeto|Iapetus|moon|1.436\n"
     "@ariel|Ariel|moon|1.158\n@umbriel|Umbriel|moon|1.169\n@titania|Titania|moon|1.577\n@oberon|Oberon|moon|1.522\n@triton|Triton|moon|2.707\n";
 
-#define SHOWN 11
+#define SHOWN 12
 #define MAX_TYPED 30
 static const char letters[] =                       /* indexed by key number */
     "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0" "qwertyuiop\0\0\0\0as" "dfghjkl\0\0\0\0\0zxcv" "bnm\0\0\0\0\0\0 ";
@@ -461,14 +463,15 @@ static int random_galaxy(float *at)
 /* A spot from where you see all of a galaxy: they are about 1.7 in radius, and you arrive looking along x. */
 #define GALAXY_BACK   4.5f
 #define GALAXY_UP     2.0f
-static int make_galaxy_place(char *name, size_t size)
+/* Or, for a trip that goes on from there, among its stars. */
+static int make_galaxy_place(char *name, size_t size, int inside)
 {
     static int made;
     BYTE *scene, *last;
     float at[3], where[3];
     snprintf(name, size, "go_galaxy_%d", made);
     if (!find_place("universe") || !random_galaxy(at)) return 0;
-    where[0] = at[0] - GALAXY_BACK; where[1] = at[1] + GALAXY_UP; where[2] = at[2];
+    where[0] = at[0] - (inside ? 0.5f : GALAXY_BACK); where[1] = at[1] + (inside ? 0.03f : GALAXY_UP); where[2] = at[2] + (inside ? 0.3f : 0);
     scene = GLOBAL(BYTE *, CURRENT_SCENE);
     last = GLOBAL(BYTE *, LAST_PLACE);
     GLOBAL(BYTE *, CURRENT_SCENE) = first_scene();
@@ -533,6 +536,7 @@ static int tidy_groups(void)
 }
 
 static void stop_breaking(void);
+static int trip_next;                   /* what the trip to a random planet waits for, see run_trip */
 static void do_jobs_once(void)
 {
     DWORD now = GetTickCount();
@@ -540,11 +544,16 @@ static void do_jobs_once(void)
         char text[256], city[sizeof want_city + 4];
         int planet = want_city[0] == '@', ready;
         strcpy(city, want_city);
+        trip_next = 0;
         want_city[0] = 0;       /* first, because travelling updates the player again */
         check_map();
         if (!strcmp(city, GALAXY)) {
-            ready = make_galaxy_place(city, sizeof city);
+            ready = make_galaxy_place(city, sizeof city, 0);
             snprintf(text, sizeof text, "CScriptTeleportPlayer { pos { \"%s\" { 0.0 0.0 0.0 } } pitch -0.42 }", city);
+        } else if (!strcmp(city, ANY_PLANET)) {
+            ready = make_galaxy_place(city, sizeof city, 1);
+            snprintf(text, sizeof text, "CScriptTeleportPlayer { pos { \"%s\" { 0.0 0.0 0.0 } } }", city);
+            trip_next = ready;
         } else if (planet) {
             char body[sizeof want_city];
             strcpy(body, city + 1);
@@ -2952,6 +2961,106 @@ static void run_push(BYTE *player)
     else { breaking_until = 0; mega->log("it couldn't be broken after the push"); }
 }
 
+/* The trip to a random planet. Those have no name or place to travel to: the game makes a star's planets up when you get close to
+ * the star, and forgets them when you leave. So the usual way of travelling only goes to a galaxy. From there the player is moved
+ * to one of its stars, and when that has its planets, to one of them. */
+#define TYPE_STARS       0xa7382c       /* a galaxy's stars, kept like TYPE_GALAXIES keeps galaxies */
+#define PLAYER_SCENE     0x610
+#define LOOKS_AT         0xa6c
+#define TRIP_STAR        1
+#define TRIP_PLANET      2
+#define TRIP_CHECK       3
+static void move_player(BYTE *player, const float *to)
+{
+    static const int copies[] = {0x194, 0x36c, 0xcb4, 0xd10};
+    int i;
+    for (i = 0; i < COUNT(copies); i++) memcpy(player + copies[i], to, 12);
+}
+
+static int random_star(BYTE *scene, float *at)
+{
+    List *list = objects(scene, TYPE_STARS);
+    int i;
+    if (!list || !list->count) return 0;
+    for (i = 1; i >= 0; i--) {          /* the near ones first */
+        BYTE *model = *(BYTE **)(list->items[0] + 0x238 + i * 4), *part_of = model ? *(BYTE **)(model + 0x294) : NULL;
+        const float *points = model ? *(float **)(model + 0x1c) : NULL;
+        unsigned count = part_of ? *(unsigned *)(part_of + 0x10) : 0;
+        if (count > (model ? *(unsigned *)(model + 0x20) : 0)) count = *(unsigned *)(model + 0x20);
+        if (!points || !count) continue;
+        memcpy(at, points + (rand() + GetTickCount()) % count * 3, 12);
+        mega->log("%u stars %s, going to the one at %.2f %.2f %.2f", count, i ? "close by" : "in this galaxy", at[0], at[1], at[2]);
+        return 1;
+    }
+    return 0;
+}
+
+static float marks_spare[12];
+static BYTE *random_planet(BYTE *scene)
+{
+    List *planets = objects(scene, TYPE_PLANET);
+    BYTE *found = NULL;
+    unsigned i;
+    int seen = 0;
+    for (i = 0; planets && i < planets->count; i++) {
+        BYTE *planet = planets->items[i];
+        const char *name = planet_name(planet);
+        if ((planet[0x1c] & 8) || *(unsigned *)(planet + PLANET_KIND) > 1 || !(*(float *)(planet + SIZE) > 0)) continue;
+        if (strcmp(name, "unnamed") && !MADE_UP(name)) continue;
+        if ((rand() + GetTickCount()) % ++seen == 0) found = planet;
+    }
+    return found;
+}
+
+static void run_trip(BYTE *player)
+{
+    static int stage, tries, rounds;
+    static DWORD start;
+    static BYTE *planet;
+    BYTE *scene = *(BYTE **)(player + PLAYER_SCENE);
+    float *at = (float *)(player + 0x194), to[3], look[3];
+    DWORD now = GetTickCount();
+    int i;
+    if (!trip_next || push.planet[0]) { stage = rounds = 0; return; }
+    if (trip_next != stage) { stage = trip_next; start = now; tries = 0; }
+    if (!scene || now - start < 300) return;
+    if (now - start > 6000) {
+        List *stars = objects(scene, TYPE_STARS), *planets = objects(scene, TYPE_PLANET);
+        mega->log("the trip stopped at step %d, you are at %.2f %.2f %.2f, %u star clouds, %u planets", stage, at[0], at[1], at[2], stars ? stars->count : 0, planets ? planets->count : 0);
+        say("Couldn't find a planet this time. Try again");
+        trip_next = 0;
+        return;
+    }
+    if (stage == TRIP_STAR) {
+        if (random_planet(scene)) { trip_next = TRIP_PLANET; return; }          /* it arrived at a star by itself */
+        if (tries && now - start < 1500u * tries) return;                       /* the last one gets some time */
+        if (!random_star(scene, to)) return;
+        to[0] += 0.1f; to[1] += 0.03f;
+        move_player(player, to);
+        tries++;
+    } else if (stage == TRIP_PLANET) {
+        if (!(planet = random_planet(scene))) return;
+        if (!read_mark(planet, marks_spare)) return;
+        memcpy(look, player + LOOKS_AT, sizeof look);
+        if (!make_unit(look)) { look[0] = 1; look[1] = look[2] = 0; }
+        for (i = 0; i < 3; i++) to[i] = marks_spare[9 + i] - look[i] * *(float *)(planet + SIZE) * (float)(1 + PUSH_TO);
+        mega->log("going to a planet of radius %.2f at %.1f %.1f %.1f, from %.1f %.1f %.1f", *(float *)(planet + SIZE), marks_spare[9], marks_spare[10], marks_spare[11], at[0], at[1], at[2]);
+        move_player(player, to);
+        trip_next = TRIP_CHECK;
+    } else {
+        List *planets = objects(scene, TYPE_PLANET);
+        unsigned n;
+        for (n = 0; planets && n < planets->count && planets->items[n] != planet; n++) {}
+        if (planets && n < planets->count && read_mark(planet, marks_spare)) {
+            float far_off = apart(marks_spare + 9, at);
+            mega->log("the planet is %.1f away, radius %.2f", far_off, *(float *)(planet + SIZE));
+            if (far_off > 50 * *(float *)(planet + SIZE) && ++rounds < 4) { trip_next = TRIP_PLANET; return; }
+        } else mega->log("the planet isn't in the player's scene any more");
+        say("Here's a new planet");
+        trip_next = 0;
+    }
+}
+
 static int push_then_break(BYTE *planet)
 {
     int kind = *(int *)(planet + PLANET_KIND);
@@ -3149,6 +3258,7 @@ static void leave_free_mode(void)
     }
     effect_left = 0;
     if (rock.going) mega->flash(0);
+    trip_next = 0;
     dusk.going = nova.going = rock.going = chunks.count = props.count = 0;
     breaking_until = 0;
     charge = 0;
@@ -3200,6 +3310,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     run_props(seconds);
     do_jobs();
     run_push(player);
+    run_trip(player);
     watch_game(player, before);
 }
 
@@ -3287,6 +3398,7 @@ static void type_keys(void)
             part(found[choice], 1, name, sizeof name);
             part(found[choice], 2, country, sizeof country);
             if (!strcmp(want_city, GALAXY)) say("Off to a random galaxy");
+            else if (!strcmp(want_city, ANY_PLANET)) say("Off to a random planet");
             else say(*country ? "Welcome to %s (%s)" : "Welcome to %s", name, country);
             stop_typing();
         }
