@@ -1111,12 +1111,10 @@ static float model_size(BYTE *model, float *middle)
 
 /* ---- the cutter. Each chunk is everything closest to its own centre, a random spot in the planet. All of it
  * happens in a slightly bent copy of the planet, so the breaks come out rough, and two neighbours still fit together. */
-typedef struct { float q[3], at[3], face[3], uv[2]; unsigned from; } Corner;
+typedef struct { float q[3], at[3], face[3], uv[2], deep; unsigned from; } Corner;
 typedef struct { Corner *corner; unsigned count, room; } Heap;         /* 3 corners for every triangle */
-#define GLOWS            10
-#define WARM             4              /* the outer ones are still rock, only redder */
 #define MAX_PARTS        6
-typedef struct { Heap ground[MAX_PARTS], rock, hot[GLOWS]; float middle[3]; } Chunkful;
+typedef struct { Heap ground[MAX_PARTS], rock, hot, bright; float middle[3]; } Chunkful;
 typedef struct { const float *at; const DWORD *facing, *uv; const unsigned *index; unsigned count, corners, parts, end[MAX_PARTS]; } Ball;
 
 static float half_to_float(unsigned h)
@@ -1325,32 +1323,34 @@ static void finish_corner(Corner *c, float size, const float *right, const float
     for (i = 0; i < 3; i++) { a[i] -= c->at[i]; b[i] -= c->at[i]; }
     for (i = 0; i < 3; i++) c->face[i] = a[(i + 1) % 3] * b[(i + 2) % 3] - a[(i + 2) % 3] * b[(i + 1) % 3];
     if (!make_unit(c->face)) memcpy(c->face, way, sizeof c->face);
+    beside[0] = beside[1] = beside[2] = 0;
+    wave(c->q, 9, 0.12f, beside);
+    c->deep = sqrtf(dot(c->q, c->q)) + beside[0];
     c->uv[0] = dot(c->q, right) * 1.6f;
     c->uv[1] = dot(c->q, up) * 1.6f;
     c->from = 0;
     for (i = 0; i < 3; i++) c->at[i] *= size;
 }
 
+/* How hot the rock is, from how far out it is: glowing veins nearly up to the ground, and hot all over near the middle. */
+static float vein_heat(float deep) { float heat = (0.93f - deep) / 0.55f; return heat < 0 ? 0 : heat > 1 ? 1 : heat; }
+static float ember_heat(float deep) { float heat = (0.66f - deep) / 0.5f; return heat < 0 ? 0 : heat > 1 ? 1 : heat * heat; }
+
 typedef struct { float size, way[3], right[3], up[3]; } Sheet;
 /* One flat shape of a broken face, for the piece in front of it or the one behind it. */
 static int put_face(const Sheet *sheet, Corner *shape, int sides, int behind, Chunkful *into)
 {
-    int i, j, k, glow, ok = 1;
+    int i, j, k, ok = 1;
     for (i = 0; i < sides; i++) {
         finish_corner(&shape[i], sheet->size, sheet->right, sheet->up, sheet->way);
         if (behind) for (j = 0; j < 3; j++) shape[i].face[j] *= -1;
     }
     for (k = 2; ok && k < sides; k++) {
         const Corner *a = &shape[0], *b = &shape[k - 1], *c = &shape[k];
-        float mid[3], deep, add[3] = {0};
-        Heap *heap;
-        for (i = 0; i < 3; i++) mid[i] = (a->q[i] + b->q[i] + c->q[i]) / 3;
-        wave(mid, 9, 0.12f, add);
-        deep = sqrtf(dot(mid, mid)) + add[0];
-        glow = deep < 0.56f ? (int)((0.56f - deep) / 0.42f * GLOWS) : -1;       /* 0 is the coolest */
-        if (glow >= GLOWS) glow = GLOWS - 1;
-        heap = glow < 0 ? &into->rock : &into->hot[glow];
-        ok = put_triangle(heap, a, behind ? c : b, behind ? b : c);
+        const Corner *second = behind ? c : b, *third = behind ? b : c;
+        ok = put_triangle(&into->rock, a, second, third);
+        if (ok && (vein_heat(a->deep) > 0 || vein_heat(b->deep) > 0 || vein_heat(c->deep) > 0)) ok = put_triangle(&into->hot, a, second, third);
+        if (ok && (a->deep + b->deep + c->deep) / 3 < 0.4f) ok = put_triangle(&into->bright, a, second, third);
     }
     return ok;
 }
@@ -1405,7 +1405,8 @@ static void drop_chunkfuls(Chunkful *it, int count)
     int i, k;
     for (i = 0; i < count; i++) {
         for (k = 0; k < MAX_PARTS; k++) free(it[i].ground[k].corner);
-        for (k = 0; k < GLOWS; k++) free(it[i].hot[k].corner);
+        free(it[i].hot.corner);
+        free(it[i].bright.corner);
         free(it[i].rock.corner);
     }
 }
@@ -1481,73 +1482,80 @@ static int cut_ball(const Ball *ball, float size, Plan *plan, Chunkful *into)
     return ok;
 }
 
-/* Our own looks for the rock: the game's rock but darker, and plain glowing colours that cool down. */
+/* Our own looks: the game's rock but darker, with light added on top. The veins are the game's lava picture, the embers
+ * light up the rock's own picture, and the glare is what the game blurs into a shine around things. All of it cools down. */
 #define ROCK_RED         0.6f
 #define ROCK_GREEN       0.45f
 #define ROCK_BLUE        0.37f
-static BYTE *rock_look, *core_look, *glow_look[GLOWS];
-static void colour_look(BYTE *look, float r, float g, float b)
+static BYTE *rock_look, *core_look, *vein_look, *ember_look, *glare_look, *core_glare;
+static void colour_look(BYTE *look, float r, float g, float b, float a)
 {
-    float __attribute__((aligned(16))) v[4] = {r, g, b, 1};
+    float __attribute__((aligned(16))) v[4] = {r, g, b, a};
     ((void (__thiscall *)(BYTE *, const char *, const float *))AT(0x674f00))(look, (const char *)AT(0xa07de4), v);
 }
 static void cool_glow(float time)
 {
-    float before = time < NOVA_BLAST ? time / NOVA_BLAST : 1, left = time < NOVA_BLAST ? 1 : expf(-(time - NOVA_BLAST) * 0.09f), hot;
-    int i;
-    for (i = 0; i < GLOWS; i++) {
-        if (i < WARM) {
-            hot = (i + 1.0f) / (WARM + 1) * left;
-            colour_look(glow_look[i], ROCK_RED + (1.3f - ROCK_RED) * hot, ROCK_GREEN + (0.16f - ROCK_GREEN) * hot, ROCK_BLUE + (0.04f - ROCK_BLUE) * hot);
-            continue;
-        }
-        hot = (i + 1.0f - WARM) / (GLOWS - WARM) * left;
-        colour_look(glow_look[i], 0.22f + 0.5f * hot + 2 * hot * hot, 0.03f + 0.9f * hot * hot * hot, 0.012f + 0.16f * hot * hot * hot * hot);
-    }
-    colour_look(core_look, 0.35f + 2.4f * before, 0.05f + 0.55f * before * before, 0.01f + 0.06f * before * before);
+    float before = time < NOVA_BLAST ? time / NOVA_BLAST : 1, left = time < NOVA_BLAST ? 1 : expf(-(time - NOVA_BLAST) * 0.06f);
+    colour_look(vein_look, 8 * left, 5 * left, 3 * left, 1);
+    colour_look(ember_look, 2.6f * left, 0.42f * left * left, 0.05f * left * left, 1);
+    colour_look(glare_look, 1.8f * left, 0.4f * left * left, 0.06f * left * left, 0);
+    colour_look(core_look, 0.35f + 2.4f * before, 0.05f + 0.3f * before * before, 0.01f + 0.06f * before * before, 1);
+    colour_look(core_glare, 2 * before, 0.7f * before, 0.15f * before, 0);
 }
-static BYTE *plain_look(const char *name)
+static BYTE *new_look(const char *kind, const char *name)
 {
     BYTE *look = NULL;
-    ((char (__thiscall *)(BYTE **, const char *, const char *))AT(0x84d980))(&look, (const char *)AT(0xa09738), name);
+    ((char (__thiscall *)(BYTE **, const char *, const char *))AT(0x84d980))(&look, kind, name);
+    return look;
+}
+static BYTE *copy_look(const char *from, const char *name)
+{
+    BYTE *look = NULL;
+    ((void (__thiscall *)(BYTE **, const char *))AT(0x84cc70))(&look, from);
+    return look ? ((BYTE *(__cdecl *)(BYTE *, const char *, int))AT(0x8914e0))(look, name, 1) : NULL;
+}
+/* Light added over what is there, with one of the game's pictures. */
+static BYTE *light_look(const char *name, BYTE **picture, const char *file)
+{
+    BYTE *look = new_look("DA_Vertex_Additive", name), yes = 1;
+    unsigned one = 1;
+    if (!look) return NULL;
+    if (!*picture) ((void (__thiscall *)(BYTE **, const char *, int))AT(0x82a570))(picture, file, 0);
+    if (*(unsigned *)(look + 0x34) < 1) ((void (__thiscall *)(BYTE *, unsigned *, BYTE *))AT(0x467930))(look + 0x30, &one, &yes);
+    ((void (__thiscall *)(BYTE *, BYTE **))AT(0x82a900))(*(BYTE **)(look + 0x30), picture);
     return look;
 }
 static int make_looks(void)
 {
-    BYTE *rocks = NULL;
-    char name[32];
-    int i;
-    ((void (__thiscall *)(BYTE **, const char *))AT(0x84cc70))(&rocks, "rocks");
-    if (!rocks) return 0;
-    rock_look = ((BYTE *(__cdecl *)(BYTE *, const char *, int))AT(0x8914e0))(rocks, "VillainRock", 1);
-    if (!rock_look || !(core_look = plain_look("VillainCore"))) return 0;
-    colour_look(rock_look, ROCK_RED, ROCK_GREEN, ROCK_BLUE);
-    for (i = 0; i < GLOWS; i++) {
-        snprintf(name, sizeof name, "VillainGlow%d", i);
-        glow_look[i] = i < WARM ? ((BYTE *(__cdecl *)(BYTE *, const char *, int))AT(0x8914e0))(rocks, name, 1) : plain_look(name);
-        if (!glow_look[i]) return 0;
-    }
+    static BYTE *lava, *rock;
+    if (!(rock_look = copy_look("rocks", "VillainRock")) || !(core_look = new_look("Constant", "VillainCore")) ||
+        !(glare_look = copy_look("asteroid_bloom", "VillainGlare")) || !(core_glare = copy_look("asteroid_bloom", "VillainCoreGlare")) ||
+        !(vein_look = light_look("VillainVeins", &lava, "Lava")) || !(ember_look = light_look("VillainEmbers", &rock, "rock_01"))) return 0;
+    colour_look(rock_look, ROCK_RED, ROCK_GREEN, ROCK_BLUE, 1);
     cool_glow(0);
     return 1;
 }
 
 /* Add triangles to a model of the game. Every kind of list the planet has gets filled, and then the game notes which look they have. */
-static void add_to_model(BYTE **model, const Heap *heap, BYTE *look, BYTE *planet, int ground)
+static void add_to_model(BYTE **model, const Heap *heap, BYTE *look, BYTE *planet, int ground, float (*heat)(float))
 {
     BYTE *m = *model, yes = 1;
     unsigned points = *(unsigned *)(m + 0x20), corners = *(unsigned *)(m + 0x80), now, i, list;
     if (!heap->count) return;
     now = points + heap->count;
     ((void (__thiscall *)(BYTE *, unsigned, BYTE *, int))AT(0x7d72d0))(m + 0x1c, now, planet + 0x1c, 1);
+    ((void (__thiscall *)(BYTE *, unsigned *, BYTE *))AT(0x4a37c0))(m + 0x40, &now, &yes);        /* rocky planets have no colours, but the light needs them */
     now = corners + heap->count;
     ((void (__thiscall *)(BYTE *, unsigned *, BYTE *))AT(0x4a37c0))(m + 0x7c, &now, &yes);
     for (i = 0; i < heap->count; i++) {
         const Corner *c = &heap->corner[i];
         float side[3] = {c->face[1], -c->face[0], 0};
         memcpy(*(float **)(m + 0x1c) + (points + i) * 3, c->at, 12);
+        if (heat) for (list = 0; list < 3; list++) (*(float **)(m + 0x1c))[(points + i) * 3 + list] += c->face[list] * chunks.size * 0.002f;    /* just above the rock */
+        (*(DWORD **)(m + 0x40))[points + i] = heat ? 0xff000000 | (DWORD)(heat(c->deep) * 255) * 0x010101 : 0xffffffff;
         for (list = 0x28; list <= 0x64; list += 0xc) {
             DWORD v;
-            if (*(unsigned *)(m + list + 4) < points + heap->count || *(unsigned *)(planet + list + 4) <= c->from) continue;
+            if ((list == 0x40 && (heat || *(unsigned *)(planet + 0x44) <= c->from)) || *(unsigned *)(m + list + 4) < points + heap->count || *(unsigned *)(planet + list + 4) <= c->from) continue;
             v = (*(DWORD **)(planet + list))[c->from];
             if (list == 0x28) v = pack_way(c->face);
             if (list == 0x4c) v = float_to_half(c->uv[0]) | float_to_half(c->uv[1]) << 16;
@@ -1642,6 +1650,8 @@ static int make_core(Heap *heap, float size)
             three[i].face[1] = cosf(down);
             three[i].face[2] = -sinf(down) * sinf(round);
             for (k = 0; k < 3; k++) three[i].at[k] = three[i].face[k] * size;
+            three[i].uv[0] = round * 0.8f;
+            three[i].uv[1] = down * 0.8f;
         }
         if (!put_triangle(heap, &three[0], &three[1], &three[2])) return 0;
     }
@@ -1687,9 +1697,11 @@ static int cut_planet(BYTE **model, const float *matrix)
         if (i == plan.first[n]) { plan_chunk(&like, plan.middle[n], chunks.size, plan.first[n + 1] - i); like.leader = 1; n++; }
         ((BYTE **(__thiscall *)(BYTE **, const char *))AT(0x464cc0))(&piece, (const char *)AT(0xa5c66b));
         if (!piece) continue;
-        for (k = 0; k < ball.parts; k++) add_to_model(&piece, &into[i].ground[k], *(BYTE **)(parts + k * 20), planet, 1);
-        add_to_model(&piece, &into[i].rock, rock_look, planet, 0);
-        for (k = 0; k < GLOWS; k++) add_to_model(&piece, &into[i].hot[k], glow_look[k], planet, 0);
+        for (k = 0; k < ball.parts; k++) add_to_model(&piece, &into[i].ground[k], *(BYTE **)(parts + k * 20), planet, 1, NULL);
+        add_to_model(&piece, &into[i].rock, rock_look, planet, 0, NULL);
+        add_to_model(&piece, &into[i].hot, vein_look, planet, 0, vein_heat);
+        add_to_model(&piece, &into[i].hot, ember_look, planet, 0, ember_heat);
+        add_to_model(&piece, &into[i].bright, glare_look, planet, 0, NULL);
         if (model_size(piece, middle)) { new_chunk(&piece, &like, middle); like.leader = 0; }
         drop_model(&piece);
     }
@@ -1698,7 +1710,9 @@ static int cut_planet(BYTE **model, const float *matrix)
         BYTE *piece = NULL;
         ((BYTE **(__thiscall *)(BYTE **, const char *))AT(0x464cc0))(&piece, (const char *)AT(0xa5c66b));
         if (piece) {
-            add_to_model(&piece, &core, core_look, planet, 0);
+            add_to_model(&piece, &core, core_look, planet, 0, NULL);
+            add_to_model(&piece, &core, vein_look, planet, 0, vein_heat);
+            add_to_model(&piece, &core, core_glare, planet, 0, NULL);
             memset(middle, 0, sizeof middle);
             memset(&like, 0, sizeof like);
             like.axis[0] = like.way[0] = 1;
