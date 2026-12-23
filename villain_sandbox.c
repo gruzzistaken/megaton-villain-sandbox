@@ -751,7 +751,8 @@ typedef struct StarLook StarLook;
  * star was. Only the light is told about it, or the game would draw a star there too. */
 #define NEAREST_STAR     0xa8b800
 #define STAR_LIGHT       0x308
-static struct { int going; DWORD start; float at[3], color[3]; } dusk;
+#define CAMERA           0xa9ce48
+static struct { int going; float at[3], color[3]; } dusk;
 static BYTE *light_star;                /* the star the light comes from */
 static BYTE __attribute__((aligned(16))) gone_star[0x500];
 static void (__cdecl *real_nearest)(void);
@@ -760,20 +761,41 @@ static void keep_light(const float *at, const float *color)
 {
     memcpy(dusk.at, at, sizeof dusk.at);
     memcpy(dusk.color, color, sizeof dusk.color);
-    dusk.start = GetTickCount();
     dusk.going = 1;
     mega->log("its light stays at %.1f %.1f %.1f", at[0], at[1], at[2]);
 }
+/* How far the camera is from a spot. */
+static float from_camera(const float *at)
+{
+    const float *eye = (const float *)(GLOBAL(BYTE *, CAMERA) + 0x200);
+    float d[3] = {eye[0] - at[0], eye[1] - at[1], eye[2] - at[2]};
+    return sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+}
+/* The next star can be close enough for the game to know about it. It would light the planets from the wrong side, so the
+ * star that's gone keeps doing it for as long as it's the nearest. */
 static void pick_light(void)
 {
-    light_star = GLOBAL(BYTE *, NEAREST_STAR);
-    if (light_star && dusk.going && GetTickCount() - dusk.start > 2000) dusk.going = 0;     /* another star has taken over */
-    if (light_star || !dusk.going) return;
-    memcpy(gone_star + 0x60, dusk.at, sizeof dusk.at);          /* where it is, when it's not part of something else */
-    memcpy(gone_star + AIR_COLOR, dusk.color, sizeof dusk.color);
-    *(float *)(gone_star + AIR_COLOR + 12) = 1;
-    *(float *)(gone_star + STAR_LIGHT) = 1;
-    light_star = gone_star;
+    static int said;
+    BYTE *star = GLOBAL(BYTE *, NEAREST_STAR);
+    float gone = 0, other = 0;
+    light_star = star;
+    if (!dusk.going) { said = 0; return; }
+    if (star) {
+        if (*(int *)(star + 0xe0) && *(int *)(star + 0x70) == -1) ((void (__thiscall *)(BYTE *))AT(0x80a030))(star);
+        other = from_camera((float *)(star + (*(int *)(star + 0xe0) ? 0xa0 : 0x60)));
+    }
+    gone = from_camera(dusk.at);
+    if (!star || gone <= other) {
+        memcpy(gone_star + 0x60, dusk.at, sizeof dusk.at);      /* where it is, when it's not part of something else */
+        memcpy(gone_star + AIR_COLOR, dusk.color, sizeof dusk.color);
+        *(float *)(gone_star + AIR_COLOR + 12) = 1;
+        *(float *)(gone_star + STAR_LIGHT) = 1;
+        light_star = gone_star;
+    }
+    if (said != (light_star == star ? 1 : 2)) {
+        said = light_star == star ? 1 : 2;
+        mega->log("light from %s: that one is %.0f away, the next star %.0f", said == 2 ? "the star that's gone" : "the next star", gone, star ? other : -1);
+    }
 }
 static void __cdecl my_nearest(void) { real_nearest(); pick_light(); }
 
@@ -2815,7 +2837,10 @@ static void follow_map(void)
                 for (k = 0; k < 3; k++) map_turn(a, b, props.prop[i].base + k * 3);
                 map_turn(a, b, props.prop[i].way);
             }
-        } else mega->log("a planet moved by itself");
+        } else {
+            mega->log("a planet moved by itself");
+            if (dusk.going && apart(a + 9, b + 9) > 3000) { dusk.going = 0; mega->log("another star system, so the old star's light is gone"); }
+        }
     }
     for (k = 0; k < COUNT(marks); k++) if (here[k]) memcpy(marks[k].m, now[k], sizeof now[k]);
     for (n = 0; count < COUNT(marks) && n < planets->count; n++) {       /* watch another one */

@@ -172,7 +172,8 @@ static void test_map(void)
     ((float*)(p[1]+0xa0))[1]+=30; follow_map(); CHECK(props.middle[0]==10); ((float*)(p[0]+0xa0))[1]+=30; follow_map(); CHECK(props.middle[0]==10&&props.middle[1]==0); ((float*)(p[0]+0xa0))[1]-=30; follow_map();  CHECK(props.middle[1]==0);
     /* everything turns and moves. A resized planet doesn't matter */
     turn_matrix(axis,1.1f,two); at[1][1]=35; for(i=0;i<5;i++){ float m[16],a[3]; times(one,two,m); for(k=0;k<3;k++) a[k]=at[i][0]*two[k]+at[i][1]*two[4+k]+at[i][2]*two[8+k]+move[k]; set_planet(p[i],m,a,i?3+i:9); }
-    for(k=0;k<3;k++) to[k]=10*two[k]+move[k]; follow_map(); for(k=0;k<3;k++) CHECK(fabsf(props.middle[k]-to[k])<.05f&&fabsf(props.prop[0].way[k]-two[k])<1e-4f&&fabsf(props.matrix[k]-two[k])<1e-4f&&fabsf(props.matrix[12+k]-move[k])<.05f); (void)way;
+    for(k=0;k<3;k++) to[k]=10*two[k]+move[k]; dusk.going=1; memcpy(dusk.at,props.middle,sizeof dusk.at); follow_map(); for(k=0;k<3;k++) CHECK(fabsf(dusk.at[k]-to[k])<.05f); CHECK(dusk.going); for(k=0;k<3;k++) CHECK(fabsf(props.middle[k]-to[k])<.05f&&fabsf(props.prop[0].way[k]-two[k])<1e-4f&&fabsf(props.matrix[k]-two[k])<1e-4f&&fabsf(props.matrix[12+k]-move[k])<.05f); (void)way;
+    for(i=0;i<5;i++) ((float*)(p[i]+0xa0))[i%3]+=9000*(i+1); follow_map(); CHECK(!dusk.going);
     lists_o[11].count=1; follow_map(); CHECK(marks[0].planet==p[0]&&!marks[1].planet); props.count=0; follow_map(); CHECK(!marks[0].planet);
     lists_o[11]=oldl; GLOBAL(int,TYPE_PLANET)=oldk; GLOBAL(BYTE*,PLAYER)=oldp; do_refresh=refresh_planet;
     { float sun[3]={1,.8f,.5f},red[3]={1,.5f,.5f},red2[3]={1,.35f,.3f},blue[3]={.7f,.9f,1}; CHECK(star_kind(sun)==YELLOW&&star_kind(red)==RED&&star_kind(red2)==RED&&star_kind(blue)==BLUE); }
@@ -181,14 +182,14 @@ static void test_map(void)
 static int nearest_calls; static void __cdecl fake_nearest(void){ nearest_calls++; }
 static void test_light(void)
 {
-    static BYTE star[0x500]; float at[3]={5,6,7},red[3]={1,.35f,.3f}; static const DWORD reads[]={0x6c957e,0x6c9651,0x6c968b,0x6c96dd}; int i;
-    memset(&dusk,0,sizeof dusk); GLOBAL(BYTE*,NEAREST_STAR)=star; CHECK(connect_light()); CHECK(light_star==star); CHECK(!connect_light());
+    static BYTE star[0x500],eye[0x300]; BYTE*oldeye=GLOBAL(BYTE*,CAMERA); float at[3]={5,6,7},red[3]={1,.35f,.3f}; static const DWORD reads[]={0x6c957e,0x6c9651,0x6c968b,0x6c96dd}; int i;
+    GLOBAL(BYTE*,CAMERA)=eye; ((float*)(star+0x60))[0]=100; memset(&dusk,0,sizeof dusk); GLOBAL(BYTE*,NEAREST_STAR)=star; CHECK(connect_light()); CHECK(light_star==star); CHECK(!connect_light());
     for(i=0;i<4;i++){ BYTE*code=AT(reads[i]); CHECK(*(BYTE***)(code+(*code==0xa1?1:2))==&light_star); }
     { BYTE*call=AT(0x6c92ba); CHECK(call+5+*(int*)(call+1)==(BYTE*)my_nearest); }
-    real_nearest=fake_nearest; keep_light(at,red); my_nearest(); CHECK(nearest_calls==1&&light_star==star);
+    real_nearest=fake_nearest; keep_light(at,red); my_nearest(); CHECK(nearest_calls==1&&light_star==gone_star); ((float*)(eye+0x200))[0]=90; my_nearest(); CHECK(light_star==star); ((float*)(eye+0x200))[0]=0;
     GLOBAL(BYTE*,NEAREST_STAR)=NULL; my_nearest(); CHECK(light_star==gone_star&&!*(int*)(gone_star+0xe0)&&((float*)(gone_star+0x60))[1]==6&&((float*)(gone_star+0x210))[1]==.35f);
-    GLOBAL(BYTE*,NEAREST_STAR)=star; my_nearest(); CHECK(dusk.going&&light_star==star); dusk.start-=3000; my_nearest(); CHECK(!dusk.going);
-    GLOBAL(BYTE*,NEAREST_STAR)=NULL; my_nearest(); CHECK(!light_star);
+    GLOBAL(BYTE*,NEAREST_STAR)=star; dusk.going=0; my_nearest(); CHECK(light_star==star);
+    GLOBAL(BYTE*,NEAREST_STAR)=NULL; my_nearest(); CHECK(!light_star); GLOBAL(BYTE*,CAMERA)=oldeye;
 }
 
 int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_game(v[1])){puts("could not map the game");return 1;} printf("game code mapped at %p\n",base); mega=&t_api;
