@@ -135,6 +135,30 @@ static void test_cutter(void)
       for(j=0;j<2;j++){ float v[3]; for(n=0;n<3;n++) v[n]=at[j?3:0][1][n]-at[j?3:0][0][n]; d[j]=sqrtf(dot(v,v)); } CHECK(CLOSE_TO(d[0],.8)&&d[1]>1.5f); }
 }
 
+/* the parts of star and gas planet explosions: the shapes, and how they move */
+static int props_placed; static void fake_place_prop(BYTE*o,const float*m){ int i; CHECK(o&&m[15]==1); for(i=0;i<16;i++) if(!(fabsf(m[i])<1e5f)) fails++; props_placed++; }
+static void test_props(void)
+{
+    float t,was=1,s,m[16],seen[3]={500,20,30}; Heap h={0},belt[BELTS]={{0}}; unsigned n; int i,k,on=0;
+    for(t=0;t<7;t+=1/60.f){ s=belts_size(t); CHECK(s>=0&&s<1.02f&&fabsf(s-was)<.06f); if(t>5.7f) CHECK(s==0); was=s; if(t<5) CHECK(core_size(t)<s); CHECK(core_size(t)<.35f); on+=bolt_is_on(1,t); } CHECK(core_size(7)==0&&on>10&&on<250&&!bolt_is_on(1,5.5f));
+    { Prop p={0}; p.size=.5f; p.speed=.5f; was=.4f; for(t=0;t<80;t+=.1f){ s=cloud_size(&p,t); CHECK(s>was); was=s; } CHECK(was<5); } CHECK(left_of(1,2,3)==1&&left_of(4,2,3)==0);
+    { float mid[3]={1,2,3},a[3]={1,900,3}; for(k=0;k<2;k++){ face_matrix(k?a:seen,mid,2,m); for(i=0;i<3;i++) CHECK(CLOSE_TO(dot(m+i*4,m+i*4),4)&&fabsf(dot(m+i*4,m+(i+1)%3*4))<1e-3f&&m[12+i]==mid[i]); } CHECK(m[9]>1.99f); }
+    bend_seed=5; CHECK(make_cloud(&h,.7f,1,150,.1f,2)&&h.count==150*12); for(n=0;n<h.count;n++) CHECK(h.corner[n].uv[0]>0&&h.corner[n].uv[0]<.125f&&h.corner[n].uv[1]<.25f&&h.corner[n].deep>0); free(h.corner);
+    memset(&h,0,sizeof h); CHECK(make_disc(&h,.3f,1,6)&&make_beams(&h)&&make_bolt(&h)); for(n=0;n<h.count;n++) CHECK(dot(h.corner[n].at,h.corner[n].at)<2); free(h.corner);
+    { float mid[3]={1.75f,0,0}; double room=0,open[3]={0}; memset(&h,0,sizeof h); CHECK(make_ice(&h,-.2f,.2f,1.25f,2.27f,50,mid)&&h.count==50*24); for(n=0;n<h.count;n+=3){ const float*a=h.corner[n].at,*b=h.corner[n+1].at,*c=h.corner[n+2].at; for(k=0;k<3;k++){ int x=(k+1)%3,y=(k+2)%3; double q=(b[x]-a[x])*(double)(c[y]-a[y])-(b[y]-a[y])*(double)(c[x]-a[x]); open[k]+=q; room+=a[k]*q/6; } } CHECK(room>0&&fabs(open[0])+fabs(open[1])+fabs(open[2])<1e-4); free(h.corner); }
+    { double room=0,open[3]={0}; memset(&h,0,sizeof h); CHECK(make_core(&h,1)); roughen(&h); for(n=0;n<h.count;n+=3){ const float*a=h.corner[n].at,*b=h.corner[n+1].at,*c=h.corner[n+2].at; for(k=0;k<3;k++){ int x=(k+1)%3,y=(k+2)%3; double q=(b[x]-a[x])*(double)(c[y]-a[y])-(b[y]-a[y])*(double)(c[x]-a[x]); open[k]+=q; room+=a[k]*q/6; } } CHECK(room>3.5&&room<5&&fabs(open[0])+fabs(open[1])+fabs(open[2])<.01); free(h.corner); }
+    /* belts: every triangle of the planet once, and each belt gets some */
+    { enum{R=44,S=30}; static float at[(R+1)*(S+1)*3]; static DWORD uv[(R+1)*(S+1)]; static unsigned index[R*S*6]; Ball b={0}; int r,q; b.at=at; b.uv=uv; b.index=index; b.count=(R+1)*(S+1); for(r=0;r<=R;r++) for(q=0;q<=S;q++){ float a=3.14159265f*r/R,z=6.2831853f*q/S; n=r*(S+1)+q; at[n*3]=sinf(a)*cosf(z)*3; at[n*3+1]=cosf(a)*3; at[n*3+2]=-sinf(a)*sinf(z)*3; }
+      for(r=0;r<R;r++) for(q=0;q<S;q++){ unsigned a=r*(S+1)+q,z[6]={a,a+S+1,a+S+2,a,a+S+2,a+1}; memcpy(index+b.corners,z,sizeof z); b.corners+=6; } CHECK(make_belts(&b,3,belt)); for(n=0,i=0;i<BELTS;i++){ CHECK(belt[i].count>0); for(k=0;k<(int)belt[i].count;k++) CHECK(dot(belt[i].corner[k].face,belt[i].corner[k].at)>2.99f); n+=belt[i].count; free(belt[i].corner); } CHECK(n==b.corners); }
+    /* flying and clearing up, on stand-ins */
+    { static BYTE obj[10][0x400]; static BYTE*objs[10]; int oldt=GLOBAL(int,TYPE_PIECE),oldk=GLOBAL(int,TYPE_PLANET); List oldl=lists_o[14],oldpl=lists_o[11]; static BYTE player2[0x1000],pl2[0x400]; static BYTE*pls2[1]={pl2}; BYTE*oldp=GLOBAL(BYTE*,PLAYER);
+      GLOBAL(BYTE*,PLAYER)=player2; GLOBAL(int,TYPE_PIECE)=14; GLOBAL(int,TYPE_PLANET)=11; lists_o[11].items=pls2; lists_o[11].count=1; for(i=0;i<10;i++) objs[i]=obj[i]; lists_o[14].items=objs; lists_o[14].count=10; step_in=fake_in; step_out=fake_out; do_place_prop=fake_place_prop;
+      memset(&props,0,sizeof props); props.scene=planet_scene(); CHECK(props.scene); props.radius=80; props.now=1; for(i=0;i<16;i+=5) props.matrix[i]=50; props.matrix[15]=1; for(i=0;i<10;i++){ Prop*p=&props.prop[i]; p->object=obj[i]; p->kind=i; p->size=1; p->speed=.3f; p->spin=1; p->end=i==BALL?FOREVER:20; p->base[0]=p->base[4]=p->base[8]=1; } props.count=10;
+      run_props(1/60.f); CHECK(props_placed==10); for(n=0;n<60*30;n++) run_props(1/60.f); CHECK(props.count==10&&props.prop[BALL].object&&!props.prop[CLOUD].object&&(obj[CLOUD][0x1c]&8)&&!(obj[BALL][0x1c]&8)&&!steps); clear_props(); CHECK(!props.count&&(obj[BALL][0x1c]&8));
+      props.count=1; props.prop[0].object=obj[0]; props.prop[0].end=99; props.time=0; for(n=0;n<9;n++) run_props(1/60.f); CHECK(props.count==1&&props.mark==pl2); *(float*)(pl2+0xa4)=70; run_props(1/60.f); CHECK(!props.count&&(obj[0][0x1c]&8)&&!steps); obj[0][0x1c]=0; props.count=1; props.prop[0].object=obj[0]; props.prop[0].end=99; props.time=0; lists_o[14].count=0; run_props(1/60.f); CHECK(!props.count);
+      lists_o[14]=oldl; lists_o[11]=oldpl; GLOBAL(int,TYPE_PIECE)=oldt; GLOBAL(int,TYPE_PLANET)=oldk; GLOBAL(BYTE*,PLAYER)=oldp; do_place_prop=place_object; }
+}
+
 int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_game(v[1])){puts("could not map the game");return 1;} printf("game code mapped at %p\n",base); mega=&t_api;
   CHECK(right_game()); test_cutter(); test_blast(); test_beams(); test_balls();
   /* the reader, with the game's code */
@@ -174,11 +198,11 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
       CHECK(blasts==boom+1&&far_breaks==fb&&(b[0x1c]&8)&&!(a[0x1c]&8)&&!(c[0x1c]&8)&&!c[SHOT_BREAKER]&&next_flight==was+3); }
     GLOBAL(BYTE*,EARTH)=oe; breaking_until=0; message[0]=0; message_until=0; GLOBAL(BYTE*,PLAYER)=old; GLOBAL(BYTE,FREE_MODE)=of; charge=0; }
   /* the supernova: smooth, grows, white before the star goes, clear at the end */
-  { float s,l,w,ps=1,pw=0,t; for(t=0;t<9.1f;t+=1/60.f){ nova_look(t,&s,&l,&w); CHECK(s>.9f&&s<1.75f&&l>.4f&&l<5&&w>=0&&w<=1); CHECK(fabs(s-ps)<.04f&&fabs(w-pw)<.05f); ps=s; pw=w; if(t>=NOVA_BLAST&&t<NOVA_BLAST+.3f)CHECK(w==1); } CHECK(w==0); }
+  { float s,l,w,ps=1,pw=0,t; for(t=0;t<9.1f;t+=1/60.f){ nova_look(t,&s,&l,&w); CHECK(s>.15f&&s<1.75f&&l>.4f&&l<5&&w>=0&&w<=1); CHECK(t>NOVA_BLAST-NOVA_FALL||(fabs(s-ps)<.045f&&w==0)); CHECK(fabs(s-ps)<.1f&&fabs(w-pw)<.16f); ps=s; pw=w; if(t>=NOVA_BLAST&&t<NOVA_BLAST+.3f)CHECK(w==1); } CHECK(w==0); }
   /* run it on a stand-in star with the game's own scene code */
-  { static BYTE star[0x400]; static BYTE*stars[1]; static BYTE pl[0x1000]; int k; BYTE*oldp=GLOBAL(BYTE*,PLAYER); GLOBAL(BYTE*,PLAYER)=pl; GLOBAL(int,TYPE_PLANET)=11; stars[0]=star; lists_o[11].items=stars; lists_o[11].count=1; static BYTE ring[2][0x400]; static BYTE*rings[2]={ring[0],ring[1]}; int oldt=GLOBAL(int,TYPE_RING); List oldl=lists_o[12]; GLOBAL(int,TYPE_RING)=12; lists_o[12].items=rings; lists_o[12].count=2; *(const char**)(star+8)="saturn"; *(const char**)(ring[0]+8)="other_ring"; *(const char**)(ring[1]+8)="saturn_ring"; *(float*)(star+SIZE)=2; *(int*)(star+PLANET_KIND)=2; nova.star=star; nova.size=2; nova.color[0]=1; nova.time=0; nova.going=1; nova.kind=2; step_in=fake_in; step_out=fake_out;
+  { static BYTE star[0x400]; static BYTE*stars[1]; static BYTE pl[0x1000]; int k; BYTE*oldp=GLOBAL(BYTE*,PLAYER); GLOBAL(BYTE*,PLAYER)=pl; GLOBAL(int,TYPE_PLANET)=11; stars[0]=star; lists_o[11].items=stars; lists_o[11].count=1; static BYTE ring[2][0x400]; static BYTE*rings[2]={ring[0],ring[1]}; int oldt=GLOBAL(int,TYPE_RING); List oldl=lists_o[12]; GLOBAL(int,TYPE_RING)=12; lists_o[12].items=rings; lists_o[12].count=2; *(const char**)(star+8)="saturn"; *(const char**)(ring[0]+8)="other_ring"; *(const char**)(ring[1]+8)="saturn_ring"; *(float*)(star+SIZE)=2; *(int*)(star+PLANET_KIND)=2; nova.star=star; nova.size=2; nova.color[0]=1; nova.time=0; nova.going=1; nova.kind=2; nova.next=0; nova.radius=2; nova.seen_from[0]=9; nova.belts=0; plays=0; do_play=fake_play; step_in=fake_in; step_out=fake_out;
     for(k=0;k<60*5;k++)run_nova(1/60.f); CHECK(*(float*)(star+SIZE)>2.4f&&*(float*)(star+AIR_COLOR)>1.5f&&nova.going&&flashed==0); printf("star is %.2f times bigger, %.2f times brighter\n",*(float*)(star+SIZE)/2,*(float*)(star+AIR_COLOR));
-    for(;k<60*6+20;k++)run_nova(1/60.f); CHECK(!nova.star&&(star[0x1c]&8)&&flashed==1&&!steps); CHECK((ring[1][0x1c]&8)&&!(ring[0][0x1c]&8)); lists_o[12]=oldl; GLOBAL(int,TYPE_RING)=oldt; for(;k<60*10;k++)run_nova(1/60.f); CHECK(!nova.going&&flashed==0);
+    for(;k<60*6+20;k++)run_nova(1/60.f); CHECK(!nova.star&&(star[0x1c]&8)&&flashed==1&&!steps); printf("%d flares\n",plays); CHECK(plays>12&&plays<60); for(i=0;i<plays;i++) CHECK(play_at[i][0]>=0&&play_size[i]>0); plays=0; do_play=play_effect; CHECK((ring[1][0x1c]&8)&&!(ring[0][0x1c]&8)); lists_o[12]=oldl; GLOBAL(int,TYPE_RING)=oldt; for(;k<60*10;k++)run_nova(1/60.f); CHECK(!nova.going&&flashed==0);
     lists_o[11].count=0; nova.star=star; nova.time=0; nova.going=1; flashed=1; run_nova(1/60.f); CHECK(!nova.going&&flashed==0); nova.star=NULL; GLOBAL(BYTE*,PLAYER)=oldp; }
   /* a gas planet: smooth, shrinks to a small core, bursts, clears */
   { float s,l,w,ps=1,pw=0,t; for(t=0;t<9.1f;t+=1/60.f){ gas_look(t,&s,&l,&w); CHECK(s>.1f&&s<1.03f&&l>=1&&l<=3&&w>=0&&w<=.81f); CHECK(fabs(s-ps)<.03f&&fabs(w-pw)<.08f); ps=s; pw=w; } CHECK(w==0&&s<.13f); }
@@ -200,6 +224,7 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
     run_chunks(1/60.f); CHECK(placed==2&&chunks.count==2); for(n=0;n<60*46;n++) run_chunks(1/60.f); CHECK(!chunks.count&&(obj[1][0x1c]&8)&&(obj[2][0x1c]&8)&&!(obj[0][0x1c]&8)&&!steps); n=placed; run_chunks(1/60.f); CHECK(placed==n);
     chunks.count=2; chunks.time=1; for(i=0;i<2;i++) chunks.chunk[i].object=obj[i+1]; lists_o[14].count=2; run_chunks(1/60.f); CHECK(!chunks.count);      /* the game dropped one */
     lists_o[14]=oldl; GLOBAL(int,TYPE_PIECE)=oldt; do_place=place_chunk; do_cool=cool_glow; lists_o[11]=oldpl; GLOBAL(int,TYPE_PLANET)=oldk; GLOBAL(BYTE*,PLAYER)=oldp; }
+  test_props();
   /* changing the game's effects: every setting goes back exactly, curves and colours included */
   { static BYTE copy[3][0x200],copy2[10][64]; int k,p; get_part=fake_part; for(k=0;k<3;k++)for(p=0;p<0x200;p++)parts_mem[k][p]=(BYTE)(k*7+p*3); for(k=0;k<10;k++)for(p=0;p<64;p++)points_mem[k][p]=(BYTE)(k+p*5);
     p=0; for(k=1;k<3;k++){ static const int at[]={0x28,0x3c,0xd4,0x14c}; int q; for(q=0;q<4;q++){ *(BYTE**)(parts_mem[k]+at[q]+8)=points_mem[p++]; *(int*)(parts_mem[k]+at[q]+12)=1; } *(BYTE**)(parts_mem[k]+0x11c+16)=points_mem[p++]; *(int*)(parts_mem[k]+0x11c+20)=2; }

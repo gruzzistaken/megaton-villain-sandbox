@@ -691,7 +691,7 @@ static void (*step_in)(BYTE *, BYTE *) = enter_scene, (*step_out)(BYTE *) = leav
 #define SIZE             0xd0           /* three numbers: x, y, z */
 #define AIR_COLOR        (0x1a4 + 0x6c) /* red, green, blue: what a star is coloured with */
 #define NOVA_BLAST       6.0f           /* the game's shock ring and sound start here */
-static struct { BYTE *star; float time, size, color[3]; int going, kind; } nova;
+static struct { BYTE *star; float time, size, color[3]; int going, kind, belts, layer; float next, middle[3], seen_from[3], radius; } nova;
 
 /* A gas planet: shivers and falls in on itself, slowly and then all at once, and bursts. */
 static void gas_look(float time, float *size, float *light, float *white)
@@ -704,15 +704,17 @@ static void gas_look(float time, float *size, float *light, float *white)
     if (*white < 0) *white = 0;
 }
 
+#define NOVA_FALL        1.3f           /* the last moment, when it falls in on itself */
 /* How big, how bright and how white at a moment. */
 static void nova_look(float time, float *size, float *light, float *white)
 {
     float along = time / NOVA_BLAST, beat;
     if (along > 1) along = 1;
-    beat = (float)sin(6.2832 * (0.5 * time + 0.25 * time * time));      /* half a beat a second, then up to 3.5 */
+    beat = (float)sin(6.2832 * (0.5 * time + 0.35 * time * time));      /* half a beat a second, then up to 4.7 */
     *size = 1 + 0.6f * along * along * along + 0.05f * beat * (0.3f + along);
+    if (time > NOVA_BLAST - NOVA_FALL) *size *= 1 - 0.85f * powf(time < NOVA_BLAST ? (time - NOVA_BLAST + NOVA_FALL) / NOVA_FALL : 1, 2);
     *light = 1 + 3 * along * along + 0.6f * beat * along;
-    *white = time < NOVA_BLAST - 0.5f ? 0 : time < NOVA_BLAST ? (time - NOVA_BLAST + 0.5f) * 2 :
+    *white = time < NOVA_BLAST - 0.12f ? 0 : time < NOVA_BLAST ? (time - NOVA_BLAST + 0.12f) / 0.12f :
              time < NOVA_BLAST + 0.4f ? 1 : 1 - (time - NOVA_BLAST - 0.4f) / 2.5f;
     if (*white < 0) *white = 0;
 }
@@ -845,21 +847,67 @@ static void gas_colour(BYTE *planet, float *colour)
     for (i = 0; i < 3; i++) colour[i] /= most;
 }
 
+static int make_unit(float *v);
+/* The colours of its layers, from the outside in, and of what's left. */
+static void gas_colours(BYTE *planet, float tint[4][3])
+{
+    static const struct { const char *name; float tint[4][3]; } known[] = {
+        {"jupiter", {{1, 0.8f, 0.6f}, {0.95f, 0.45f, 0.2f}, {0.65f, 0.28f, 0.14f}, {1, 0.6f, 0.34f}}},
+        {"saturn", {{1, 0.9f, 0.66f}, {0.95f, 0.74f, 0.42f}, {0.75f, 0.5f, 0.24f}, {1, 0.78f, 0.45f}}},
+        {"uranus", {{0.62f, 0.96f, 1}, {0.35f, 0.8f, 0.9f}, {0.2f, 0.55f, 0.75f}, {0.45f, 0.88f, 1}}},
+        {"neptune", {{0.45f, 0.65f, 1}, {0.2f, 0.4f, 1}, {0.16f, 0.2f, 0.8f}, {0.25f, 0.45f, 1}}}};
+    static const float light[4] = {1, 0.8f, 0.6f, 0.9f}, deep[4] = {1, 1.5f, 2.2f, 1.3f};
+    float colour[3];
+    int i, k;
+    for (i = 0; i < COUNT(known); i++) if (!strcmp(planet_name(planet), known[i].name)) { memcpy(tint, known[i].tint, sizeof known[i].tint); return; }
+    gas_colour(planet, colour);
+    for (i = 0; i < 4; i++) for (k = 0; k < 3; k++) tint[i][k] = light[i] * powf(colour[k], deep[i]);
+}
+
+/* Which way a planet's rings lie: 3 directions, the second one straight up from them. 0 when it has none. */
+static int find_ring(BYTE *scene, const char *planet, float *out)
+{
+    List *rings = objects(scene, TYPE_RING);
+    char name[64];
+    unsigned i;
+    int k;
+    snprintf(name, sizeof name, "%s_ring", planet);
+    for (i = 0; rings && i < rings->count; i++) {
+        BYTE *ring = rings->items[i];
+        if (ring[0x1c] & 8 || strcmp(planet_name(ring), name)) continue;
+        if (*(int *)(ring + 0x70) == -1) ((void (__thiscall *)(BYTE *))AT(0x80a030))(ring);
+        memcpy(out, ring + 0x70, 12 * sizeof *out);
+        for (k = 0; k < 3; k++) if (!make_unit(out + k * 4)) return 0;
+        return 1;
+    }
+    return 0;
+}
+
+static int dress(BYTE *scene, BYTE *planet, const float *ring);
+static void clear_props(void);
 static int start_nova(BYTE *scene, BYTE *star)
 {
     static BYTE __attribute__((aligned(16))) step[0x1000];
-    float middle[3], radius;
+    float middle[3], radius, ring[12];
+    int ringed;
     if (nova.going) return 0;
+    clear_props();
     memcpy(middle, ((float *(__thiscall *)(void *))AT(0x44b430))(star), sizeof middle);
     radius = ((float (__thiscall *)(void *))AT(0x44b500))(star);
     nova.star = star;
-    nova.time = 0;
+    nova.time = nova.next = 0;
+    nova.layer = 0;
+    memcpy(nova.middle, middle, sizeof middle);
+    memcpy(nova.seen_from, scene + 0x2e0, sizeof nova.seen_from);
+    nova.radius = radius;
     nova.size = *(float *)(star + SIZE);
     memcpy(nova.color, star + AIR_COLOR, sizeof nova.color);
     nova.going = 1;
     nova.kind = *(int *)(star + PLANET_KIND);
     mega->log("%s: %s, radius %.2f, size %.2f, colour %.2f %.2f %.2f", nova.kind == 2 ? "supernova" : "gas planet", planet_name(star), radius, nova.size, nova.color[0], nova.color[1], nova.color[2]);
+    ringed = nova.kind == 1 && find_ring(scene, planet_name(star), ring);
     step_in(step, scene);
+    nova.belts = dress(scene, star, ringed ? ring : NULL);
     put_effects_back();
     effect_left = EFFECT_TIME;
     fit_ring(radius > 6.37f ? radius / 6.37f : 1);
@@ -887,7 +935,6 @@ static int chunks_going(void);
 static struct { int going, count; char planet[64]; float time, next, middle[3], seen_from[3], radius; } rock;
 static void (*do_play)(const char *, const float *, float, unsigned, unsigned) = play_effect;
 
-static int make_unit(float *v);
 static float dot(const float *a, const float *b);
 static float chance(float low, float high) { return low + (high - low) * rand() / RAND_MAX; }
 
@@ -1075,13 +1122,14 @@ static void chunk_matrix(const Chunk *k, float time, float size, const float *pl
     } else times(m, planet, out);
 }
 
-static void place_chunk(Chunk *k, const float *matrix)
+static void place_object(BYTE *object, const float *matrix)
 {
     float __attribute__((aligned(16))) m[16], turn[4], scale[4];
     memcpy(m, matrix, sizeof m);
     ((void (__thiscall *)(float *, float *, float *))AT(0x458120))(m, scale, turn);
-    ((void (__thiscall *)(BYTE *, float *, float *, float *))AT(0x80c4e0))(k->object, m, turn, scale);
+    ((void (__thiscall *)(BYTE *, float *, float *, float *))AT(0x80c4e0))(object, m, turn, scale);
 }
+static void place_chunk(Chunk *k, const float *matrix) { place_object(k->object, matrix); }
 
 typedef void (__stdcall *LockFn)(void *);
 static void drop_model(BYTE **model)
@@ -1536,6 +1584,7 @@ static int make_looks(void)
     return 1;
 }
 
+static float light_above;               /* how far the added light is off the rock */
 /* Add triangles to a model of the game. Every kind of list the planet has gets filled, and then the game notes which look they have. */
 static void add_to_model(BYTE **model, const Heap *heap, BYTE *look, BYTE *planet, int ground, float (*heat)(float))
 {
@@ -1551,7 +1600,7 @@ static void add_to_model(BYTE **model, const Heap *heap, BYTE *look, BYTE *plane
         const Corner *c = &heap->corner[i];
         float side[3] = {c->face[1], -c->face[0], 0};
         memcpy(*(float **)(m + 0x1c) + (points + i) * 3, c->at, 12);
-        if (heat) for (list = 0; list < 3; list++) (*(float **)(m + 0x1c))[(points + i) * 3 + list] += c->face[list] * chunks.size * 0.002f;    /* just above the rock */
+        if (heat) for (list = 0; list < 3; list++) (*(float **)(m + 0x1c))[(points + i) * 3 + list] += c->face[list] * light_above;    /* just above the rock */
         (*(DWORD **)(m + 0x40))[points + i] = heat ? 0xff000000 | (DWORD)(heat(c->deep) * 255) * 0x010101 : 0xffffffff;
         for (list = 0x28; list <= 0x64; list += 0xc) {
             DWORD v;
@@ -1569,24 +1618,31 @@ static void add_to_model(BYTE **model, const Heap *heap, BYTE *look, BYTE *plane
     ((void (__thiscall *)(BYTE **, BYTE **, int, int))AT(0x85fea0))(model, &look, 0, 0);
 }
 
-/* like is the big chunk that this is a piece of. */
-static void new_chunk(BYTE **model, const Chunk *like, const float *own)
+/* Puts a model in the scene as an object of its own. */
+static BYTE *new_object(BYTE **model)
 {
-    Chunk *k = &chunks.chunk[chunks.count];
-    BYTE *scene = GLOBAL(BYTE *, 0xa97f04), **ready;
-    int i;
-    *k = *like;
+    BYTE *scene = GLOBAL(BYTE *, 0xa97f04), **ready, *object;
     ready = ((BYTE **(__thiscall *)(BYTE **))AT(0x856c10))(model);
     ready = ((BYTE **(__thiscall *)(BYTE **, float, int))AT(0x856f40))(ready, 0.15f, 0);
     *(DWORD *)(*ready + 0x18) &= 0xfddfffff;
     ((void (__thiscall *)(BYTE *, BYTE *, int))AT(0x85e260))(*ready + 0x88, *ready + 0x1c, 0);
-    k->object = ((BYTE *(__cdecl *)(int))AT(0x44c670))(GLOBAL(int, TYPE_PIECE));
-    ((void (__thiscall *)(BYTE *, BYTE *))AT(0x4740b0))(scene, k->object);
-    k->object[0x190] = 0;
-    *(float *)(k->object + 0x194) = -3.4028235e38f;
-    ((void (__thiscall *)(BYTE *, int))AT(0x48e3f0))(k->object, GLOBAL(int, 0xa75b98));
-    *(DWORD *)(k->object + 0x10c) &= 0x35ffefe1;
-    (*(void (__thiscall **)(BYTE *, BYTE **))(*(BYTE **)k->object + 0x74))(k->object, model);
+    object = ((BYTE *(__cdecl *)(int))AT(0x44c670))(GLOBAL(int, TYPE_PIECE));
+    ((void (__thiscall *)(BYTE *, BYTE *))AT(0x4740b0))(scene, object);
+    object[0x190] = 0;
+    *(float *)(object + 0x194) = -3.4028235e38f;
+    ((void (__thiscall *)(BYTE *, int))AT(0x48e3f0))(object, GLOBAL(int, 0xa75b98));
+    *(DWORD *)(object + 0x10c) &= 0x35ffefe1;
+    (*(void (__thiscall **)(BYTE *, BYTE **))(*(BYTE **)object + 0x74))(object, model);
+    return object;
+}
+
+/* like is the big chunk that this is a piece of. */
+static void new_chunk(BYTE **model, const Chunk *like, const float *own)
+{
+    Chunk *k = &chunks.chunk[chunks.count];
+    int i;
+    *k = *like;
+    k->object = new_object(model);
     for (i = 0; i < 3; i++) { k->own[i] = own[i]; k->leave[i] = own[i] - k->middle[i]; }
     if (!make_unit(k->leave)) k->leave[1] = 1;
     for (i = 0; i < 3; i++) k->leave[i] *= chance(0.04f, 0.1f);
@@ -1689,6 +1745,7 @@ static int cut_planet(BYTE **model, const float *matrix)
     }
     for (k = 0; k < ball.parts; k++) ball.end[k] = *(unsigned *)(parts + k * 20 + 4) + *(unsigned *)(parts + k * 20 + 12);
     chunks.size = size / sqrtf(3);              /* a ball's radius from its box */
+    light_above = chunks.size * 0.002f;
     if (!make_looks()) { mega->log("no rock for the cuts"); return 0; }
     if (!cut_ball(&ball, chunks.size, &plan, into)) { mega->log("cutting the planet failed"); return 0; }
     cutting = GetTickCount();
@@ -1777,11 +1834,624 @@ static void run_chunks(float seconds)
     if (chunks.time >= CHUNKS_END) { mega->log("the last pieces are gone"); chunks.count = 0; }
 }
 
+/* ---- what makes stars and gas planets worth watching. Models of our own, made like the chunks are, and moved each frame:
+ *   a star turns red and throws out flares, and leaves glowing clouds with a neutron star or a black hole in them;
+ *   a gas planet is rebuilt from belts that spin at their own speeds, with lightning on them. It blows its gas off in
+ *   layers of its own colours, until only a hot core is left, and its rings end as flying ice and rock. */
+enum { SKIN, CLOUD, GLOW, BALL, BEAM, DISC, BELT, CORE, BOLT, ICE };
+enum { L_RED, L_BLUE, L_GREEN, L_GAS, L_GLOW = L_GAS + 4, L_BEAM, L_DISC, L_DUST, L_BOLT, L_SKIN, L_BALL, L_WHITE, L_ROCK, L_LAVA, L_EMBER, L_GLARE, L_ICE, LOOKS };
+#define BELTS            11
+#define MAX_PROPS        48
+#define AFTER            (NOVA_BLAST + 0.1f)    /* the real star or planet is gone then */
+typedef struct { BYTE *object; int kind; float born, end, size, speed, way[3], spin, lean, base[9]; } Prop;     /* base: which way its x, y and z point */
+static struct { int count, star, hole; float time, radius, now, middle[3], tint[4][3]; BYTE *scene, *mark; float mark_at[3]; unsigned dice; float __attribute__((aligned(16))) matrix[16]; Prop prop[MAX_PROPS]; } props;
+static BYTE *look_of[LOOKS];
+
+/* How big a gas planet still is: less with every layer that goes, and then there's only the core. */
+#define LAYERS           3
+#define RING_MIDDLE      1.75f              /* how far out the rings are, in planet sizes */
+static const float layer_goes[LAYERS] = {2.4f, 3.6f, 4.6f};
+#define BELTS_GO         5.1f
+static float belts_size(float time)
+{
+    static const float drop[LAYERS] = {0.16f, 0.2f, 0.2f};
+    float size = 1 + 0.008f * sinf(time * 25) * time / NOVA_BLAST;
+    int i;
+    for (i = 0; i < LAYERS; i++) if (time > layer_goes[i]) size -= drop[i] * (1 - expf(-(time - layer_goes[i]) * 4));
+    if (time > BELTS_GO) size *= 1 - (time - BELTS_GO) / 0.5f;
+    return size < 0 ? 0 : size;
+}
+/* A belt turns faster and faster. */
+static float belt_turn(float time, float spin) { return spin * time * (0.25f + 0.15f * time * time); }
+#define CORE_SIZE        0.24f
+static float core_size(float time)
+{
+    if (time > AFTER) return 0;
+    return CORE_SIZE * (1 + 0.04f * sinf(time * 40) * (time > BELTS_GO)) * (time > 5.5f ? 1 + (time - 5.5f) * 0.6f : 1);
+}
+/* A cloud shoots out and slows down. In planet sizes. */
+static float cloud_size(const Prop *p, float time)
+{
+    float age = time - p->born;
+    return p->size + p->speed * ((1 - expf(-age * 0.5f)) / 0.5f + age * 0.04f);
+}
+/* 1 at first, 0 at the end of its life. */
+static float left_of(float time, float born, float end)
+{
+    float along = (time - born) / (end - born);
+    if (along <= 0) return 1;
+    return along >= 1 ? 0 : (1 - along) * (1 - along);
+}
+/* Lightning: short flickers, more of them as the storm grows. */
+static int bolt_is_on(int which, float time)
+{
+    unsigned h = (unsigned)(time * 14) * 2654435761u + which * 40503u + props.dice;
+    h = (h ^ h >> 15) * 2246822519u;
+    return time < BELTS_GO && ((h ^ h >> 13) & 1023) < 60 + 50 * time;
+}
+
+/* Turns a model's z to where it's seen from. */
+static void face_matrix(const float *seen, const float *middle, float size, float *m)
+{
+    float away[3], right[3], up[3];
+    int i;
+    for (i = 0; i < 3; i++) away[i] = seen[i] - middle[i];
+    if (!make_unit(away)) away[1] = 1;
+    if (fabsf(away[1]) > 0.98f) { right[0] = 1; right[1] = right[2] = 0; for (i = 0; i < 3; i++) right[i] -= away[i] * away[0]; }
+    else { right[0] = away[2]; right[1] = 0; right[2] = -away[0]; }
+    make_unit(right);
+    for (i = 0; i < 3; i++) up[i] = away[(i + 1) % 3] * right[(i + 2) % 3] - away[(i + 2) % 3] * right[(i + 1) % 3];
+    for (i = 0; i < 3; i++) { m[i] = right[i] * size; m[4 + i] = up[i] * size; m[8 + i] = away[i] * size; m[12 + i] = middle[i]; }
+    m[3] = m[7] = m[11] = 0;
+    m[15] = 1;
+}
+static void prop_matrix(const Prop *p, int which, float time, const float *seen, float *out)
+{
+    float m[16], at[3], size = 0, age = time - p->born;
+    int i, j;
+    memcpy(at, props.middle, sizeof at);
+    if (age >= 0 && time < p->end) switch (p->kind) {
+        case SKIN: size = props.star ? props.now * 1.012f : belts_size(time) * 1.006f; break;
+        case CLOUD: size = cloud_size(p, time); break;
+        case CORE: size = core_size(time); break;
+        case BOLT: size = bolt_is_on(which, time) ? belts_size(time) * 1.025f : 0; break;
+        case BELT: size = belts_size(time); break;
+        case ICE: size = age > p->end - p->born - 3 ? (p->end - time) / 3 : 1; break;
+        case GLOW: size = p->size * (1 + 0.06f * sinf(time * 9)); break;
+        default: size = p->size;
+    }
+    if (age >= 0 && age < 1 && (p->kind == BALL || p->kind == GLOW || p->kind == BEAM || p->kind == DISC)) size *= age;
+    if (size < 0.001f) size = 0.001f;
+    if (p->kind == CLOUD || p->kind == GLOW) { face_matrix(seen, at, size * props.radius, out); return; }
+    if (p->kind == BELT) {              /* it has the planet's own size and tilt */
+        static const float up[3] = {0, 1, 0};
+        turn_matrix(up, belt_turn(time, p->spin), m);
+        for (i = 0; i < 3; i++) for (j = 0; j < 3; j++) m[i * 4 + j] *= size;
+        times(m, props.matrix, out);
+        return;
+    }
+    if (p->kind == BOLT) {              /* somewhere new for every flicker, on the side you see */
+        float way[3], tilt[16], twist = (float)((unsigned)(time * 14) * 7 % 13) + which;
+        face_matrix(seen, at, 1, m);
+        way[0] = sinf(twist * 2.4f); way[1] = cosf(twist * 1.7f); way[2] = 0.3f;
+        make_unit(way);
+        turn_matrix(way, 0.4f + 0.4f * sinf(twist * 5.1f), tilt);
+        for (i = 0; i < 3; i++) for (j = 0; j < 3; j++) tilt[i * 4 + j] *= size * props.radius;
+        times(tilt, m, out);
+        return;
+    }
+    {
+        static const float up[3] = {0, 1, 0}, side[3] = {0, 0, 1};
+        float lean[16], turn[16], base[16] = {0};
+        turn_matrix(side, p->lean, lean);
+        turn_matrix(up, p->spin * age, turn);
+        for (i = 0; i < 3; i++) for (j = 0; j < 3; j++) base[i * 4 + j] = p->base[i * 3 + j] * size * props.radius;
+        base[15] = 1;
+        times(lean, turn, m);
+        times(m, base, out);
+    }
+    for (i = 0; i < 3; i++) out[12 + i] = at[i] + (p->kind == ICE ? p->way[i] * (RING_MIDDLE + p->speed * age) * props.radius : 0);
+}
+
+static void hide_looks(void) { memset(look_of, 0, sizeof look_of); }
+static void paint(int which, const float *tint, float light, float alpha)
+{
+    if (look_of[which]) colour_look(look_of[which], tint[0] * light, tint[1] * light, tint[2] * light, alpha);
+}
+/* The colours of a moment. */
+static void colour_props(float time)
+{
+    static const float red[3] = {1, 0.2f, 0.12f}, blue[3] = {0.25f, 0.5f, 1}, green[3] = {0.25f, 1, 0.6f}, white[3] = {0.75f, 0.88f, 1}, orange[3] = {1, 0.5f, 0.16f},
+                       dying[3] = {2.4f, 0.2f, 0.02f}, storm[3] = {0.012f, 0.014f, 0.03f}, bolt[3] = {0.7f, 0.8f, 1}, lava[3] = {1, 0.65f, 0.38f}, ember[3] = {1, 0.17f, 0.02f}, ice[3] = {1.05f, 1, 0.92f}, black[3] = {0};
+    float along = time < NOVA_BLAST ? time / NOVA_BLAST : 1, heat;
+    int i;
+    if (props.star) {
+        float fade = left_of(time, NOVA_BLAST + 4, NOVA_BLAST + 75), hot = 1 + 3 * expf(-(time - NOVA_BLAST) * 0.9f);
+        if (time < NOVA_BLAST) fade = 0;
+        paint(L_RED, red, 0.17f * fade * hot, 1);
+        paint(L_BLUE, blue, 0.16f * fade * hot, 1);
+        paint(L_GREEN, green, 0.1f * fade * hot, 1);
+        paint(L_SKIN, dying, 1, 0.8f * along * sqrtf(along));
+        paint(L_BALL, black, 1, 1);
+        paint(L_WHITE, white, 8, 1);
+        paint(L_GLOW, props.hole ? orange : white, props.hole ? 0.7f : 1.6f, 1);
+        paint(L_BEAM, white, 1.5f, 1);
+        paint(L_DISC, orange, 5, 1);
+        paint(L_GLARE, props.hole ? orange : white, 1.5f, 0);
+        return;
+    }
+    for (i = 0; i < 4; i++) {
+        float born = i < LAYERS ? layer_goes[i] : NOVA_BLAST;
+        paint(L_GAS + i, props.tint[i], (i < LAYERS ? 0.32f : 0.16f) * left_of(time, born, born + (i < LAYERS ? 5 : 30)), 1);
+    }
+    heat = 0.6f + 0.8f * along;
+    paint(L_ROCK, ember, 0.4f, 1);
+    paint(L_LAVA, lava, 12 * heat, 1);
+    paint(L_EMBER, ember, 7 * heat, 1);
+    paint(L_GLARE, orange, 2 * heat, 0);
+    paint(L_GLOW, orange, time < NOVA_BLAST ? 0.9f * along * along : 0, 1);
+    paint(L_BOLT, bolt, 16, 1);
+    paint(L_SKIN, storm, 1, time < 3 ? 0.22f * time : 0.66f);       /* it gets dark under the storm */
+    paint(L_ICE, ice, 1, 1);
+    paint(L_DUST, ice, 0.35f * left_of(time, NOVA_BLAST, NOVA_BLAST + 14), 1);
+}
+
+/* A see-through picture in space, seen from both sides. light is how bright its four corners are. */
+static int put_picture(Heap *heap, const float *at, const float *right, const float *up, const float *box, const float *light)
+{
+    static const signed char side[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
+    Corner c[4];
+    int i, k;
+    memset(c, 0, sizeof c);
+    for (i = 0; i < 4; i++) {
+        for (k = 0; k < 3; k++) c[i].at[k] = at[k] + right[k] * side[i][0] + up[k] * side[i][1];
+        c[i].face[2] = 1;
+        c[i].uv[0] = side[i][0] < 0 ? box[0] : box[2];
+        c[i].uv[1] = side[i][1] < 0 ? box[3] : box[1];
+        c[i].deep = light[i];
+    }
+    return put_triangle(heap, &c[0], &c[1], &c[2]) && put_triangle(heap, &c[0], &c[2], &c[3]) && put_triangle(heap, &c[0], &c[2], &c[1]) && put_triangle(heap, &c[0], &c[3], &c[2]);
+}
+static float as_it_is(float light) { return light < 0 ? 0 : light > 1 ? 1 : light; }
+
+static const float puff_box[4] = {0.004f, 0.008f, 0.121f, 0.242f}, glow_box[4] = {0, 0, 0.71f, 0.69f};     /* the glow isn't in the middle of its picture */
+/* Puffs of gas around the middle, thick here and thin there. stretch makes them streaks that point outwards. */
+static int make_cloud(Heap *heap, float inner, float outer, int count, float puff, float stretch)
+{
+    int made = 0, tries, i;
+    for (tries = 0; made < count && tries < count * 20; tries++) {
+        float way[3], thick[3] = {0}, at[3], right[3] = {0}, up[3] = {0}, light[4], out, size, turn;
+        do for (i = 0; i < 3; i++) way[i] = chance(-1, 1); while (!make_unit(way));
+        wave(way, 2.2f, 1, thick);
+        if (thick[0] < chance(-0.35f, 0.45f)) continue;
+        out = chance(inner, outer) * (1 + 0.18f * thick[1]);
+        size = puff * chance(0.6f, 1.4f);
+        for (i = 0; i < 3; i++) at[i] = way[i] * out;
+        turn = stretch > 1 ? atan2f(way[1], way[0]) : chance(0, 6.28f);
+        right[0] = cosf(turn) * size * stretch; right[1] = sinf(turn) * size * stretch;
+        up[0] = -sinf(turn) * size; up[1] = cosf(turn) * size;
+        light[0] = light[1] = light[2] = light[3] = chance(0.25f, 1) * (0.6f + 0.4f * thick[0]);
+        if (!put_picture(heap, at, right, up, puff_box, light)) return 0;
+        made++;
+    }
+    return 1;
+}
+/* A flat disc with a hole, brightest inside. Its picture is wound around it. */
+static int make_disc(Heap *heap, float inner, float outer, float waves)
+{
+    enum { STEPS = 72, ROWS = 6 };
+    int i, r, k;
+    for (r = 0; r < ROWS; r++) for (i = 0; i < STEPS; i++) {
+        Corner c[4];
+        memset(c, 0, sizeof c);
+        for (k = 0; k < 4; k++) {
+            float along = (float)(r + (k == 1 || k == 2)) / ROWS, turn = 6.2831853f * (i + (k >= 2)) / STEPS, out = inner + (outer - inner) * along;
+            c[k].at[0] = cosf(turn) * out; c[k].at[2] = sinf(turn) * out;
+            c[k].face[1] = 1;
+            c[k].uv[0] = along * 0.8f; c[k].uv[1] = (float)(i + (k >= 2)) / STEPS * waves;
+            c[k].deep = along == 0 ? 0.5f : (1 - along) * (1 - along) * 1.2f;
+        }
+        if (!put_triangle(heap, &c[0], &c[1], &c[2]) || !put_triangle(heap, &c[0], &c[2], &c[3]) || !put_triangle(heap, &c[0], &c[2], &c[1]) || !put_triangle(heap, &c[0], &c[3], &c[2])) return 0;
+    }
+    return 1;
+}
+/* Two beams of light, up and down, thin at the star and fading out. */
+static int make_beams(Heap *heap)
+{
+    int half, step, k, i;
+    for (half = -1; half <= 1; half += 2) for (step = 0; step < 8; step++) for (k = 0; k < 3; k++) {
+        float turn = 1.0471976f * k, last = (step + 1) / 8.0f, first = step / 8.0f, wide = 0.05f + 0.14f * (first + last) / 2, at[3], right[3], up[3] = {0, (last - first) / 2 * half, 0}, light[4];
+        static const float box[4] = {0, 0.345f, 0.71f, 0.345f};
+        right[0] = cosf(turn) * wide; right[1] = 0; right[2] = sinf(turn) * wide;
+        at[0] = at[2] = 0; at[1] = half * (first + last) / 2;
+        for (i = 0; i < 4; i++) { float out = i < 2 ? first : last; light[i] = (1 - out) * (1 - out); }
+        if (!put_picture(heap, at, right, up, box, light)) return 0;
+    }
+    return 1;
+}
+/* A crooked line of light over the front of a ball of size 1, with a branch or two. */
+static int make_bolt(Heap *heap)
+{
+    float at[2] = {chance(-0.1f, 0.1f), chance(-0.1f, 0.1f)}, turn = chance(0, 6.28f), side[2] = {at[0], at[1]};
+    int i, k, line;
+    for (line = 0; line < 3; line++) {
+        float now[2] = {side[0], side[1]}, way = turn + (line ? chance(-1.1f, 1.1f) : 0);
+        for (i = 0; i < (line ? 5 : 9); i++) {
+            float next[2], bend = way + chance(-0.8f, 0.8f), mid[3], right[3], up[3], light[4], wide = 0.022f - 0.0016f * i - 0.004f * line, z[2];
+            static const float box[4] = {0, 0.345f, 0.71f, 0.345f};
+            next[0] = now[0] + cosf(bend) * 0.06f; next[1] = now[1] + sinf(bend) * 0.06f;
+            z[0] = sqrtf(1 - now[0] * now[0] - now[1] * now[1]); z[1] = sqrtf(1 - next[0] * next[0] - next[1] * next[1]);
+            for (k = 0; k < 2; k++) { mid[k] = (now[k] + next[k]) / 2; up[k] = (next[k] - now[k]) / 2; }
+            mid[2] = (z[0] + z[1]) / 2; up[2] = (z[1] - z[0]) / 2;
+            right[0] = -sinf(bend) * wide; right[1] = cosf(bend) * wide; right[2] = 0;
+            light[0] = light[1] = light[2] = light[3] = line ? 0.6f : 1;
+            if (!put_picture(heap, mid, right, up, box, light)) return 0;
+            now[0] = next[0]; now[1] = next[1];
+            if (!line && i == 3) { side[0] = now[0]; side[1] = now[1]; }
+        }
+    }
+    {       /* the clouds around it light up */
+        float mid[3] = {side[0], side[1], 0}, right[3] = {0.34f, 0, 0}, up[3] = {0, 0.34f, 0}, light[4] = {0.03f, 0.03f, 0.03f, 0.03f};
+        mid[2] = sqrtf(1 - side[0] * side[0] - side[1] * side[1]) + 0.05f;
+        return put_picture(heap, mid, right, up, glow_box, light);
+    }
+}
+/* Lumps of ice and rock in one part of the rings, which are flat around y. middle is where that part is. */
+static int make_ice(Heap *heap, float from, float to, float inner, float outer, int count, const float *middle)
+{
+    static const signed char tip[6][3] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
+    static const unsigned char side[8][3] = {{0,2,4},{4,2,1},{1,2,5},{5,2,0},{4,3,0},{1,3,4},{5,3,1},{0,3,5}};
+    int n, i, k;
+    for (n = 0; n < count; n++) {
+        float turn = chance(from, to), out = chance(inner, outer), size = 0.008f + 0.03f * chance(0, 1) * chance(0, 1) * chance(0, 1), at[3], point[6][3], axis[3], m[16];
+        do for (i = 0; i < 3; i++) axis[i] = chance(-1, 1); while (!make_unit(axis));
+        turn_matrix(axis, chance(0, 6), m);
+        at[0] = cosf(turn) * out; at[1] = chance(-0.02f, 0.02f); at[2] = sinf(turn) * out;
+        for (i = 0; i < 6; i++) {
+            float last = size * chance(0.6f, 1.3f);
+            for (k = 0; k < 3; k++) point[i][k] = at[k] - middle[k] + (tip[i][0] * m[k] + tip[i][1] * m[4 + k] + tip[i][2] * m[8 + k]) * last;
+        }
+        for (i = 0; i < 8; i++) {
+            Corner c[3];
+            float a[3], b[3], face[3];
+            memset(c, 0, sizeof c);
+            for (k = 0; k < 3; k++) { a[k] = (point[side[i][1]][k] - point[side[i][0]][k]) * 100; b[k] = (point[side[i][2]][k] - point[side[i][0]][k]) * 100; }
+            face[0] = a[1] * b[2] - a[2] * b[1]; face[1] = a[2] * b[0] - a[0] * b[2]; face[2] = a[0] * b[1] - a[1] * b[0];
+            if (!make_unit(face)) continue;
+            for (k = 0; k < 3; k++) {
+                memcpy(c[k].at, point[side[i][k]], 12);
+                memcpy(c[k].face, face, 12);
+                c[k].uv[0] = k == 1; c[k].uv[1] = k == 2;
+            }
+            if (!put_triangle(heap, &c[0], &c[1], &c[2])) return 0;
+        }
+    }
+    return 1;
+}
+
+/* Makes a smooth ball lumpy, with hotter and cooler patches, and winds the picture around it without pinching the poles. */
+static void roughen(Heap *heap)
+{
+    unsigned i;
+    int k, n, flat;
+    for (i = 0; i + 2 < heap->count; i += 3) {
+        Corner *c = &heap->corner[i];
+        for (flat = 0, k = 1; k < 3; k++) if (fabsf(c[0].face[k] + c[1].face[k] + c[2].face[k]) > fabsf(c[0].face[flat] + c[1].face[flat] + c[2].face[flat])) flat = k;
+        for (n = 0; n < 3; n++) {
+            float add[3] = {0};
+            wave(c[n].face, 2.3f, 0.35f, add);
+            wave(c[n].face, 6, 0.2f, add);
+            c[n].deep = 0.3f + add[0];
+            for (k = 0; k < 3; k++) c[n].at[k] *= 1 + add[1] * 0.12f;
+            c[n].uv[0] = c[n].face[(flat + 1) % 3] * 0.6f + flat * 0.37f;
+            c[n].uv[1] = c[n].face[(flat + 2) % 3] * 0.6f;
+        }
+    }
+}
+
+static BYTE *plain_look(const char *kind, const char *name, BYTE how)
+{
+    BYTE *look = new_look(kind, name);
+    if (look) look[0x4c] = how;                 /* 1: hidden behind what's in front, 2: hides what's behind, 4: light doesn't matter */
+    return look;
+}
+static int make_prop_looks(void)
+{
+    static BYTE *pictures, *glow, *smoke, *lava, *rock;
+    static const char *const names[] = {"VillainCloudRed", "VillainCloudBlue", "VillainCloudGreen", "VillainGas0", "VillainGas1", "VillainGas2", "VillainGas3", "VillainGlow", "VillainBeam"};
+    int i;
+    memset(look_of, 0, sizeof look_of);
+    for (i = L_RED; i <= L_BEAM; i++) look_of[i] = i < L_GLOW ? light_look(names[i], &pictures, "Particles") : light_look(names[i], &glow, "CircleGalaxyCore");
+    look_of[L_WHITE] = light_look("VillainWhite", &glow, "CircleGalaxyCore");
+    look_of[L_DUST] = light_look("VillainDust", &pictures, "Particles");
+    look_of[L_BOLT] = light_look("VillainBolt", &glow, "CircleGalaxyCore");
+    look_of[L_DISC] = light_look("VillainDisc", &smoke, "rock_02");
+    look_of[L_LAVA] = light_look("VillainCoreVeins", &lava, "Lava");
+    look_of[L_EMBER] = light_look("VillainCoreEmbers", &rock, "rock_01");
+    look_of[L_SKIN] = plain_look("Constant_Alpha", "VillainSkin", 5);
+    look_of[L_BALL] = plain_look("Constant", "VillainBall", 7);
+    look_of[L_ROCK] = copy_look("rocks", "VillainCoreRock");
+    look_of[L_ICE] = copy_look("rocks", "VillainIce");
+    look_of[L_GLARE] = copy_look("asteroid_bloom", "VillainPropGlare");
+    for (i = 0; i < LOOKS; i++) if (!look_of[i]) { mega->log("look %d is missing", i); hide_looks(); return 0; }
+    return 1;
+}
+
+/* What a model is made of, up to 4 looks. */
+typedef struct { Heap heap; int look; float (*heat)(float); BYTE *real; } Layer;
+static Prop *add_prop(int kind, Layer *layer, int layers, BYTE *like, float born, float end)
+{
+    BYTE *model = NULL;
+    float middle[3];
+    Prop *p = props.count < MAX_PROPS ? &props.prop[props.count] : NULL;
+    int i;
+    if (p) ((BYTE **(__thiscall *)(BYTE **, const char *))AT(0x464cc0))(&model, (const char *)AT(0xa5c66b));
+    if (model) for (i = 0; i < layers; i++) add_to_model(&model, &layer[i].heap, layer[i].real ? layer[i].real : look_of[layer[i].look], like, layer[i].real != NULL, layer[i].heat);
+    for (i = 0; i < layers; i++) free(layer[i].heap.corner);
+    if (!model) return NULL;
+    memset(p, 0, sizeof *p);
+    if (model_size(model, middle)) p->object = new_object(&model);
+    drop_model(&model);
+    if (!p->object) return NULL;
+    p->kind = kind; p->born = born; p->end = end; p->size = 1;
+    p->base[0] = p->base[4] = p->base[8] = 1;
+    props.count++;
+    return p;
+}
+/* Every corner gets the brightest spot of the glow picture. */
+static float full_light(float deep) { (void)deep; return 1; }
+static int all_bright(Layer *l)
+{
+    unsigned i;
+    for (i = 0; i < l->heap.count; i++) l->heap.corner[i].uv[0] = l->heap.corner[i].uv[1] = 0.35f;
+    l->heat = full_light;
+    return 1;
+}
+static void add_cloud(BYTE *like, int look, float born, float end, float inner, float outer, int count, float puff, float stretch, float size, float speed)
+{
+    Layer l = {{0}, look, as_it_is, NULL};
+    Prop *p;
+    if (!make_cloud(&l.heap, inner, outer, count, puff, stretch)) return;
+    if ((p = add_prop(CLOUD, &l, 1, like, born, end))) { p->size = size; p->speed = speed; }
+}
+
+#define FOREVER          1e9f                   /* until you travel */
+/* Turns something so that its top points mostly sideways on the screen, and a bit towards the player. */
+static void point_up(Prop *p, const float *seen, float towards)
+{
+    float m[16], *x = p->base, *y = p->base + 3, *z = p->base + 6;
+    int i;
+    face_matrix(seen, props.middle, 1, m);
+    for (i = 0; i < 3; i++) { y[i] = m[4 + i] + m[i] * 0.35f + m[8 + i] * towards; x[i] = m[i]; }
+    make_unit(y);
+    for (i = 0; i < 3; i++) z[i] = x[(i + 1) % 3] * y[(i + 2) % 3] - x[(i + 2) % 3] * y[(i + 1) % 3];
+    make_unit(z);
+    for (i = 0; i < 3; i++) x[i] = y[(i + 1) % 3] * z[(i + 2) % 3] - y[(i + 2) % 3] * z[(i + 1) % 3];
+}
+static void dress_star(BYTE *like, const float *seen)
+{
+    static const float flat[3] = {0}, big_right[3] = {1, 0, 0}, big_up[3] = {0, 1, 0}, full[4] = {1, 1, 1, 1};
+    Layer l[3];
+    Prop *p;
+    memset(l, 0, sizeof l);
+    l[0].look = L_SKIN;
+    if (make_core(&l[0].heap, 1)) add_prop(SKIN, l, 1, like, 0, AFTER);
+    add_cloud(like, L_BLUE, NOVA_BLAST, NOVA_BLAST + 75, 0.1f, 0.62f, 130, 0.2f, 1, 0.5f, 0.42f);
+    add_cloud(like, L_GREEN, NOVA_BLAST, NOVA_BLAST + 75, 0.5f, 0.85f, 120, 0.15f, 1.5f, 0.5f, 0.5f);
+    add_cloud(like, L_RED, NOVA_BLAST, NOVA_BLAST + 75, 0.75f, 1.05f, 220, 0.11f, 2.6f, 0.5f, 0.6f);
+    memset(l, 0, sizeof l);
+    l[0].look = props.hole ? L_BALL : L_WHITE;
+    l[1].look = L_GLARE;
+    if (make_core(&l[0].heap, 1) && (props.hole || all_bright(&l[0])) && (props.hole || make_core(&l[1].heap, 1)) && (p = add_prop(BALL, l, 2, like, NOVA_BLAST + 0.3f, FOREVER))) p->size = props.hole ? 0.13f : 0.035f;
+    memset(l, 0, sizeof l);
+    l[0].look = L_GLOW; l[0].heat = as_it_is;
+    if (put_picture(&l[0].heap, flat, big_right, big_up, glow_box, full))
+        if ((p = add_prop(GLOW, l, 1, like, NOVA_BLAST + 0.3f, FOREVER))) p->size = props.hole ? 0.3f : 0.22f;
+    memset(l, 0, sizeof l);
+    l[0].look = props.hole ? L_DISC : L_BEAM; l[0].heat = as_it_is;
+    if ((props.hole ? make_disc(&l[0].heap, 0.36f, 1, 6) : make_beams(&l[0].heap)) && (p = add_prop(props.hole ? DISC : BEAM, l, 1, like, NOVA_BLAST + 0.3f, FOREVER))) {
+        p->size = props.hole ? 0.55f : 0.9f;
+        p->spin = props.hole ? 1.6f : 2.6f;
+        p->lean = props.hole ? 0 : 0.7f;
+        point_up(p, seen, props.hole ? 0.4f : 0.15f);
+    }
+}
+
+/* Cuts the planet's own model into belts around its axis, so that every belt keeps its picture. */
+static int make_belts(const Ball *ball, float size, Heap *belt)
+{
+    unsigned i;
+    int k, n;
+    for (i = 0; i + 2 < ball->corners; i += 3) {
+        Corner c[3];
+        float high = -1;                            /* its highest corner, so that a whole row of triangles stays together */
+        memset(c, 0, sizeof c);
+        for (k = 0; k < 3; k++) {
+            unsigned v = ball->index[i + k];
+            if (v >= ball->count) return 0;
+            memcpy(c[k].at, ball->at + v * 3, 12);
+            memcpy(c[k].face, c[k].at, 12);
+            if (!make_unit(c[k].face)) c[k].face[1] = 1;
+            c[k].from = v;
+            c[k].uv[0] = half_to_float(ball->uv[v] & 0xffff);
+            c[k].uv[1] = half_to_float(ball->uv[v] >> 16);
+            if (c[k].at[1] / size > high) high = c[k].at[1] / size;
+        }
+        n = (int)(acosf(high < -1 ? -1 : high > 1 ? 1 : high) / 3.1415927f * BELTS + 0.001f);
+        if (n >= BELTS) n = BELTS - 1;
+        if (!put_triangle(&belt[n], &c[0], &c[1], &c[2])) return 0;
+    }
+    return 1;
+}
+static int dress_gas(BYTE *planet, BYTE *like, const float *ring)
+{
+    static const float flat[3] = {0}, big_right[3] = {1, 0, 0}, big_up[3] = {0, 1, 0}, full[4] = {1, 1, 1, 1};
+    Heap belt[BELTS] = {{0}};
+    Ball ball;
+    BYTE *parts = *(BYTE **)(like + 0x294);
+    float middle[3], size = model_size(like, middle) / sqrtf(3);
+    Layer l[4];
+    Prop *p;
+    int i, k;
+    ball.at = *(float **)(like + 0x1c); ball.count = *(unsigned *)(like + 0x20); ball.uv = *(DWORD **)(like + 0x4c); ball.index = *(unsigned **)(like + 0x7c); ball.corners = *(unsigned *)(like + 0x80);
+    if (!(size > 0) || !ball.index || !ball.corners || *(unsigned *)(like + 0x50) < ball.count || !parts || !*(unsigned *)(like + 0x298)) { mega->log("no belts: %u points, %u corners, %u parts", ball.count, ball.corners, *(unsigned *)(like + 0x298)); return 0; }
+    if (!make_belts(&ball, size, belt)) { for (i = 0; i < BELTS; i++) free(belt[i].corner); return 0; }
+    if (*(int *)(planet + 0x70) == -1) ((void (__thiscall *)(BYTE *))AT(0x80a030))(planet);
+    memcpy(props.matrix, planet + 0x70, sizeof props.matrix);
+    mega->log("belts from %u points, %u parts, size %.3f, matrix row %.2f %.2f %.2f", ball.count, *(unsigned *)(like + 0x298), size, props.matrix[4], props.matrix[5], props.matrix[6]);
+    for (i = 0; i < BELTS; i++) {
+        memset(l, 0, sizeof l);
+        l[0].heap = belt[i];
+        l[0].real = *(BYTE **)(planet + 0x2a0) ? *(BYTE **)(planet + 0x2a0) : *(BYTE **)parts;     /* how it looks from space */
+        if ((p = add_prop(BELT, l, 1, like, 0, NOVA_BLAST))) p->spin = (i & 1 ? -1 : 1) * chance(0.12f, 0.3f) * (i == BELTS / 2 ? 1.6f : 1);
+    }
+    memset(l, 0, sizeof l);
+    l[0].look = L_ROCK; l[1].look = L_EMBER; l[1].heat = ember_heat; l[2].look = L_LAVA; l[2].heat = vein_heat; l[3].look = L_GLARE;
+    for (i = 0; i < 4; i++) { make_core(&l[i].heap, 1); roughen(&l[i].heap); }
+    add_prop(CORE, l, 4, like, 0, AFTER);
+    memset(l, 0, sizeof l);
+    l[0].look = L_GLOW; l[0].heat = as_it_is;
+    if (put_picture(&l[0].heap, flat, big_right, big_up, glow_box, full) && (p = add_prop(GLOW, l, 1, like, layer_goes[1], AFTER))) p->size = 0.75f;
+    memset(l, 0, sizeof l);
+    l[0].look = L_SKIN;
+    if (make_core(&l[0].heap, 1)) add_prop(SKIN, l, 1, like, 0, NOVA_BLAST);
+    for (i = 0; i < 6; i++) {
+        memset(l, 0, sizeof l);
+        l[0].look = L_BOLT; l[0].heat = as_it_is;
+        if (make_bolt(&l[0].heap)) add_prop(BOLT, l, 1, like, 0.4f, BELTS_GO);
+    }
+    for (i = 0; i < LAYERS; i++) add_cloud(like, L_GAS + i, layer_goes[i], layer_goes[i] + 5, 0.78f, 1, 170, 0.17f, 1.3f, 0.95f - 0.2f * i, 0.34f);
+    add_cloud(like, L_GAS + 3, NOVA_BLAST, NOVA_BLAST + 30, 0.35f, 1, 170, 0.2f, 1.7f, 0.3f, 0.55f);
+    if (ring) for (i = 0; i < 12; i++) {
+        float from = 6.2831853f * i / 12, to = from + 6.2831853f / 12, mid[3] = {cosf((from + to) / 2) * RING_MIDDLE, 0, sinf((from + to) / 2) * RING_MIDDLE}, box[4], light[4];
+        memset(l, 0, sizeof l);
+        l[0].look = L_ICE; l[1].look = L_DUST; l[1].heat = as_it_is;
+        memcpy(box, puff_box, sizeof box);
+        make_ice(&l[0].heap, from, to, 1.25f, 2.27f, 90, mid);
+        for (k = 0; k < 10; k++) {
+            float turn = chance(from, to), out = chance(1.25f, 2.27f), at[3] = {cosf(turn) * out - mid[0], 0, sinf(turn) * out - mid[2]}, r[3] = {0.2f, 0, 0}, u[3] = {0, 0, 0.2f};
+            light[0] = light[1] = light[2] = light[3] = chance(0.3f, 1);
+            put_picture(&l[1].heap, at, r, u, box, light);
+        }
+        if (!(p = add_prop(ICE, l, 2, like, NOVA_BLAST, NOVA_BLAST + 40))) continue;
+        for (k = 0; k < 3; k++) p->way[k] = (mid[0] * ring[k] + mid[2] * ring[8 + k]) / RING_MIDDLE + chance(-0.12f, 0.12f);
+        p->speed = chance(0.16f, 0.3f);
+        p->spin = chance(-0.12f, 0.12f);
+        p->lean = chance(-0.1f, 0.1f);
+        for (k = 0; k < 9; k++) p->base[k] = ring[k / 3 * 4 + k % 3];
+    }
+    return 1;
+}
+
+static void clear_props(void)
+{
+    static BYTE __attribute__((aligned(16))) step[0x1000];
+    BYTE *scene = props.count ? planet_scene() : NULL;
+    int k;
+    if (scene && scene == props.scene) {
+        step_in(step, scene);
+        for (k = 0; k < props.count; k++) if (props.prop[k].object) remove_piece(scene, props.prop[k].object);
+        step_out(step);
+    }
+    if (props.count) mega->log("cleared %d parts after %.1f s", props.count, props.time);
+    props.count = 0;
+    hide_looks();
+}
+/* The planet's or star's second to last moments get dressed up. Called inside its scene. Returns 1 when our own belts stand in for the planet. */
+static int dress(BYTE *scene, BYTE *planet, const float *ring)
+{
+    BYTE *like = *(BYTE **)(planet + 0x110);
+    DWORD start = GetTickCount();
+    int belts = 0;
+    props.count = 0;
+    memset(&props, 0, sizeof props);
+    memcpy(props.middle, ((float *(__thiscall *)(void *))AT(0x44b430))(planet), sizeof props.middle);
+    props.radius = ((float (__thiscall *)(void *))AT(0x44b500))(planet);
+    props.now = 1;
+    props.dice = rand();
+    props.scene = scene;
+    props.star = *(int *)(planet + PLANET_KIND) == 2;
+    props.hole = props.star && *(float *)(planet + AIR_COLOR + 8) > *(float *)(planet + AIR_COLOR) * 1.1f;     /* the big hot ones are blue */
+    bend_seed = rand() * 32768u + rand();
+    light_above = 0.002f;
+    if (!like || !(props.radius > 0) || !make_prop_looks()) return 0;
+    if (props.star) dress_star(like, (float *)(scene + 0x2e0));
+    else {
+        gas_colours(planet, props.tint);
+        belts = dress_gas(planet, like, ring);
+    }
+    colour_props(0);
+    mega->log("%d parts made in %lu ms%s", props.count, GetTickCount() - start, props.hole ? ", it leaves a black hole" : "");
+    return belts;
+}
+static void (*do_place_prop)(BYTE *, const float *) = place_object;
+
+/* The game moves its whole map when you arrive somewhere else, and then what's left here would be in the wrong place.
+ * So this keeps an eye on where another planet is. */
+static int map_moved(BYTE *scene)
+{
+    List *planets = scene ? objects(scene, TYPE_PLANET) : NULL;
+    BYTE *other = NULL;
+    unsigned i;
+    int k, moved = 0;
+    for (i = 0; planets && i < planets->count; i++) {
+        BYTE *planet = planets->items[i];
+        if (planet[0x1c] & 8 || planet == nova.star || *(int *)(planet + 0x70) == -1) continue;
+        if (planet == props.mark) {
+            for (k = 0; k < 3; k++) if (!(fabsf(((float *)(planet + 0xa0))[k] - props.mark_at[k]) < 0.5f)) moved = 1;
+            return moved;
+        }
+        if (!other) other = planet;
+    }
+    props.mark = other;                         /* the first look, or that planet is gone */
+    if (other) memcpy(props.mark_at, other + 0xa0, sizeof props.mark_at);
+    return 0;
+}
+
+static void run_props(float seconds)
+{
+    static BYTE __attribute__((aligned(16))) step[0x1000];
+    float __attribute__((aligned(16))) matrix[16];
+    BYTE *scene;
+    List *pieces;
+    unsigned i;
+    int k, left = 0;
+    if (!props.count || seconds <= 0) return;
+    props.time += seconds;
+    scene = planet_scene();
+    if (scene == props.scene && map_moved(scene)) { mega->log("the map moved"); clear_props(); return; }
+    pieces = scene ? objects(scene, TYPE_PIECE) : NULL;
+    for (k = 0; k < props.count; k++) {
+        Prop *p = &props.prop[k];
+        if (!p->object) continue;
+        for (i = 0; pieces && i < pieces->count && pieces->items[i] != p->object; i++) {}
+        if (scene != props.scene || !pieces || i == pieces->count) {
+            mega->log("the parts are gone after %.1f s", props.time);
+            props.count = 0;
+            hide_looks();
+            return;
+        }
+        if (props.time >= p->end) {
+            step_in(step, scene);
+            remove_piece(scene, p->object);
+            step_out(step);
+            p->object = NULL;
+            continue;
+        }
+        prop_matrix(p, k, props.time, (float *)(scene + 0x2e0), matrix);
+        do_place_prop(p->object, matrix);
+        left++;
+    }
+    if (!left) { mega->log("the last parts are gone"); props.count = 0; hide_looks(); return; }
+    colour_props(props.time);
+}
+
 /* Travelling moves what's left of the last planet along with you. */
 static void stop_breaking(void)
 {
     if (rock.going) { rock.going = 0; mega->flash(0); }
     clear_chunks();
+    clear_props();
 }
 
 /* Stands in for the game peeling off the skin. */
@@ -1833,6 +2503,21 @@ static void remove_rings(BYTE *scene, const char *planet)
     mega->log("no %s here, %u rings in all", name, rings ? rings->count : 0);
 }
 
+/* A burst of fire from the star's edge or the side you see, bigger and more often as it goes on. */
+static void star_flare(BYTE *scene, float size)
+{
+    static BYTE __attribute__((aligned(16))) step[0x1000];
+    float way[3], at[3], side = 0, along = nova.time / NOVA_BLAST;
+    int i;
+    do for (i = 0; i < 3; i++) way[i] = chance(-1, 1); while (!make_unit(way));
+    for (i = 0; i < 3; i++) side += way[i] * (nova.seen_from[i] - nova.middle[i]);
+    for (i = 0; i < 3; i++) at[i] = nova.middle[i] + (side < 0 ? -way[i] : way[i]) * nova.radius * size * 1.04f;
+    step_in(step, scene);
+    do_play(ERUPTION, at, nova.radius * (22 + 40 * along) * chance(0.7f, 1.4f), 3, 1 | 4);
+    step_out(step);
+    nova.next = nova.time + 0.5f - 0.42f * along;
+}
+
 /* Every frame of play. The star is looked up again each time, in case the game dropped it. */
 static void run_nova(float seconds)
 {
@@ -1862,8 +2547,13 @@ static void run_nova(float seconds)
             remove_object(scene, TYPE_PLANET, i);
             nova.star = NULL;
         } else {
-            resize(nova.star, nova.size * size);
-            for (c = 0; c < 3; c++) ((float *)(nova.star + AIR_COLOR))[c] = nova.color[c] * light;
+            static const float red[3] = {1, 0.35f, 0.15f};
+            float along = nova.time < NOVA_BLAST ? nova.time / NOVA_BLAST : 1;
+            props.now = size;
+            resize(nova.star, nova.size * (nova.belts ? 0.985f * belts_size(nova.time) + 0.001f : size));      /* our belts are around the planet then */
+            for (c = 0; c < 3; c++) ((float *)(nova.star + AIR_COLOR))[c] = nova.color[c] * light * (nova.kind == 2 ? 1 + (red[c] - 1) * along : 1);
+            if (nova.kind == 2 && nova.time < NOVA_BLAST - NOVA_FALL && nova.time >= nova.next) star_flare(scene, size);
+            if (nova.kind == 1 && nova.belts) for (; nova.layer < LAYERS && nova.time >= layer_goes[nova.layer]; nova.layer++) mega->log("layer %d goes", nova.layer + 1);
         }
     }
     mega->flash(white);
@@ -2166,7 +2856,7 @@ static void leave_free_mode(void)
     }
     effect_left = 0;
     if (rock.going) mega->flash(0);
-    nova.going = rock.going = chunks.count = 0;
+    nova.going = rock.going = chunks.count = props.count = 0;
     breaking_until = 0;
     charge = 0;
 }
@@ -2213,6 +2903,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     run_nova(seconds);
     run_rock(seconds);
     run_chunks(seconds);
+    run_props(seconds);
     do_jobs();
     run_push(player);
     watch_game(player, before);
