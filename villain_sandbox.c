@@ -1473,6 +1473,7 @@ static void frame(void)
 #define BLAST_FIRES   0x5c0a83          /* in the player's code: the call that sets up the simple blast */
 typedef void (__thiscall *SetUpFn)(BYTE *shot, const float *at, const float *way, void *owner, int kind, float size);
 static int told;
+static struct { int count; float way[9][3]; } volley;       /* where the last megatons went, for drawing them */
 const float *megaton_held;              /* the game's own count of how long the megaton was held */
 
 static void set_up_shot(BYTE *shot, const float *at, const float *way, void *owner, int kind, float size)
@@ -1538,6 +1539,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_set_up(BYTE *s
     memcpy(middle, way, sizeof middle);
     if (kind == 1 && (charge > PLANET_HOLD || (megaton_held && *megaton_held > PLANET_HOLD))) count = 1;
     own = (count - 1) / 2;
+    if (kind == 1) volley.count = 0;
     if (count == 1 || (kind != 0 && kind != 1) || GLOBAL(BYTE, FREE_MODE) != 1 || !make_unit(middle) || !sideways(middle, side)) {
         do_set_up_shot(shot, at, way, owner, kind, size);
         return;
@@ -1550,6 +1552,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_set_up(BYTE *s
         turn(turned, middle, side, -gap / 2);
         do_set_up_shot(shot, from, turned, owner, kind, size);
     }
+    if (kind == 1) memcpy(volley.way[volley.count++], shot + SHOT_WAY, sizeof turned);
     for (i = 0; i < count; i++) {
         BYTE *extra;
         if (i == own) continue;
@@ -1558,6 +1561,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_set_up(BYTE *s
         turn(turned, middle, side, (i - (count - 1) / 2.0f) * gap);
         do_set_up_shot(extra, from, turned, owner, kind, size);
         if (kind == 1) {
+            memcpy(volley.way[volley.count++], extra + SHOT_WAY, sizeof turned);
             extra[SHOT_BREAKER] = 0;
             extra_megatons[next_extra++ % COUNT(extra_megatons)] = *(int *)(extra + SHOT_NUMBER) + 1;
         }
@@ -1787,6 +1791,82 @@ static int connect_beams(void)
            change_call(0x54133b, BEAM_DRAW, my_draw_beam) && change_call(0x5413a7, BEAM_DRAW, my_draw_beam);
 }
 
+/* ------------------------------------------------------ more megaton balls
+ * The ball of light a megaton flies as isn't drawn by the shot. For its first second the
+ * player's drawing code (BALL_IN to BALL_OUT) draws one, going the way that was aimed. The
+ * mod runs that stretch once for each megaton, with that megaton's own direction in place. */
+#define BALL_IN     0x5418cd            /* cmp dword [esi+0xe0], 0 */
+#define BALL_OUT    0x541d3d            /* xorps xmm0, xmm0; jmp BALL_END */
+#define BALL_END    0x541d4a
+#define BALL_WAY    0xd04
+static struct { int running; float way[3]; DWORD size; BYTE frame[0x800]; } ball = {.running = -1};
+void *ball_go, *ball_end;
+
+__attribute__((cdecl, force_align_arg_pointer)) void balls_in(BYTE *player, BYTE *frame, BYTE *top)
+{
+    ball.running = -1;
+    if (volley.count < 2 || player != GLOBAL(BYTE *, PLAYER) || GLOBAL(BYTE, FREE_MODE) != 1 || top <= frame || top - frame > (int)sizeof ball.frame) return;
+    ball.running = 0;
+    ball.size = top - frame;
+    memcpy(ball.frame, frame, ball.size);
+    memcpy(ball.way, player + BALL_WAY, sizeof ball.way);
+    memcpy(player + BALL_WAY, volley.way[0], sizeof ball.way);
+}
+
+/* Returns 1 to go round again. */
+__attribute__((cdecl, force_align_arg_pointer)) int balls_out(BYTE *player, BYTE *frame)
+{
+    if (ball.running < 0) return 0;
+    if (++ball.running >= volley.count) {
+        ball.running = -1;
+        memcpy(player + BALL_WAY, ball.way, sizeof ball.way);
+        return 0;
+    }
+    memcpy(frame, ball.frame, ball.size);
+    memcpy(player + BALL_WAY, volley.way[ball.running], sizeof ball.way);
+    return 1;
+}
+
+__attribute__((naked)) void my_ball_in(void)
+{
+    __asm__("pushal\n\t"
+            "leal 32(%esp), %eax\n\t"
+            "pushl %ebp\n\t"
+            "pushl %eax\n\t"
+            "pushl %esi\n\t"
+            "call _balls_in\n\t"
+            "addl $12, %esp\n\t"
+            "popal\n\t"
+            "cmpl $0, 0xe0(%esi)\n\t"
+            "jmp *_ball_go");
+}
+
+__attribute__((naked)) void my_ball_out(void)
+{
+    __asm__("pushal\n\t"
+            "leal 32(%esp), %eax\n\t"
+            "pushl %eax\n\t"
+            "pushl %esi\n\t"
+            "call _balls_out\n\t"
+            "addl $8, %esp\n\t"
+            "testl %eax, %eax\n\t"
+            "popal\n\t"
+            "jnz 1f\n\t"
+            "xorps %xmm0, %xmm0\n\t"
+            "jmp *_ball_end\n"
+            "1:\tcmpl $0, 0xe0(%esi)\n\t"
+            "jmp *_ball_go");
+}
+
+static int connect_balls(void)
+{
+    static const BYTE in[] = {0x83, 0xbe, 0xe0, 0, 0, 0, 0}, out[] = {0x0f, 0x57, 0xc0, 0xeb, 0x08};
+    if (memcmp(AT(BALL_IN), in, sizeof in) || memcmp(AT(BALL_OUT), out, sizeof out)) return 0;
+    ball_go = AT(BALL_IN + sizeof in);
+    ball_end = AT(BALL_END);
+    return change_code(BALL_OUT, out, sizeof out, my_ball_out) && change_code(BALL_IN, in, sizeof in, my_ball_in);
+}
+
 static int right_game(void)
 {
     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
@@ -1854,6 +1934,7 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
     if (!connect_menu()) mega->log("Free Mode may stay locked until a menu is opened and closed");
     if (!connect_blast()) mega->log("multishot doesn't work for the blasts");
     if (!connect_beams()) mega->log("multishot doesn't work for heat vision");
+    if (!connect_balls()) mega->log("several megatons will look like one in the air");
     mega->on_frame(frame);
     return 1;
 }

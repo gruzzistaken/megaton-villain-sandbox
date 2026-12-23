@@ -56,6 +56,27 @@ static void test_blast(void)
   GLOBAL(BYTE,FREE_MODE)=0; fire3(0,ways[0]); CHECK(shot_sets==1);
   shots=0; spread=3; GLOBAL(BYTE,FREE_MODE)=mode; GLOBAL(BYTE*,CAMERA)=camera;
 }
+/* The same for the megaton's ball. */
+BYTE ball_player[0x1000]; static float ball_ways[20][3]; static int ball_runs, ball_dirty; int ball_flag; float ball_zero[4];
+__attribute__((cdecl,force_align_arg_pointer)) void t_ball(BYTE*p,int*frame) { memcpy(ball_ways[ball_runs],p+BALL_WAY,12); if(frame[3]!=0x1234) ball_dirty++; frame[3]=ball_runs; ball_runs++; }
+__attribute__((naked)) void t_ball_go(void) { __asm__("sete _ball_flag\n\tmovl %esp,%eax\n\tpushl %eax\n\tpushl %esi\n\tcall _t_ball\n\taddl $8,%esp\n\tjmp _my_ball_out"); }
+__attribute__((naked)) void t_ball_end(void) { __asm__("movups %xmm0,_ball_zero\n\tmovl %ebp,%esp\n\tpopl %edi\n\tpopl %esi\n\tpopl %ebx\n\tpopl %ebp\n\tret"); }
+__attribute__((naked)) void t_ball_run(void) { __asm__("pushl %ebp\n\tpushl %ebx\n\tpushl %esi\n\tpushl %edi\n\tmovl %esp,%ebp\n\tsubl $0x330,%esp\n\tmovl $0x1234,12(%esp)\n\tmovl $_ball_player,%esi\n\tjmp _my_ball_in"); }
+static void test_balls(void)
+{
+  int n,k,j,want; BYTE mode=GLOBAL(BYTE,FREE_MODE),*was=GLOBAL(BYTE*,PLAYER),*camera=GLOBAL(BYTE*,CAMERA); void*go,*end; float way[3]={0,0,1},side[3];
+  CHECK(connect_balls()); CHECK(!connect_balls()); CHECK(ball_go==AT(0x5418d4)&&ball_end==AT(0x541d4a)); CHECK(*AT(BALL_IN)==0xe9&&*AT(BALL_OUT)==0xe9&&AT(BALL_IN)+5+*(int*)AT(BALL_IN+1)==(BYTE*)my_ball_in&&AT(BALL_OUT)+5+*(int*)AT(BALL_OUT+1)==(BYTE*)my_ball_out);
+  go=ball_go; end=ball_end; ball_go=t_ball_go; ball_end=t_ball_end; do_set_up_shot=t_set_up; do_new_shot=t_new_shot; GLOBAL(BYTE,FREE_MODE)=1; GLOBAL(BYTE*,PLAYER)=ball_player; GLOBAL(BYTE*,CAMERA)=NULL; spread=4; charge=3; sideways(way,side); memcpy(ball_player+BALL_WAY,way,12);
+  for(n=0;n<COUNT(shot_counts);n++) {
+    want=shot_counts[n]; shots=n; fire3(1,way); CHECK(shot_sets==want);
+    for(k=0;k<2;k++) { ball_runs=ball_dirty=0; ball_zero[0]=5; *(int*)(ball_player+0xe0)=k; t_ball_run(); CHECK(ball_runs==want&&!ball_dirty&&ball_flag==!k&&ball_zero[0]==0&&ball.running==-1&&!memcmp(ball_player+BALL_WAY,way,12)); }
+    if(want>1) for(k=0;k<want;k++) { int hits=0; for(j=0;j<want;j++) hits+=!memcmp(ball_ways[j],shots3[k]+SHOT_WAY,12); CHECK(hits==1); }      /* one ball along each megaton */
+  }
+  fire3(0,way); ball_runs=0; t_ball_run(); CHECK(ball_runs==9);                         /* a simple blast changes nothing for them */
+  GLOBAL(BYTE,FREE_MODE)=0; ball_runs=0; t_ball_run(); CHECK(ball_runs==1); GLOBAL(BYTE,FREE_MODE)=1;
+  charge=31; fire3(1,way); ball_runs=0; t_ball_run(); CHECK(ball_runs==1);              /* a planet breaker is one */
+  shots=0; spread=3; charge=0; memset(extra_megatons,0,sizeof extra_megatons); ball_go=go; ball_end=end; GLOBAL(BYTE,FREE_MODE)=mode; GLOBAL(BYTE*,PLAYER)=was; GLOBAL(BYTE*,CAMERA)=camera;
+}
 /* A stand-in for the game's heat ray code: my_beam_in, a block that notes what it sees and scribbles over its frame, my_beam_out. */
 BYTE ray_player[0x1000]; static float ray_ways[20][3]; static int ray_runs, ray_seen[20], ray_dirty; int ray_flag;
 __attribute__((cdecl,force_align_arg_pointer)) void t_ray(BYTE*p,int*frame) { memcpy(ray_ways[ray_runs],p+BEAM_WAY,12); ray_seen[ray_runs]=*(int*)(p+0x914); (*(int*)(p+0x914))++; *(int*)(p+TRAIL_ON)=100+ray_runs; *(int*)(p+0x968)=1; ((float*)(p+0x97c))[0]=ray_runs; *(float*)(p+BEAM_TIMES)+=1; if(frame[3]!=0x1234) ray_dirty++; frame[3]=ray_runs; ray_runs++; }
@@ -87,7 +108,7 @@ static void test_beams(void)
   shots=0; spread=3; beam.player=NULL; beam_go=go; beam_end=end; do_draw_beam=(DrawBeamFn)AT(BEAM_DRAW); GLOBAL(BYTE,FREE_MODE)=mode; GLOBAL(BYTE*,PLAYER)=was;
 }
 int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_game(v[1])){puts("could not map the game");return 1;} printf("game code mapped at %p\n",base); mega=&t_api;
-  CHECK(right_game()); test_blast(); test_beams();
+  CHECK(right_game()); test_blast(); test_beams(); test_balls();
   /* the reader, with the game's code */
   { Reader r={{(char*)AT(EMPTY_TEXT),1,1},NULL,0,-1}; const char*s="  // note\n  CScriptX { }"; 
     ((void(__thiscall*)(Reader*,const char*,unsigned,const char*))AT(0x82f9b0))(&r,s,strlen(s),NULL); CHECK(r.length==strlen(s)); CHECK(r.position==0); CHECK(r.data&&!strcmp(r.data,s));
