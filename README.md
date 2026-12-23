@@ -1,6 +1,6 @@
 # Villain Sandbox for Megaton Rainfall
 
-A free-roam mod for Megaton Rainfall. Travel to any city or planet, change your powers' cooldowns, spawn enemies, and blow up whole planets and the Sun. It comes with MegaLoader, a small mod loader made for it.
+A free-roam mod for Megaton Rainfall. Travel to any city or planet, change your powers' cooldowns, spawn enemies, and blow up whole planets and the Sun. The download includes [MegaLoader](https://github.com/gruzzistaken/megaloader), the mod loader it runs on.
 
 ![Saturn seen from space, right after travelling to it](docs/saturn.jpg)
 
@@ -55,7 +55,7 @@ W64DEVKIT=/path/to/w64devkit sh build.sh
 
 `sh build.sh test` also runs the tests. They need your own copy of the game: set `GAME_EXE` to its `MegatonRainfall.exe`.
 
-To write your own mod for MegaLoader, start from `first_mod.c` and `megaloader.h`.
+This builds the mod only. The loader, and how to write your own mod for it, are in the [MegaLoader](https://github.com/gruzzistaken/megaloader) repository.
 
 ---
 
