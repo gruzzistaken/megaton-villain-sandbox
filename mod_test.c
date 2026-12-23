@@ -31,8 +31,27 @@ static int far_breaks; static int fake_break(BYTE*p){ (void)p; far_breaks++; ret
 static void __thiscall fake_shot(BYTE*s,float d){ float*a=(float*)(s+SHOT_AT),*w=(float*)(s+SHOT_WAY); int i; for(i=0;i<3;i++)a[i]+=w[i]*25000*d; *(float*)(s+SHOT_GONE)+=25000*d; if(shot_ends&&a[1]<=0){ s[SHOT_LANDED]=1; if(shot_ends==2)*(float*)(subs+BLAST_ENDS)=*(float*)(game_app+GAME_TIME)+21.5f; } }
 static void fire(BYTE*s,int n,float held,float y){ float*w=(float*)(s+SHOT_WAY); memset(s,0,0x280); *(int*)(s+SHOT_KIND)=1; *(int*)(s+SHOT_NUMBER)=n; *(float*)(s+SHOT_AT+4)=4557; w[0]=.6f; w[1]=y; *(float*)(s+SHOT_SPEED)=25000; *(float*)(s+SHOT_RANGE)=50000; charge=held; for(n=0;n<200&&!s[SHOT_LANDED]&&!(s[0x1c]&8);n++)my_shot_update(s,NULL,1/60.f); }
 static void __thiscall fake_player(BYTE*p,float d){ (void)p;(void)d; }
+static int shot_sets, shot_news; static BYTE shots3[9][0x280], cam3[0x300]; static float shot_ats[9][3];
+static void t_set_up(BYTE*s,const float*at,const float*way,void*owner,int kind,float size) { CHECK(owner==cam3&&size==.05f&&(kind==0||kind==1)&&shot_sets<9); memcpy(shot_ats[shot_sets],at,12); memcpy(s+SHOT_WAY,way,12); make_unit((float*)(s+SHOT_WAY)); shot_sets++; }
+static BYTE*t_new_shot(void) { return shots3[++shot_news]; }
+static void fire3(int kind,const float*way) { static const float at[3]={1,2,3}; shot_sets=shot_news=0; ((SetUpFn)(void*)(AT(BLAST_FIRES)+5+*(int*)AT(BLAST_FIRES+1)))(shots3[0],at,way,cam3,kind,.05f); }
+static void test_blast(void)
+{
+  static const float ways[][3]={{0,0,1},{3,4,0},{0,-1,0},{.1f,.99f,.1f},{-1,-1,-1}}; int i,c,n,g,k,j; BYTE mode=GLOBAL(BYTE,FREE_MODE); BYTE*camera=GLOBAL(BYTE*,CAMERA);
+  CHECK(connect_blast()); CHECK(!connect_blast()); do_set_up_shot=t_set_up; do_new_shot=t_new_shot; GLOBAL(BYTE,FREE_MODE)=1;
+  *(float*)(cam3+0x1d0)=.6f; *(float*)(cam3+0x1d8)=.8f;
+  for(n=0;n<COUNT(shot_counts);n++) for(g=0;g<COUNT(spreads);g++) for(c=0;c<2;c++) for(i=0;i<5;i++) {
+    int want=shot_counts[n]; float mid[3],side[3],angles[9]; shots=n; spread=g; GLOBAL(BYTE*,CAMERA)=c?cam3:NULL;
+    fire3(0,ways[i]); CHECK(shot_sets==want&&shot_news==want-1);
+    memcpy(mid,ways[i],12); make_unit(mid); sideways(mid,side);
+    for(k=0;k<want;k++) { float*w=(float*)(shots3[k]+SHOT_WAY); float a=atan2f(dot(w,side),dot(w,mid))*57.29578f; CHECK(!memcmp(shot_ats[k],shot_ats[0],12)); for(j=k;j>0&&angles[j-1]>a;j--) angles[j]=angles[j-1]; angles[j]=a; }
+    for(k=0;k<want;k++) CHECK(fabsf(angles[k]-(k-(want-1)/2.f)*spreads[g])<.05f);      /* evenly spaced, the same on both sides */
+  }
+  fire3(1,ways[0]); CHECK(shot_sets==1); GLOBAL(BYTE,FREE_MODE)=0; fire3(0,ways[0]); CHECK(shot_sets==1);
+  shots=0; spread=3; GLOBAL(BYTE,FREE_MODE)=mode; GLOBAL(BYTE*,CAMERA)=camera;
+}
 int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_game(v[1])){puts("could not map the game");return 1;} printf("game code mapped at %p\n",base); mega=&t_api;
-  CHECK(right_game());
+  CHECK(right_game()); test_blast();
   /* the reader, with the game's code */
   { Reader r={{(char*)AT(EMPTY_TEXT),1,1},NULL,0,-1}; const char*s="  // note\n  CScriptX { }"; 
     ((void(__thiscall*)(Reader*,const char*,unsigned,const char*))AT(0x82f9b0))(&r,s,strlen(s),NULL); CHECK(r.length==strlen(s)); CHECK(r.position==0); CHECK(r.data&&!strcmp(r.data,s));
@@ -120,6 +139,8 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
   last_update=GetTickCount(); frame(); CHECK(!hid[PAD8]); GLOBAL(BYTE,FREE_MODE)=1; frame(); CHECK(hid[PAD8]&&hid[PAD0]);
   CHECK(!shown[0]); tap(PAD0); CHECK(strstr(shown,"VILLAIN SANDBOX")); tap(PAD9); CHECK(strstr(shown,"< Shooter >  (2/19)")); tap(PAD7); tap(PAD7); CHECK(strstr(shown,"Mothership")); CHECK(hid[UP]&&hid[LEFT]&&!hid[0x11]); CHECK(strstr(shown,">  Megaton charge speed:  < x1 >  (normal)")); tap(RIGHT); CHECK(strstr(shown,"speed:  < x2 >")); for(i=0;i<20;i++)tap(RIGHT); CHECK(strstr(shown,"< x50 >")); for(i=0;i<20;i++)tap(LEFT); CHECK(strstr(shown,"< x0.25 >"));
   tap(DOWN); tap(LEFT); CHECK(strstr(shown,">  Megaton cooldown:  < 20 s >")&&strstr(shown,"    Heat vision cooldown:  < 45 s >  (normal)")); tap(DOWN); tap(LEFT); tap(LEFT); CHECK(strstr(shown,">  Heat vision cooldown:  < 10 s >")&&strstr(shown,"Megaton cooldown:  < 20 s >")); tap(DOWN); tap(RIGHT); CHECK(strstr(shown,">  Paralyze cooldown:  < 90 s >"));
+  tap(DOWN); CHECK(strstr(shown,">  Multishot:  < 1 >  (normal)")); tap(LEFT); CHECK(shots==0); tap(RIGHT); CHECK(strstr(shown,">  Multishot:  < 2 >\n")); for(i=0;i<9;i++) tap(RIGHT); CHECK(strstr(shown,"Multishot:  < 9 >"));
+  tap(DOWN); CHECK(strstr(shown,">  Multishot spread:  < 5 degrees >")); tap(RIGHT); CHECK(strstr(shown,"spread:  < 10 degrees >")); for(i=0;i<9;i++) tap(LEFT); CHECK(strstr(shown,"spread:  < 1 degree >")); shots=0; spread=3;
   tap(DOWN); tap(RIGHT); CHECK(strstr(shown,">  Enemy:  < ")&&strstr(shown,"(1/19)")); tap(LEFT); CHECK(strstr(shown,"(19/19)")); tap(DOWN); CHECK(row==ROW_SPEED); tap(UP); CHECK(row==ROW_ENEMY); { int s=speed; tap(0x40); tap(0x3D); CHECK(s==speed&&reload[0]==5); }
   puts(shown); tap(PAD0); message_until=0; frame(); CHECK(!shown[0]); CHECK(!hid[UP]&&!hid[LEFT]); { int s=speed,q=row; tap(RIGHT); tap(DOWN); CHECK(s==speed&&q==row); }
   tap(PAD8); CHECK(want_spawn==1); tap(PAD5); CHECK(want_spawn==5); tap(KEY_K); CHECK(want_clear==1); want_spawn=want_clear=0;

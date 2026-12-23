@@ -177,7 +177,11 @@ enum { PAD0 = 0x52, PAD_DOT = 0x53, PAD7 = 0x47, PAD8 = 0x48, PAD9 = 0x49, PAD5 
        UP = 0xC8, DOWN = 0xD0, LEFT = 0xCB, RIGHT = 0xCD, ENTER = 0x1C, PAD_ENTER = 0x9C, BACKSPACE = 0x0E };
 static const BYTE own_keys[] = {PAD0, PAD_DOT, PAD7, PAD8, PAD9, PAD5, KEY_K};
 static const BYTE menu_keys[] = {UP, DOWN, LEFT, RIGHT};     /* the mod's only while its menu is open */
-enum { ROW_SPEED, ROW_RELOADS, ROW_ENEMY = ROW_RELOADS + COUNT(powers), ROWS };
+enum { ROW_SPEED, ROW_RELOADS, ROW_SHOTS = ROW_RELOADS + COUNT(powers), ROW_SPREAD, ROW_ENEMY, ROWS };
+/* The simple blast: how many shots at once, and the degrees between two of them. */
+static const int shot_counts[] = {1, 2, 3, 4, 5, 7, 9};
+static const float spreads[] = {1, 2, 3, 5, 10, 15, 20, 30};
+static int shots, spread = 3;
 static int row;
 
 /* ----------------------------------------------------------------- cities */
@@ -1270,6 +1274,8 @@ static void draw(int playing)
         ADD("%sMegaton charge speed:  < x%g >%s\n", ARROW(ROW_SPEED), speeds[speed], speeds[speed] == 1 ? "  (normal)" : "");
         for (i = 0; i < COUNT(powers); i++)
             ADD("%s%s cooldown:  < %g s >%s\n", ARROW(ROW_RELOADS + i), powers[i], reloads[reload[i]], reloads[reload[i]] == 45 ? "  (normal)" : "");
+        ADD("%sMultishot:  < %d >%s\n", ARROW(ROW_SHOTS), shot_counts[shots], shots ? "" : "  (normal)");
+        ADD("%sMultishot spread:  < %g degree%s >\n", ARROW(ROW_SPREAD), spreads[spread], spreads[spread] == 1 ? "" : "s");
         ADD("%sEnemy:  < %s >  (%d/%d)\n\n", ARROW(ROW_ENEMY), enemies[enemy].name, enemy + 1, COUNT(enemies));
 #undef ARROW
         ADD("Up / Down: select     Left / Right: change\n");
@@ -1331,6 +1337,12 @@ static int menu_arrows(void)
     if (row == ROW_SPEED) {
         speed = step(speed, by, COUNT(speeds));
         mega->log("megaton charge speed x%g", speeds[speed]);
+    } else if (row == ROW_SHOTS) {
+        shots = step(shots, by, COUNT(shot_counts));
+        mega->log("multishot %d", shot_counts[shots]);
+    } else if (row == ROW_SPREAD) {
+        spread = step(spread, by, COUNT(spreads));
+        mega->log("multishot spread %g degrees", spreads[spread]);
     } else {
         int i = row - ROW_RELOADS;
         reload[i] = step(reload[i], by, COUNT(reloads));
@@ -1391,6 +1403,117 @@ static void frame(void)
 }
 
 /* ------------------------------------------------------------------ start */
+/* ------------------------------------------------------------ multishot
+ * The game makes one shot object per simple blast and sets it up with a position and
+ * a direction. The mod steps in at that one call and makes more the same way, evenly
+ * spaced in a level row. With an odd number the game's own shot is the middle one;
+ * with an even number there is none in the middle, so that one is turned as well.
+ * The megaton is fired from other code, so it isn't changed. */
+#define CAMERA        0xa9ce48          /* its matrix: +0x1d0 right, +0x1e0 up, +0x1f0 forward, +0x200 where it is */
+#define TYPE_SHOT     0xa737a4
+#define NEW_OBJECT    0x44c670          /* cdecl(type) */
+#define ADD_OBJECT    0x4740b0          /* thiscall(scene, object) */
+#define SET_UP_SHOT   0x6de5f0          /* thiscall(shot, at, way, owner, kind, size) */
+#define BLAST_FIRES   0x5c0a83          /* in the player's code: the call that sets up the simple blast */
+typedef void (__thiscall *SetUpFn)(BYTE *shot, const float *at, const float *way, void *owner, int kind, float size);
+static int told;
+
+static void set_up_shot(BYTE *shot, const float *at, const float *way, void *owner, int kind, float size)
+{
+    ((SetUpFn)AT(SET_UP_SHOT))(shot, at, way, owner, kind, size);
+}
+static BYTE *new_shot(void)
+{
+    BYTE *shot = ((BYTE *(*)(int))AT(NEW_OBJECT))(GLOBAL(int, TYPE_SHOT));
+    if (shot) ((void (__thiscall *)(void *, void *))AT(ADD_OBJECT))(GLOBAL(void *, CURRENT_SCENE), shot);
+    return shot;
+}
+/* tests replace these */
+static void (*do_set_up_shot)(BYTE *, const float *, const float *, void *, int, float) = set_up_shot;
+static BYTE *(*do_new_shot)(void) = new_shot;
+
+static float dot(const float *a, const float *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+static void cross(float *out, const float *a, const float *b)
+{
+    out[0] = a[1] * b[2] - a[2] * b[1];
+    out[1] = a[2] * b[0] - a[0] * b[2];
+    out[2] = a[0] * b[1] - a[1] * b[0];
+}
+static int make_unit(float *v)
+{
+    float size = sqrtf(dot(v, v));
+    int i;
+    if (!(size > 1e-4f && size < 1e6f)) return 0;
+    for (i = 0; i < 3; i++) v[i] /= size;
+    return 1;
+}
+
+/* What is sideways on the screen for a shot that goes this way (a unit direction). */
+static int sideways(const float *way, float *side)
+{
+    static const float up[3] = {0, 1, 0}, ahead[3] = {0, 0, 1};
+    const BYTE *camera = GLOBAL(const BYTE *, CAMERA);
+    float along;
+    int i;
+    if (camera) {
+        memcpy(side, camera + 0x1d0, 12);
+        if (make_unit(side) && fabsf(along = dot(side, way)) < 0.5f) {
+            for (i = 0; i < 3; i++) side[i] -= along * way[i];
+            return make_unit(side);
+        }
+    }
+    cross(side, fabsf(way[1]) < 0.95f ? up : ahead, way);
+    return make_unit(side);
+}
+
+static void turn(float *out, const float *way, const float *side, float degrees)
+{
+    int i;
+    for (i = 0; i < 3; i++) out[i] = way[i] * cosf(degrees * 0.01745329f) + side[i] * sinf(degrees * 0.01745329f);
+}
+
+static void __attribute__((fastcall, force_align_arg_pointer)) my_set_up(BYTE *shot, void *unused, const float *at, const float *way, void *owner, int kind, float size)
+{
+    float from[3], middle[3], side[3], turned[3], gap = spreads[spread];
+    int count = shot_counts[shots], own = (count - 1) / 2, i;
+    (void)unused;
+    memcpy(from, at, sizeof from);
+    memcpy(middle, way, sizeof middle);
+    if (count == 1 || kind != 0 || GLOBAL(BYTE, FREE_MODE) != 1 || !make_unit(middle) || !sideways(middle, side)) {
+        do_set_up_shot(shot, at, way, owner, kind, size);
+        return;
+    }
+    if (count & 1) {
+        do_set_up_shot(shot, at, way, owner, kind, size);
+        memcpy(middle, shot + SHOT_WAY, sizeof middle);     /* after the game's own aim help */
+        if (!make_unit(middle) || !sideways(middle, side)) return;
+    } else {
+        turn(turned, middle, side, -gap / 2);
+        do_set_up_shot(shot, from, turned, owner, kind, size);
+    }
+    for (i = 0; i < count; i++) {
+        BYTE *extra;
+        if (i == own) continue;
+        extra = do_new_shot();
+        if (!extra) return;
+        turn(turned, middle, side, (i - (count - 1) / 2.0f) * gap);
+        do_set_up_shot(extra, from, turned, owner, kind, size);
+    }
+    if (told < 20) { told++; mega->log("multishot: %d shots, %g degrees apart", count, gap); }
+}
+
+static int connect_blast(void)
+{
+    BYTE *call = AT(BLAST_FIRES);
+    DWORD old;
+    if (call[0] != 0xe8 || call + 5 + *(int *)(call + 1) != AT(SET_UP_SHOT)) return 0;
+    if (!VirtualProtect(call, 5, PAGE_EXECUTE_READWRITE, &old)) return 0;
+    *(int *)(call + 1) = (int)((BYTE *)my_set_up - (call + 5));
+    VirtualProtect(call, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), call, 5);
+    return 1;
+}
+
 static int right_game(void)
 {
     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
@@ -1456,6 +1579,7 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
         VirtualProtect(slot, sizeof *slot, old, &old);
     }
     if (!connect_menu()) mega->log("Free Mode may stay locked until a menu is opened and closed");
+    if (!connect_blast()) mega->log("the simple blast can't be changed");
     mega->on_frame(frame);
     return 1;
 }
