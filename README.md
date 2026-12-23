@@ -36,7 +36,7 @@ The menu sets the megaton's charge speed, the cooldown of each power, how many s
 2. Hold the megaton until "Planet breaker ready" shows. A higher charge speed makes this quicker.
 3. Aim at the planet and let go.
 
-The mod moves you back until you can see all of it. Rocky planets and moons break apart, gas planets collapse and burst into a ring, and stars go supernova. This works in every star system, not only ours. Black holes and neutron stars can't be broken.
+The mod moves you back until you can see all of it. Rocky planets and moons crack open and break into big glowing chunks, gas planets collapse and burst into a ring, and stars go supernova. This works in every star system, not only ours. Black holes and neutron stars can't be broken.
 
 The picker lists the planets and moons of our solar system. To reach other star systems, fly there.
 
