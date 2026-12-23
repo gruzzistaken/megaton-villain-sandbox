@@ -112,21 +112,27 @@ static void fake_cool(float t){ (void)t; }
 static int placed; static void fake_place_chunk(Chunk*k,const float*m){ CHECK(k->object&&m[15]==1); placed++; }
 /* The cutter, on a ball of our own: every chunk is closed, and together they fill the ball. */
 static void heap_sum(const Heap*h,double*room,double*open){ unsigned i; int k; for(i=0;i<h->count;i+=3){ const float*a=h->corner[i].at,*b=h->corner[i+1].at,*c=h->corner[i+2].at; for(k=0;k<3;k++){ int x=(k+1)%3,y=(k+2)%3; double n=(b[x]-a[x])*(double)(c[y]-a[y])-(b[y]-a[y])*(double)(c[x]-a[x]); open[k]+=n/2; *room+=a[k]*n/6; } for(k=0;k<3;k++){ float f=dot(h->corner[i+k].face,h->corner[i+k].face); if(!(f>.9f&&f<1.1f)||!(dot(h->corner[i+k].at,h->corner[i+k].at)<4.3f)) fails++; } } }
-#define NEAR(a,b) (fabs((a)-(b))<1e-3)
+#define CLOSE_TO(a,b) (fabs((a)-(b))<1e-3)
 static void test_cutter(void)
 {
     { Heap h={0}; double room=0,open[3]={0}; CHECK(make_core(&h,1)); heap_sum(&h,&room,open); CHECK(room>4.1&&room<4.2&&fabs(open[0])+fabs(open[1])+fabs(open[2])<.01); free(h.corner); }
-    { Chunk k={0}; float __attribute__((aligned(16))) one[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1},m[16]; k.core=1; k.axis[0]=1; k.way[0]=1; k.speed=.5f; chunk_matrix(&k,5,1,one,m); CHECK(m[0]>1.05f&&m[0]<1.134f&&m[12]==0); chunk_matrix(&k,NOVA_BLAST+.3f,1,one,m); CHECK(NEAR(m[0],.001f)&&m[12]==0); }
-    enum{ROWS=60,COLS=120}; static float at[(ROWS+1)*(COLS+1)*3]; static DWORD facing[(ROWS+1)*(COLS+1)],uv[(ROWS+1)*(COLS+1)]; static unsigned index[ROWS*COLS*6]; static Chunkful into[CHUNKS];
+    { Chunk k={0}; float __attribute__((aligned(16))) one[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1},m[16]; k.core=1; k.axis[0]=1; k.way[0]=1; k.speed=.5f; chunk_matrix(&k,5,1,one,m); CHECK(m[0]>1.05f&&m[0]<1.134f&&m[12]==0); chunk_matrix(&k,NOVA_BLAST+.3f,1,one,m); CHECK(CLOSE_TO(m[0],.001f)&&m[12]==0); }
+    enum{ROWS=60,COLS=120}; static float at[(ROWS+1)*(COLS+1)*3]; static DWORD facing[(ROWS+1)*(COLS+1)],uv[(ROWS+1)*(COLS+1)]; static unsigned index[ROWS*COLS*6]; static Chunkful into[PIECES]; static Plan plan;
     Ball b={at,facing,uv,index,(ROWS+1)*(COLS+1),0,2,{0}}; int r,s,i,k,round; float v; unsigned n;
     for(i=0x420;i<0x7800;i++) if(float_to_half(half_to_float(i))!=(unsigned)i) fails++; CHECK(float_to_half(-1)==0xbc00&&float_to_half(.5f)==0x3800);
     for(r=0;r<=ROWS;r++) for(s=0;s<=COLS;s++){ float a=3.14159265f*r/ROWS,t=6.2831853f*(s%COLS)/COLS,p[3]; n=r*(COLS+1)+s; p[0]=sinf(a)*cosf(t); p[1]=r==0||r==ROWS?cosf(a):cosf(a); p[2]=-sinf(a)*sinf(t); if(r==0||r==ROWS) p[0]=p[2]=0; facing[n]=pack_way(p); for(k=0;k<3;k++) at[n*3+k]=p[k]*2; uv[n]=float_to_half((float)s/COLS)|float_to_half((float)r/ROWS)<<16; }
     for(r=0;r<ROWS;r++) for(s=0;s<COLS;s++){ unsigned a=r*(COLS+1)+s,q[6]={a,a+COLS+1,a+COLS+2,a,a+COLS+2,a+1}; memcpy(index+b.corners,q,sizeof q); b.corners+=6; }
     b.end[0]=b.corners/2/3*3; b.end[1]=b.corners;
-    for(round=0;round<4;round++){ double all=0; unsigned corners=0,hot=0; DWORD took=GetTickCount(); srand(round*77+1); CHECK(cut_ball(&b,2,CHUNKS,into)); took=GetTickCount()-took; v=9;
-        for(i=0;i<CHUNKS;i++){ double room=0,open[3]={0}; heap_sum(&into[i].ground[0],&room,open); heap_sum(&into[i].ground[1],&room,open); heap_sum(&into[i].rock,&room,open); for(k=0;k<GLOWS;k++){ heap_sum(&into[i].hot[k],&room,open); hot+=into[i].hot[k].count; }
-            if(!(room>.01&&fabs(open[0])+fabs(open[1])+fabs(open[2])<.05)) { printf("chunk %d room %.3f open %.3f %.3f %.3f\n",i,room,open[0],open[1],open[2]); fails++; } all+=room; if(room<v) v=room; corners+=into[i].rock.count+into[i].ground[0].count+into[i].ground[1].count; CHECK(into[i].rock.count+into[i].ground[0].count<65000); }
-        printf("cutter: %u ms, room %.2f of %.2f, smallest %.3f, %u corners, %u hot\n",(unsigned)took,all,4.18879*8,v,corners,hot); CHECK(fabs(all-4.18879*8)<.4&&hot>100&&took<1000); drop_chunkfuls(into,CHUNKS); }
+    for(round=0;round<4;round++){ double all=0; unsigned corners=0,hot=0; DWORD took=GetTickCount(); srand(round*77+1); CHECK(cut_ball(&b,2,&plan,into)); took=GetTickCount()-took; v=9;
+        CHECK(plan.first[CHUNKS]>CHUNKS*3/2&&plan.first[CHUNKS]<=PIECES); for(i=0;i<CHUNKS;i++) CHECK(plan.first[i+1]>plan.first[i]&&plan.first[i+1]-plan.first[i]<=SPLITS);
+        for(i=0;i<plan.first[CHUNKS];i++){ double room=0,open[3]={0}; heap_sum(&into[i].ground[0],&room,open); heap_sum(&into[i].ground[1],&room,open); heap_sum(&into[i].rock,&room,open); for(k=0;k<GLOWS;k++){ heap_sum(&into[i].hot[k],&room,open); hot+=into[i].hot[k].count; }
+            if(!(room>.001&&fabs(open[0])+fabs(open[1])+fabs(open[2])<.05)) { printf("chunk %d room %.3f open %.3f %.3f %.3f\n",i,room,open[0],open[1],open[2]); fails++; } all+=room; if(room<v) v=room; corners+=into[i].rock.count+into[i].ground[0].count+into[i].ground[1].count; CHECK(into[i].rock.count+into[i].ground[0].count<65000); }
+        printf("cutter: %d pieces, %u ms, room %.2f of %.2f, smallest %.3f, %u corners, %u hot\n",plan.first[CHUNKS],(unsigned)took,all,4.18879*8,v,corners,hot); CHECK(fabs(all-4.18879*8)<.4&&hot>100&&took<1000); drop_chunkfuls(into,plan.first[CHUNKS]); }
+    /* the split: no jump in place or speed, then the two pieces drift apart */
+    { Chunk k[2]; float __attribute__((aligned(16))) one[16]={2,0,0,0,0,2,0,0,0,0,2,0,5,6,7,1},m[16]; float mid[3]={.5f,0,0},at[4][2][3],t[4],d[2]; int j; plan_chunk(&k[0],mid,1,2); CHECK(k[0].split>NOVA_BLAST+1); k[0].axis[0]=k[0].axis[1]=0; k[0].axis[2]=1; k[1]=k[0]; for(i=0;i<2;i++){ k[i].own[0]=.5f; k[i].own[1]=i?.2f:-.2f; k[i].own[2]=0; k[i].leave[0]=k[i].leave[2]=0; k[i].leave[1]=i?.05f:-.05f; k[i].twist=0; }
+      t[0]=k[0].split-.01f; t[1]=k[0].split; t[2]=t[1]+.01f; t[3]=t[1]+4; for(j=0;j<4;j++) for(i=0;i<2;i++){ chunk_matrix(&k[i],t[j],1,one,m); for(n=0;n<3;n++) at[j][i][n]=k[i].own[0]*m[n]+k[i].own[1]*m[4+n]+k[i].own[2]*m[8+n]+m[12+n]; }
+      for(i=0;i<2;i++) for(n=0;n<3;n++) CHECK(fabsf((at[2][i][n]-at[1][i][n])-(at[1][i][n]-at[0][i][n]))<.0015f);
+      for(j=0;j<2;j++){ float v[3]; for(n=0;n<3;n++) v[n]=at[j?3:0][1][n]-at[j?3:0][0][n]; d[j]=sqrtf(dot(v,v)); } CHECK(CLOSE_TO(d[0],.8)&&d[1]>1.5f); }
 }
 
 int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_game(v[1])){puts("could not map the game");return 1;} printf("game code mapped at %p\n",base); mega=&t_api;

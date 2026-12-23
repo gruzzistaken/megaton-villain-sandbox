@@ -481,6 +481,7 @@ static int tidy_groups(void)
     return cut;
 }
 
+static void stop_breaking(void);
 static void do_jobs_once(void)
 {
     DWORD now = GetTickCount();
@@ -501,6 +502,7 @@ static void do_jobs_once(void)
         }
         if (ready) {
             mega->log("going to %s", city);
+            stop_breaking();
             run_commands(text);
             mega->log("travel done");
         } else {
@@ -998,8 +1000,12 @@ static void run_rock(float seconds)
 #define SKIN_PEELS       0x7268fd
 #define CHUNKS           26
 #define CHUNKS_END       45.0f
-typedef struct { BYTE *object; float middle[3], way[3], axis[3], speed, spin; int core; } Chunk;
-static struct { int count; float time, size; BYTE *scene; float __attribute__((aligned(16))) matrix[16]; Chunk chunk[CHUNKS + 1]; } chunks;
+#define SPLITS           4              /* a big chunk splits again on its way, into this many at most */
+#define PIECES           (CHUNKS * 3)
+/* middle, way, axis, speed and spin are the big chunk's. The rest is for after the split: when, the piece's
+ * own middle, how fast it leaves the others, and how much faster or slower it turns than before. */
+typedef struct { BYTE *object; float middle[3], way[3], axis[3], speed, spin; int core, leader; float split, own[3], leave[3], twist; } Chunk;
+static struct { int count; float time, size; BYTE *scene; float __attribute__((aligned(16))) matrix[16]; Chunk chunk[PIECES + 1]; } chunks;
 
 static int chunks_going(void) { return chunks.count > 0; }
 
@@ -1023,23 +1029,50 @@ static float chunk_turn(float time, float spin)
     return after <= 0 ? 0.1f * spin * along * along : spin * (0.1f + after);
 }
 
-/* The chunk turns around its own middle, moves, and then goes where the planet was. */
+static void turn_matrix(const float *axis, float turn, float *m)
+{
+    float c = cosf(turn), s = sinf(turn), x = axis[0], y = axis[1], z = axis[2];
+    float out[16] = {c + x * x * (1 - c), x * y * (1 - c) + z * s, x * z * (1 - c) - y * s, 0,
+                     x * y * (1 - c) - z * s, c + y * y * (1 - c), y * z * (1 - c) + x * s, 0,
+                     x * z * (1 - c) + y * s, y * z * (1 - c) - x * s, c + z * z * (1 - c), 0, 0, 0, 0, 1};
+    memcpy(m, out, sizeof out);
+}
+/* Turn (and scale) around this point, and then move. */
+static void around(float *m, const float *point, const float *move)
+{
+    int i, j;
+    for (j = 0; j < 3; j++) {
+        m[12 + j] = point[j] + move[j];
+        for (i = 0; i < 3; i++) m[12 + j] -= point[i] * m[i * 4 + j];
+    }
+}
+
+/* The chunk turns around its own middle, moves, and then goes where the planet was. After the split a piece
+ * keeps the speed it had as a part of the turning chunk, and drifts away from the others. */
 static void chunk_matrix(const Chunk *k, float time, float size, const float *planet, float *out)
 {
-    float turn = chunk_turn(time, k->spin), gap = chunk_gap(time, k->speed) * size, c = cosf(turn), s = sinf(turn);
-    float x = k->axis[0], y = k->axis[1], z = k->axis[2], shrink = time > CHUNKS_END - 3 ? (CHUNKS_END - time) / 3 : 1;
-    float m[16] = {c + x * x * (1 - c), x * y * (1 - c) + z * s, x * z * (1 - c) - y * s, 0,
-                   x * y * (1 - c) - z * s, c + y * y * (1 - c), y * z * (1 - c) + x * s, 0,
-                   x * z * (1 - c) + y * s, y * z * (1 - c) - x * s, c + z * z * (1 - c), 0, 0, 0, 0, 1};
+    float whole = k->split > 0 && time > k->split ? k->split : time, after = time - whole;
+    float gap = chunk_gap(time, k->speed) * size, shrink = time > CHUNKS_END - 3 ? (CHUNKS_END - time) / 3 : 1;
+    float m[16], own[16], both[16], move[3];
     int i, j;
     if (k->core) { shrink = 1 + gap / size; gap = 0; if (time > NOVA_BLAST) shrink *= 1 - (time - NOVA_BLAST) / 0.25f; }     /* it goes during the white flash */
     if (shrink < 0.001f) shrink = 0.001f;
+    turn_matrix(k->axis, chunk_turn(whole, k->spin), m);
     for (i = 0; i < 3; i++) for (j = 0; j < 3; j++) m[i * 4 + j] *= shrink;
-    for (j = 0; j < 3; j++) {
-        m[12 + j] = k->middle[j] + k->way[j] * gap;
-        for (i = 0; i < 3; i++) m[12 + j] -= k->middle[i] * m[i * 4 + j];
-    }
-    times(m, planet, out);
+    for (j = 0; j < 3; j++) move[j] = k->way[j] * gap;
+    around(m, k->middle, move);
+    if (after > 0) {
+        float from[3];
+        for (i = 0; i < 3; i++) from[i] = k->own[i] - k->middle[i];
+        turn_matrix(k->axis, (k->spin + k->twist) * after, own);
+        for (i = 0; i < 3; i++) {
+            float swing = (k->axis[(i + 1) % 3] * from[(i + 2) % 3] - k->axis[(i + 2) % 3] * from[(i + 1) % 3]) * k->spin;
+            move[i] = (k->leave[i] * size + swing) * after;
+        }
+        around(own, k->own, move);
+        times(own, m, both);
+        times(both, planet, out);
+    } else times(m, planet, out);
 }
 
 static void place_chunk(Chunk *k, const float *matrix)
@@ -1205,6 +1238,9 @@ static int clip(Corner *shape, int sides, const float *a, const float *b)
     return count < 3 ? 0 : count;
 }
 
+/* Which chunks there are, and the pieces each of them splits into later. */
+typedef struct { int chunks, first[CHUNKS + 1]; float centre[CHUNKS][3], middle[CHUNKS][3], part[PIECES][3]; } Plan;
+
 static int nearest_centre(const float *q, const float (*centre)[3], int count)
 {
     int i, best = 0;
@@ -1216,20 +1252,39 @@ static int nearest_centre(const float *q, const float (*centre)[3], int count)
     return best;
 }
 
-/* The ground: whole triangles go to the chunk they're in, the ones on a crack get cut. */
-static int share_ground(const Ball *ball, float size, const float (*centre)[3], int count, Chunkful *into)
+/* Keep what's in chunk a. b is a neighbour that needs no check. */
+static int clip_to_chunk(Corner *shape, int sides, const Plan *plan, int a, int b)
+{
+    int k;
+    for (k = 0; sides && k < plan->chunks; k++) if (k != a && k != b) sides = clip(shape, sides, plan->centre[a], plan->centre[k]);
+    return sides;
+}
+static int clip_to_piece(Corner *shape, int sides, const Plan *plan, int chunk, int a, int b)
+{
+    int k;
+    for (k = plan->first[chunk]; sides && k < plan->first[chunk + 1]; k++) if (k != a && k != b) sides = clip(shape, sides, plan->part[a], plan->part[k]);
+    return sides;
+}
+static int nearest_piece(const float *q, const Plan *plan)
+{
+    int chunk = nearest_centre(q, plan->centre, plan->chunks), first = plan->first[chunk];
+    return first + nearest_centre(q, &plan->part[first], plan->first[chunk + 1] - first);
+}
+
+/* The ground: whole triangles go to the piece they're in, the ones on a crack get cut. */
+static int share_ground(const Ball *ball, float size, const Plan *plan, Chunkful *into)
 {
     float (*q)[3] = malloc(ball->count * sizeof *q);
     BYTE *in = malloc(ball->count);
     unsigned i, t, part = 0;
-    int ok = q && in, j, k, n, sides;
+    int ok = q && in, j, k, n, a, sides, most;
     for (i = 0; ok && i < ball->count; i++) {
         float at[3] = {ball->at[i * 3] / size, ball->at[i * 3 + 1] / size, ball->at[i * 3 + 2] / size};
         unbend(at, q[i]);
-        in[i] = nearest_centre(q[i], centre, count);
+        in[i] = nearest_piece(q[i], plan);
     }
     for (t = 0; ok && t + 2 < ball->corners; t += 3) {
-        Corner whole[3], shape[MAX_SIDES];
+        Corner whole[3], most_of[MAX_SIDES], shape[MAX_SIDES];
         while (part + 1 < ball->parts && t >= ball->end[part]) part++;
         for (k = 0; k < 3; k++) {
             unsigned v = ball->index[t + k];
@@ -1243,10 +1298,14 @@ static int share_ground(const Ball *ball, float size, const float (*centre)[3], 
         if (!ok) break;
         n = in[whole[0].from];
         if (in[whole[1].from] == n && in[whole[2].from] == n) { ok = put_triangle(&into[n].ground[part], &whole[0], &whole[1], &whole[2]); continue; }
-        for (n = 0; ok && n < count; n++) {
-            memcpy(shape, whole, sizeof whole);
-            for (sides = 3, k = 0; sides && k < count; k++) if (k != n) sides = clip(shape, sides, centre[n], centre[k]);
-            for (k = 2; ok && k < sides; k++) ok = put_triangle(&into[n].ground[part], &shape[0], &shape[k - 1], &shape[k]);
+        for (a = 0; ok && a < plan->chunks; a++) {
+            memcpy(most_of, whole, sizeof whole);
+            if (!(most = clip_to_chunk(most_of, 3, plan, a, a))) continue;
+            for (n = plan->first[a]; ok && n < plan->first[a + 1]; n++) {
+                memcpy(shape, most_of, most * sizeof *shape);
+                sides = clip_to_piece(shape, most, plan, a, n, n);
+                for (k = 2; ok && k < sides; k++) ok = put_triangle(&into[n].ground[part], &shape[0], &shape[k - 1], &shape[k]);
+            }
         }
     }
     free(q);
@@ -1272,16 +1331,44 @@ static void finish_corner(Corner *c, float size, const float *right, const float
     for (i = 0; i < 3; i++) c->at[i] *= size;
 }
 
-/* The broken face between two chunks: a round sheet through the planet, cut down to where both of them meet. */
-#define RINGS            16
-#define SPOKES           48
-static int share_face(float size, const float (*centre)[3], int count, int a, int b, Chunkful *into)
+typedef struct { float size, way[3], right[3], up[3]; } Sheet;
+/* One flat shape of a broken face, for the piece in front of it or the one behind it. */
+static int put_face(const Sheet *sheet, Corner *shape, int sides, int behind, Chunkful *into)
 {
-    float way[3], right[3], up[3], out, wide, len = 0;
+    int i, j, k, glow, ok = 1;
+    for (i = 0; i < sides; i++) {
+        finish_corner(&shape[i], sheet->size, sheet->right, sheet->up, sheet->way);
+        if (behind) for (j = 0; j < 3; j++) shape[i].face[j] *= -1;
+    }
+    for (k = 2; ok && k < sides; k++) {
+        const Corner *a = &shape[0], *b = &shape[k - 1], *c = &shape[k];
+        float mid[3], deep, add[3] = {0};
+        Heap *heap;
+        for (i = 0; i < 3; i++) mid[i] = (a->q[i] + b->q[i] + c->q[i]) / 3;
+        wave(mid, 9, 0.12f, add);
+        deep = sqrtf(dot(mid, mid)) + add[0];
+        glow = deep < 0.56f ? (int)((0.56f - deep) / 0.42f * GLOWS) : -1;       /* 0 is the coolest */
+        if (glow >= GLOWS) glow = GLOWS - 1;
+        heap = glow < 0 ? &into->rock : &into->hot[glow];
+        ok = put_triangle(heap, a, behind ? c : b, behind ? b : c);
+    }
+    return ok;
+}
+
+/* The broken faces between chunks a and b: a round sheet through the planet, cut down to where both of them meet.
+ * Or, when a and b are the same, between the pieces pa and pb of that chunk. */
+#define RINGS            14
+#define SPOKES           44
+static int share_face(float size, const Plan *plan, int a, int b, int pa, int pb, Chunkful *into)
+{
+    const float *front = a == b ? plan->part[pa] : plan->centre[a], *back = a == b ? plan->part[pb] : plan->centre[b];
+    Sheet sheet;
+    float *way = sheet.way, *right = sheet.right, *up = sheet.up, out, wide, len = 0;
     int i, j, k, ring, spoke, half, sides, ok = 1;
-    for (i = 0; i < 3; i++) { way[i] = centre[b][i] - centre[a][i]; len += way[i] * way[i]; }
+    sheet.size = size;
+    for (i = 0; i < 3; i++) { way[i] = back[i] - front[i]; len += way[i] * way[i]; }
     len = sqrtf(len);
-    out = (dot(centre[b], centre[b]) - dot(centre[a], centre[a])) / 2 / len;
+    out = (dot(back, back) - dot(front, front)) / 2 / len;
     if (out >= 1 || out <= -1) return 1;
     wide = sqrtf(1 - out * out);
     make_unit(way);
@@ -1291,27 +1378,23 @@ static int share_face(float size, const float (*centre)[3], int count, int a, in
     for (i = 0; i < 3; i++) right[i] = up[(i + 1) % 3] * way[(i + 2) % 3] - up[(i + 2) % 3] * way[(i + 1) % 3];
     for (ring = 0; ok && ring < RINGS; ring++) for (spoke = 0; ok && spoke < SPOKES; spoke++) for (half = 0; ok && half < 2; half++) {
         static const char ring_of[2][3] = {{0, 1, 1}, {0, 1, 0}}, spoke_of[2][3] = {{0, 0, 1}, {0, 1, 1}};
-        Corner shape[MAX_SIDES], turned[3];
+        Corner shape[MAX_SIDES], part[MAX_SIDES];
         if (!ring && half) continue;
         memset(shape, 0, 3 * sizeof *shape);
         for (i = 0; i < 3; i++) {
             float r = wide * (ring + ring_of[half][i]) / RINGS, turn = 6.2831853f * ((spoke + spoke_of[half][i]) % SPOKES) / SPOKES;
             for (j = 0; j < 3; j++) shape[i].q[j] = way[j] * out + (right[j] * cosf(turn) + up[j] * sinf(turn)) * r;
         }
-        for (sides = 3, k = 0; sides && k < count; k++) if (k != a && k != b) sides = clip(shape, sides, centre[a], centre[k]);
-        for (i = 0; i < sides; i++) finish_corner(&shape[i], size, right, up, way);
-        for (k = 2; ok && k < sides; k++) {
-            const Corner *three[3] = {&shape[0], &shape[k - 1], &shape[k]};
-            float mid[3], deep, add[3] = {0};
-            int glow;
-            for (i = 0; i < 3; i++) mid[i] = (three[0]->q[i] + three[1]->q[i] + three[2]->q[i]) / 3;
-            wave(mid, 9, 0.12f, add);
-            deep = sqrtf(dot(mid, mid)) + add[0];
-            glow = deep < 0.56f ? (int)((0.56f - deep) / 0.42f * GLOWS) : -1;       /* 0 is the coolest */
-            if (glow >= GLOWS) glow = GLOWS - 1;
-            ok = put_triangle(glow < 0 ? &into[a].rock : &into[a].hot[glow], three[0], three[1], three[2]);
-            for (i = 0; i < 3; i++) { turned[i] = *three[i]; for (j = 0; j < 3; j++) turned[i].face[j] *= -1; }
-            ok = ok && put_triangle(glow < 0 ? &into[b].rock : &into[b].hot[glow], &turned[0], &turned[2], &turned[1]);
+        if (!(sides = clip_to_chunk(shape, 3, plan, a, b))) continue;
+        if (a == b) {
+            if (!(sides = clip_to_piece(shape, sides, plan, a, pa, pb))) continue;
+            memcpy(part, shape, sides * sizeof *part);
+            ok = put_face(&sheet, part, sides, 0, &into[pa]) && put_face(&sheet, shape, sides, 1, &into[pb]);
+            continue;
+        }
+        for (j = 0; j < 2; j++) for (k = plan->first[j ? b : a]; ok && k < plan->first[(j ? b : a) + 1]; k++) {
+            memcpy(part, shape, sides * sizeof *part);
+            ok = put_face(&sheet, part, clip_to_piece(part, sides, plan, j ? b : a, k, k), j, &into[k]);
         }
     }
     return ok;
@@ -1327,25 +1410,73 @@ static void drop_chunkfuls(Chunkful *it, int count)
     }
 }
 
-static int cut_ball(const Ball *ball, float size, int count, Chunkful *into)
+/* Where the chunks are, and how each splits later. The bigger, the more pieces. */
+#define SAMPLES          6000
+static void make_plan(Plan *plan)
 {
-    float centre[CHUNKS][3], apart = 0.36f;
-    int i, j, tries, ok;
-    memset(into, 0, count * sizeof *into);
-    bend_seed = rand() * 32768u + rand();
-    for (i = 0; i < count; i++) for (tries = 0; ; tries++) {
-        float d = 9;
-        for (j = 0; j < 3; j++) centre[i][j] = chance(-0.95f, 0.95f);
-        if (dot(centre[i], centre[i]) > 0.9f) continue;
+    static float spot[SAMPLES][3];
+    static BYTE in[SAMPLES];
+    float apart = 0.36f;
+    int size[CHUNKS] = {0}, i, j, k, tries, total = 0;
+    memset(plan, 0, sizeof *plan);
+    plan->chunks = CHUNKS;
+    for (i = 0; i < CHUNKS; i++) for (tries = 0; ; tries++) {
+        float d = 9, *at = plan->centre[i];
+        for (j = 0; j < 3; j++) at[j] = chance(-0.95f, 0.95f);
+        if (dot(at, at) > 0.9f) continue;
         for (j = 0; j < i; j++) {
-            float v[3] = {centre[i][0] - centre[j][0], centre[i][1] - centre[j][1], centre[i][2] - centre[j][2]}, now = sqrtf(dot(v, v));
+            float *to = plan->centre[j], v[3] = {at[0] - to[0], at[1] - to[1], at[2] - to[2]}, now = sqrtf(dot(v, v));
             if (now < d) d = now;
         }
         if (d > apart) break;
         if (tries > 60) { apart *= 0.9f; tries = 0; }
     }
-    ok = share_ground(ball, size, centre, count, into);
-    for (i = 0; ok && i < count; i++) for (j = i + 1; ok && j < count; j++) ok = share_face(size, centre, count, i, j, into);
+    for (i = 0; i < SAMPLES; i++) {
+        do for (j = 0; j < 3; j++) spot[i][j] = chance(-1, 1); while (dot(spot[i], spot[i]) > 1);
+        in[i] = k = nearest_centre(spot[i], plan->centre, CHUNKS);
+        size[k]++;
+        for (j = 0; j < 3; j++) plan->middle[k][j] += spot[i][j];
+    }
+    for (i = 0; i < CHUNKS; i++) {
+        int parts = 1 + size[i] * CHUNKS / SAMPLES + (rand() & 1), room = PIECES - total - (CHUNKS - 1 - i);
+        if (parts > SPLITS) parts = SPLITS;
+        if (size[i] < SAMPLES / CHUNKS / 3) parts = 1;
+        if (parts > room) parts = room;
+        plan->first[i] = total;
+        for (j = 0; j < 3; j++) plan->middle[i][j] = size[i] ? plan->middle[i][j] / size[i] : plan->centre[i][j];
+        memcpy(plan->part[total++], parts == 1 ? plan->middle[i] : plan->centre[i], sizeof *plan->part);
+        if (parts > 1) for (total--, k = 0; k < parts; k++, total++) {
+            float best = -1;                    /* of some spots inside, the one farthest from the others */
+            for (tries = 0, j = rand() % SAMPLES; tries < 12; j = (j + 1) % SAMPLES) {
+                float d = 9;
+                int m;
+                if (in[j] != i) continue;
+                tries++;
+                for (m = plan->first[i]; m < total; m++) {
+                    float *to = plan->part[m], v[3] = {spot[j][0] - to[0], spot[j][1] - to[1], spot[j][2] - to[2]}, now = dot(v, v);
+                    if (now < d) d = now;
+                }
+                if (d > best) { best = d; memcpy(plan->part[total], spot[j], sizeof *plan->part); }
+                if (!k) break;
+            }
+        }
+    }
+    plan->first[CHUNKS] = total;
+}
+
+static int cut_ball(const Ball *ball, float size, Plan *plan, Chunkful *into)
+{
+    int i, j, ok, count;
+    bend_seed = rand() * 32768u + rand();
+    make_plan(plan);
+    count = plan->first[CHUNKS];
+    memset(into, 0, count * sizeof *into);
+    ok = share_ground(ball, size, plan, into);
+    for (i = 0; ok && i < CHUNKS; i++) for (j = i + 1; ok && j < CHUNKS; j++) ok = share_face(size, plan, i, j, 0, 0, into);
+    for (i = 0; ok && i < CHUNKS; i++) {
+        int a, b;
+        for (a = plan->first[i]; ok && a < plan->first[i + 1]; a++) for (b = a + 1; ok && b < plan->first[i + 1]; b++) ok = share_face(size, plan, i, i, a, b, into);
+    }
     if (!ok) drop_chunkfuls(into, count);
     return ok;
 }
@@ -1430,11 +1561,13 @@ static void add_to_model(BYTE **model, const Heap *heap, BYTE *look, BYTE *plane
     ((void (__thiscall *)(BYTE **, BYTE **, int, int))AT(0x85fea0))(model, &look, 0, 0);
 }
 
-static void new_chunk(BYTE **model, const float *middle)
+/* like is the big chunk that this is a piece of. */
+static void new_chunk(BYTE **model, const Chunk *like, const float *own)
 {
     Chunk *k = &chunks.chunk[chunks.count];
     BYTE *scene = GLOBAL(BYTE *, 0xa97f04), **ready;
     int i;
+    *k = *like;
     ready = ((BYTE **(__thiscall *)(BYTE **))AT(0x856c10))(model);
     ready = ((BYTE **(__thiscall *)(BYTE **, float, int))AT(0x856f40))(ready, 0.15f, 0);
     *(DWORD *)(*ready + 0x18) &= 0xfddfffff;
@@ -1446,13 +1579,52 @@ static void new_chunk(BYTE **model, const float *middle)
     ((void (__thiscall *)(BYTE *, int))AT(0x48e3f0))(k->object, GLOBAL(int, 0xa75b98));
     *(DWORD *)(k->object + 0x10c) &= 0x35ffefe1;
     (*(void (__thiscall **)(BYTE *, BYTE **))(*(BYTE **)k->object + 0x74))(k->object, model);
-    memcpy(k->middle, middle, sizeof k->middle);
-    for (i = 0; i < 3; i++) k->way[i] = middle[i] + chance(-0.12f, 0.12f) * chunks.size;
+    for (i = 0; i < 3; i++) { k->own[i] = own[i]; k->leave[i] = own[i] - k->middle[i]; }
+    if (!make_unit(k->leave)) k->leave[1] = 1;
+    for (i = 0; i < 3; i++) k->leave[i] *= chance(0.04f, 0.1f);
+    k->twist = chance(-0.4f, 0.4f);
+    chunks.count++;
+}
+
+/* The game may have dropped them already, so look each one up first. */
+static void remove_piece(BYTE *scene, BYTE *piece)
+{
+    List *pieces = objects(scene, TYPE_PIECE);
+    unsigned i;
+    for (i = 0; pieces && i < pieces->count; i++) if (pieces->items[i] == piece) {
+        piece[0x1c] |= 8;
+        ((char (__thiscall *)(BYTE *, int, unsigned))AT(0x873db0))(scene, GLOBAL(int, TYPE_PIECE), i);
+        return;
+    }
+}
+static void clear_chunks(void)
+{
+    static BYTE __attribute__((aligned(16))) step[0x1000];
+    BYTE *scene = chunks.count ? planet_scene() : NULL;
+    int k;
+    if (scene && scene == chunks.scene) {
+        step_in(step, scene);
+        for (k = 0; k < chunks.count; k++) if (chunks.chunk[k].object) remove_piece(scene, chunks.chunk[k].object);
+        step_out(step);
+        mega->log("cleared %d pieces after %.1f s", chunks.count, chunks.time);
+    }
+    chunks.count = 0;
+}
+
+/* How a big chunk will fly, and when it splits: once it's clear of the others, each at its own moment. */
+static void plan_chunk(Chunk *k, const float *middle, float size, int pieces)
+{
+    int i;
+    memset(k, 0, sizeof *k);
+    for (i = 0; i < 3; i++) {
+        k->middle[i] = middle[i] * size;
+        k->way[i] = middle[i] + chance(-0.12f, 0.12f);
+    }
     if (!make_unit(k->way)) k->way[0] = 1;
     do for (i = 0; i < 3; i++) k->axis[i] = chance(-1, 1); while (!make_unit(k->axis));
     k->speed = chance(0.35f, 0.8f);
     k->spin = chance(0.12f, 0.5f);
-    chunks.count++;
+    if (pieces > 1) k->split = NOVA_BLAST + chance(1.2f, 4.5f);
 }
 
 /* A glowing ball inside, so the cracks shine. */
@@ -1479,14 +1651,17 @@ static int make_core(Heap *heap, float size)
 /* Leaves 0 pieces when the model can't be cut. */
 static int cut_planet(BYTE **model, const float *matrix)
 {
-    static Chunkful into[CHUNKS];
+    static Chunkful into[PIECES];
+    static Plan plan;
+    Chunk like;
     BYTE *planet = *model, *parts;
     float middle[3], size;
     unsigned k;
-    int i;
+    int i, n;
     Ball ball;
     Heap core = {0};
     DWORD start = GetTickCount(), cutting;
+    clear_chunks();
     memset(&chunks, 0, sizeof chunks);
     memcpy(chunks.matrix, matrix, sizeof chunks.matrix);
     if (!planet || !(size = model_size(planet, middle))) { mega->log("this planet's model has no points to cut"); return 0; }
@@ -1505,33 +1680,36 @@ static int cut_planet(BYTE **model, const float *matrix)
     for (k = 0; k < ball.parts; k++) ball.end[k] = *(unsigned *)(parts + k * 20 + 4) + *(unsigned *)(parts + k * 20 + 12);
     chunks.size = size / sqrtf(3);              /* a ball's radius from its box */
     if (!make_looks()) { mega->log("no rock for the cuts"); return 0; }
-    if (!cut_ball(&ball, chunks.size, CHUNKS, into)) { mega->log("cutting the planet failed"); return 0; }
+    if (!cut_ball(&ball, chunks.size, &plan, into)) { mega->log("cutting the planet failed"); return 0; }
     cutting = GetTickCount();
-    for (i = 0; i < CHUNKS; i++) {
+    for (n = i = 0; i < plan.first[CHUNKS]; i++) {
         BYTE *piece = NULL;
+        if (i == plan.first[n]) { plan_chunk(&like, plan.middle[n], chunks.size, plan.first[n + 1] - i); like.leader = 1; n++; }
         ((BYTE **(__thiscall *)(BYTE **, const char *))AT(0x464cc0))(&piece, (const char *)AT(0xa5c66b));
         if (!piece) continue;
         for (k = 0; k < ball.parts; k++) add_to_model(&piece, &into[i].ground[k], *(BYTE **)(parts + k * 20), planet, 1);
         add_to_model(&piece, &into[i].rock, rock_look, planet, 0);
         for (k = 0; k < GLOWS; k++) add_to_model(&piece, &into[i].hot[k], glow_look[k], planet, 0);
-        if (model_size(piece, middle)) new_chunk(&piece, middle);
+        if (model_size(piece, middle)) { new_chunk(&piece, &like, middle); like.leader = 0; }
         drop_model(&piece);
     }
-    drop_chunkfuls(into, CHUNKS);
+    drop_chunkfuls(into, plan.first[CHUNKS]);
     if (chunks.count && make_core(&core, chunks.size * 0.87f)) {
         BYTE *piece = NULL;
         ((BYTE **(__thiscall *)(BYTE **, const char *))AT(0x464cc0))(&piece, (const char *)AT(0xa5c66b));
         if (piece) {
             add_to_model(&piece, &core, core_look, planet, 0);
             memset(middle, 0, sizeof middle);
-            new_chunk(&piece, middle);
-            chunks.chunk[chunks.count - 1].core = 1;
+            memset(&like, 0, sizeof like);
+            like.axis[0] = like.way[0] = 1;
+            like.core = 1;
+            new_chunk(&piece, &like, middle);
             drop_model(&piece);
         }
     }
     free(core.corner);
     chunks.scene = GLOBAL(BYTE *, 0xa97f04);
-    mega->log("cut into %d pieces in %u + %u ms, %u points, %u parts, radius %.2f", chunks.count, (unsigned)(cutting - start), (unsigned)(GetTickCount() - cutting),
+    mega->log("cut into %d chunks, %d pieces in %u + %u ms, %u points, %u parts, radius %.2f", CHUNKS, chunks.count, (unsigned)(cutting - start), (unsigned)(GetTickCount() - cutting),
               ball.count, ball.parts, chunks.size);
     return chunks.count;
 }
@@ -1563,8 +1741,7 @@ static void run_chunks(float seconds)
         }
         if (chunks.time >= CHUNKS_END) {
             step_in(step, scene);
-            it->object[0x1c] |= 8;
-            ((char (__thiscall *)(BYTE *, int, unsigned))AT(0x873db0))(scene, GLOBAL(int, TYPE_PIECE), i);
+            remove_piece(scene, it->object);
             step_out(step);
             it->object = NULL;
             continue;
@@ -1573,9 +1750,24 @@ static void run_chunks(float seconds)
         if (chunks.time < NOVA_BLAST)               /* it trembles, more and more */
             for (shake = 0; shake < 3; shake++) matrix[12 + shake] += chance(-1, 1) * 0.006f * rock.radius * chunks.time / NOVA_BLAST;
         do_place(it, matrix);
+        if (it->leader && it->split > 0 && chunks.time >= it->split && chunks.time - seconds < it->split) {        /* a puff of fire where it splits */
+            float at[3];
+            for (shake = 0; shake < 3; shake++)
+                at[shake] = it->middle[0] * matrix[shake] + it->middle[1] * matrix[4 + shake] + it->middle[2] * matrix[8 + shake] + matrix[12 + shake];
+            step_in(step, scene);
+            do_play(ERUPTION, at, rock.radius * chance(22, 34), 3, 1 | 4);
+            step_out(step);
+        }
         if (!k) do_cool(chunks.time);
     }
     if (chunks.time >= CHUNKS_END) { mega->log("the last pieces are gone"); chunks.count = 0; }
+}
+
+/* Travelling moves what's left of the last planet along with you. */
+static void stop_breaking(void)
+{
+    if (rock.going) { rock.going = 0; mega->flash(0); }
+    clear_chunks();
 }
 
 /* Stands in for the game peeling off the skin. */
