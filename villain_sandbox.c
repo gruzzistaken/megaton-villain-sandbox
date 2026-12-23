@@ -966,7 +966,7 @@ static int (*do_break)(BYTE *) = break_from_space;       /* tests replace this *
 #define PUSH_TIME        2000           /* thousandths of a second */
 #define PUSH_FROM        1.2            /* heights, in planet sizes. Much closer and the game uses its near-ground scene */
 #define PUSH_TO          3.0
-static struct { char planet[64], place[80]; DWORD start; int steps, trips, busy; double size; } push;      /* size in metres */
+static struct { char planet[64], place[80]; DWORD start; int steps, trips, busy, settle; double size; } push;      /* size in metres */
 
 static double push_height(double along)
 {
@@ -981,6 +981,7 @@ static void push_trip(double height)
     push.busy = 1;
     run_commands(text);
     push.busy = 0;
+    push.settle = 5;
 }
 
 /* Up or down to that height, if the player is where the trip should have left it. The game keeps four copies. */
@@ -1003,9 +1004,18 @@ static void run_push(BYTE *player)
     if (!push.planet[0] || push.busy) return;
     along = (GetTickCount() - push.start) / (double)PUSH_TIME;
     if (along > 1) along = 1;
-    if (!push.steps++) push_trip(PUSH_FROM);
-    if (!push_move(player, push_height(along)) && (push.trips < 4 || along >= 1)) {
-        mega->log("the player wasn't where it should be, at height %.1f", *(float *)(player + 0x198));
+    if (!push.steps++) {        /* the game puts the player there in its next update */
+        mega->flash(1);
+        push_trip(PUSH_FROM);
+        return;
+    }
+    if (push_move(player, push_height(along))) push.settle = 0;
+    else if (push.settle > 0) {         /* a trip takes the game a few updates */
+        push.settle--;
+        mega->flash(1);
+        return;
+    } else if (push.trips < 4 || along >= 1) {
+        mega->log("the player wasn't where it should be, at height %.4f, planet size %.4f", *(float *)(player + 0x198), push.size / 1e6);
         push.trips++;
         push_trip(along >= 1 ? PUSH_TO : push_height(along) + 0.3 * push.trips);
         push_move(player, push_height(along));
@@ -1033,7 +1043,7 @@ static int push_then_break(BYTE *planet)
     push.size = *(float *)(planet + SIZE) * 1e6;        /* its real size, so it also fits planets that aren't on the list */
     if (!(push.size > 1000)) push.size = view_height(name) / 2.2;
     push.start = GetTickCount();
-    push.steps = push.trips = 0;
+    push.steps = push.trips = push.settle = 0;
     mega->log("pushing the player back from %s", name);
     return 1;
 }
@@ -1117,7 +1127,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_shot_update(BY
         shot[SHOT_LANDED] = 1;
         shot[0x1c] |= 8;
         if (planet[0x1c] & 8) mega->log("the game broke it already");
-        else if (start_break(planet)) { say(*(int *)(planet + PLANET_KIND) == 2 ? "Supernova!" : *(int *)(planet + PLANET_KIND) == 1 ? "The planet is collapsing" : "Planet destroyed"); }
+        else if (start_break(planet)) { say(*(int *)(planet + PLANET_KIND) == 2 ? "Supernova!" : *(int *)(planet + PLANET_KIND) == 1 ? "The planet is collapsing" : "The planet is breaking up"); }
         else { breaking_until = 0; mega->log("it can't be broken"); say("This one can't be broken"); }
     } else if (*(void **)(player + NEAR_PLANET)) {
         static const float down[3] = {0, -1, 0};
@@ -1335,12 +1345,13 @@ static void frame(void)
     int playing, i;
     GLOBAL(BYTE, FREE_UNLOCKED) = 1;
     playing = last_update && GetTickCount() - last_update < 300 && in_free_mode();
+    if (push.planet[0] && !in_free_mode()) push.planet[0] = 0;      /* a pause only delays it */
     if (playing != was_playing) {
         was_playing = playing;
         if (!playing) mega->flash(0);       /* a supernova carries on after a pause */
         mega->log(playing ? "playing Free Mode" : "not playing (menu, loading or another mode)");
         for (i = 0; i < COUNT(own_keys); i++) mega->hide_key(own_keys[i], playing);
-        if (!playing) { stop_typing(); want_spawn = want_clear = 0; want_city[0] = 0; if (push.planet[0]) mega->flash(0); push.planet[0] = 0; }
+        if (!playing) { stop_typing(); want_spawn = want_clear = 0; want_city[0] = 0; }
     }
     if (closing && !typing) {               /* the keys come back once all are up */
         for (i = 0; i < 256 && !mega->key_held(i); i++) {}
