@@ -155,8 +155,27 @@ static void test_props(void)
       GLOBAL(BYTE*,PLAYER)=player2; GLOBAL(int,TYPE_PIECE)=14; GLOBAL(int,TYPE_PLANET)=11; lists_o[11].items=pls2; lists_o[11].count=1; for(i=0;i<10;i++) objs[i]=obj[i]; lists_o[14].items=objs; lists_o[14].count=10; step_in=fake_in; step_out=fake_out; do_place_prop=fake_place_prop;
       memset(&props,0,sizeof props); props.scene=planet_scene(); CHECK(props.scene); props.radius=80; props.now=1; for(i=0;i<16;i+=5) props.matrix[i]=50; props.matrix[15]=1; for(i=0;i<10;i++){ Prop*p=&props.prop[i]; p->object=obj[i]; p->kind=i; p->size=1; p->speed=.3f; p->spin=1; p->end=i==BALL?FOREVER:20; p->base[0]=p->base[4]=p->base[8]=1; } props.count=10;
       run_props(1/60.f); CHECK(props_placed==10); for(n=0;n<60*30;n++) run_props(1/60.f); CHECK(props.count==10&&props.prop[BALL].object&&!props.prop[CLOUD].object&&(obj[CLOUD][0x1c]&8)&&!(obj[BALL][0x1c]&8)&&!steps); clear_props(); CHECK(!props.count&&(obj[BALL][0x1c]&8));
-      props.count=1; props.prop[0].object=obj[0]; props.prop[0].end=99; props.time=0; for(n=0;n<9;n++) run_props(1/60.f); CHECK(props.count==1&&props.mark==pl2); *(float*)(pl2+0xa4)=70; run_props(1/60.f); CHECK(!props.count&&(obj[0][0x1c]&8)&&!steps); obj[0][0x1c]=0; props.count=1; props.prop[0].object=obj[0]; props.prop[0].end=99; props.time=0; lists_o[14].count=0; run_props(1/60.f); CHECK(!props.count);
+      props.count=1; props.prop[0].object=obj[0]; props.prop[0].end=99; props.time=0; for(n=0;n<9;n++) run_props(1/60.f); CHECK(props.count==1); props.count=1; props.prop[0].object=obj[0]; props.prop[0].end=99; props.time=0; lists_o[14].count=0; run_props(1/60.f); CHECK(!props.count);
       lists_o[14]=oldl; lists_o[11]=oldpl; GLOBAL(int,TYPE_PIECE)=oldt; GLOBAL(int,TYPE_PLANET)=oldk; GLOBAL(BYTE*,PLAYER)=oldp; do_place_prop=place_object; }
+}
+
+static int refreshed; static void fake_refresh(BYTE*p){ (void)p; refreshed++; }
+/* the map moves and turns: what's out there keeps its place next to the planets */
+static void set_planet(BYTE*p,const float*turn,const float*at,float size){ int i,j; for(i=0;i<3;i++){ for(j=0;j<3;j++) ((float*)(p+0x70))[i*4+j]=turn[i*4+j]*size; ((float*)(p+0xa0))[i]=at[i]; } }
+static void test_map(void)
+{
+    static BYTE p[5][0x400]; static BYTE*list[5]; float axis[3]={.6f,0,.8f},one[16],two[16],at[5][3]={{0,0,0},{100,5,0},{0,300,40},{-38000,20,900},{7,7,-900}},move[3]={-400,1200,60},to[3],way[3]={1,0,0}; int i,k,oldk=GLOBAL(int,TYPE_PLANET); List oldl=lists_o[11]; static BYTE pl[0x1000]; BYTE*oldp=GLOBAL(BYTE*,PLAYER);
+    GLOBAL(BYTE*,PLAYER)=pl; GLOBAL(int,TYPE_PLANET)=11; for(i=0;i<5;i++) list[i]=p[i]; lists_o[11].items=list; lists_o[11].count=5; do_refresh=fake_refresh;
+    turn_matrix(axis,.3f,one); for(i=0;i<5;i++) set_planet(p[i],one,at[i],3+i);
+    memset(&props,0,sizeof props); props.count=1; props.middle[0]=10; props.prop[0].way[0]=1; for(i=0;i<16;i+=5) props.matrix[i]=1; follow_map(); CHECK(marks[3].planet==p[3]); follow_map(); CHECK(props.middle[0]==10);
+    /* one planet on its own is not the map */
+    ((float*)(p[1]+0xa0))[1]+=30; follow_map(); CHECK(props.middle[0]==10); ((float*)(p[0]+0xa0))[1]+=30; follow_map(); CHECK(props.middle[0]==10&&props.middle[1]==0); ((float*)(p[0]+0xa0))[1]-=30; follow_map();  CHECK(props.middle[1]==0);
+    /* everything turns and moves. A resized planet doesn't matter */
+    turn_matrix(axis,1.1f,two); at[1][1]=35; for(i=0;i<5;i++){ float m[16],a[3]; times(one,two,m); for(k=0;k<3;k++) a[k]=at[i][0]*two[k]+at[i][1]*two[4+k]+at[i][2]*two[8+k]+move[k]; set_planet(p[i],m,a,i?3+i:9); }
+    for(k=0;k<3;k++) to[k]=10*two[k]+move[k]; follow_map(); for(k=0;k<3;k++) CHECK(fabsf(props.middle[k]-to[k])<.05f&&fabsf(props.prop[0].way[k]-two[k])<1e-4f&&fabsf(props.matrix[k]-two[k])<1e-4f&&fabsf(props.matrix[12+k]-move[k])<.05f); (void)way;
+    lists_o[11].count=1; follow_map(); CHECK(marks[0].planet==p[0]&&!marks[1].planet); props.count=0; follow_map(); CHECK(!marks[0].planet);
+    lists_o[11]=oldl; GLOBAL(int,TYPE_PLANET)=oldk; GLOBAL(BYTE*,PLAYER)=oldp; do_refresh=refresh_planet;
+    { float sun[3]={1,.8f,.5f},red[3]={1,.5f,.5f},red2[3]={1,.35f,.3f},blue[3]={.7f,.9f,1}; CHECK(star_kind(sun)==YELLOW&&star_kind(red)==RED&&star_kind(red2)==RED&&star_kind(blue)==BLUE); }
 }
 
 int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_game(v[1])){puts("could not map the game");return 1;} printf("game code mapped at %p\n",base); mega=&t_api;
@@ -200,7 +219,7 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
   /* the supernova: smooth, grows, white before the star goes, clear at the end */
   { float s,l,w,ps=1,pw=0,t; for(t=0;t<9.1f;t+=1/60.f){ nova_look(t,&s,&l,&w); CHECK(s>.15f&&s<1.75f&&l>.4f&&l<5&&w>=0&&w<=1); CHECK(t>NOVA_BLAST-NOVA_FALL||(fabs(s-ps)<.045f&&w==0)); CHECK(fabs(s-ps)<.1f&&fabs(w-pw)<.16f); ps=s; pw=w; if(t>=NOVA_BLAST&&t<NOVA_BLAST+.3f)CHECK(w==1); } CHECK(w==0); }
   /* run it on a stand-in star with the game's own scene code */
-  { static BYTE star[0x400]; static BYTE*stars[1]; static BYTE pl[0x1000]; int k; BYTE*oldp=GLOBAL(BYTE*,PLAYER); GLOBAL(BYTE*,PLAYER)=pl; GLOBAL(int,TYPE_PLANET)=11; stars[0]=star; lists_o[11].items=stars; lists_o[11].count=1; static BYTE ring[2][0x400]; static BYTE*rings[2]={ring[0],ring[1]}; int oldt=GLOBAL(int,TYPE_RING); List oldl=lists_o[12]; GLOBAL(int,TYPE_RING)=12; lists_o[12].items=rings; lists_o[12].count=2; *(const char**)(star+8)="saturn"; *(const char**)(ring[0]+8)="other_ring"; *(const char**)(ring[1]+8)="saturn_ring"; *(float*)(star+SIZE)=2; *(int*)(star+PLANET_KIND)=2; nova.star=star; nova.size=2; nova.color[0]=1; nova.time=0; nova.going=1; nova.kind=2; nova.next=0; nova.radius=2; nova.seen_from[0]=9; nova.belts=0; plays=0; do_play=fake_play; step_in=fake_in; step_out=fake_out;
+  { static BYTE star[0x400]; static BYTE*stars[1]; static BYTE pl[0x1000]; int k; BYTE*oldp=GLOBAL(BYTE*,PLAYER); GLOBAL(BYTE*,PLAYER)=pl; GLOBAL(int,TYPE_PLANET)=11; stars[0]=star; lists_o[11].items=stars; lists_o[11].count=1; static BYTE ring[2][0x400]; static BYTE*rings[2]={ring[0],ring[1]}; int oldt=GLOBAL(int,TYPE_RING); List oldl=lists_o[12]; GLOBAL(int,TYPE_RING)=12; lists_o[12].items=rings; lists_o[12].count=2; *(const char**)(star+8)="saturn"; *(const char**)(ring[0]+8)="other_ring"; *(const char**)(ring[1]+8)="saturn_ring"; *(float*)(star+SIZE)=2; *(int*)(star+PLANET_KIND)=2; nova.star=star; nova.size=2; nova.color[0]=1; nova.time=0; nova.going=1; nova.kind=2; nova.next=0; nova.look=&star_looks[YELLOW]; nova.radius=2; nova.seen_from[0]=9; nova.belts=0; plays=0; do_play=fake_play; step_in=fake_in; step_out=fake_out;
     for(k=0;k<60*5;k++)run_nova(1/60.f); CHECK(*(float*)(star+SIZE)>2.4f&&*(float*)(star+AIR_COLOR)>1.5f&&nova.going&&flashed==0); printf("star is %.2f times bigger, %.2f times brighter\n",*(float*)(star+SIZE)/2,*(float*)(star+AIR_COLOR));
     for(;k<60*6+20;k++)run_nova(1/60.f); CHECK(!nova.star&&(star[0x1c]&8)&&flashed==1&&!steps); printf("%d flares\n",plays); CHECK(plays>12&&plays<60); for(i=0;i<plays;i++) CHECK(play_at[i][0]>=0&&play_size[i]>0); plays=0; do_play=play_effect; CHECK((ring[1][0x1c]&8)&&!(ring[0][0x1c]&8)); lists_o[12]=oldl; GLOBAL(int,TYPE_RING)=oldt; for(;k<60*10;k++)run_nova(1/60.f); CHECK(!nova.going&&flashed==0);
     lists_o[11].count=0; nova.star=star; nova.time=0; nova.going=1; flashed=1; run_nova(1/60.f); CHECK(!nova.going&&flashed==0); nova.star=NULL; GLOBAL(BYTE*,PLAYER)=oldp; }
@@ -224,7 +243,7 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
     run_chunks(1/60.f); CHECK(placed==2&&chunks.count==2); for(n=0;n<60*46;n++) run_chunks(1/60.f); CHECK(!chunks.count&&(obj[1][0x1c]&8)&&(obj[2][0x1c]&8)&&!(obj[0][0x1c]&8)&&!steps); n=placed; run_chunks(1/60.f); CHECK(placed==n);
     chunks.count=2; chunks.time=1; for(i=0;i<2;i++) chunks.chunk[i].object=obj[i+1]; lists_o[14].count=2; run_chunks(1/60.f); CHECK(!chunks.count);      /* the game dropped one */
     lists_o[14]=oldl; GLOBAL(int,TYPE_PIECE)=oldt; do_place=place_chunk; do_cool=cool_glow; lists_o[11]=oldpl; GLOBAL(int,TYPE_PLANET)=oldk; GLOBAL(BYTE*,PLAYER)=oldp; }
-  test_props();
+  test_props(); test_map();
   /* changing the game's effects: every setting goes back exactly, curves and colours included */
   { static BYTE copy[3][0x200],copy2[10][64]; int k,p; get_part=fake_part; for(k=0;k<3;k++)for(p=0;p<0x200;p++)parts_mem[k][p]=(BYTE)(k*7+p*3); for(k=0;k<10;k++)for(p=0;p<64;p++)points_mem[k][p]=(BYTE)(k+p*5);
     p=0; for(k=1;k<3;k++){ static const int at[]={0x28,0x3c,0xd4,0x14c}; int q; for(q=0;q<4;q++){ *(BYTE**)(parts_mem[k]+at[q]+8)=points_mem[p++]; *(int*)(parts_mem[k]+at[q]+12)=1; } *(BYTE**)(parts_mem[k]+0x11c+16)=points_mem[p++]; *(int*)(parts_mem[k]+0x11c+20)=2; }

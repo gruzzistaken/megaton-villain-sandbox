@@ -691,7 +691,8 @@ static void (*step_in)(BYTE *, BYTE *) = enter_scene, (*step_out)(BYTE *) = leav
 #define SIZE             0xd0           /* three numbers: x, y, z */
 #define AIR_COLOR        (0x1a4 + 0x6c) /* red, green, blue: what a star is coloured with */
 #define NOVA_BLAST       6.0f           /* the game's shock ring and sound start here */
-static struct { BYTE *star; float time, size, color[3]; int going, kind, belts, layer; float next, middle[3], seen_from[3], radius; } nova;
+typedef struct StarLook StarLook;
+static struct { BYTE *star; float time, size, color[3]; int going, kind, belts, layer; float next, middle[3], seen_from[3], radius; const StarLook *look; } nova;
 
 /* A gas planet: shivers and falls in on itself, slowly and then all at once, and bursts. */
 static void gas_look(float time, float *size, float *light, float *white)
@@ -748,8 +749,9 @@ static void play_effect(const char *name, const float *at, float size, unsigned 
 #define WAKE             "planet_wake"          /* what the flying bits of COMMON leave behind them */
 #define RING             ((BYTE *)AT(0xa01018)) /* what kind of part it is */
 #define BITS             ((BYTE *)AT(0xa048c4))
+#define GPU_BITS         ((BYTE *)AT(0xa04f84))
 #define EFFECT_TIME      24.0f          /* 6 s wait, 10 s of ring, then the last gas, and some to spare */
-static struct { const char *effect; int parts, part, offset; BYTE *kind; DWORD old; } changed[64];
+static struct { const char *effect; int parts, part, offset; BYTE *kind; DWORD old; } changed[160];
 static int changes;
 static float effect_left;
 
@@ -759,7 +761,7 @@ static BYTE *find_part(const char *name, int parts, int part, BYTE *kind)
     ((char (__thiscall *)(BYTE **, const char *, int))AT(0x892a50))(&effect, name, 0);
     if (!effect || *(int *)(effect + 0x24) != parts) return NULL;
     found = (*(BYTE ***)(effect + 0x20))[part];
-    return found && *(BYTE **)found == kind ? found : NULL;
+    return found && (!kind || *(BYTE **)found == kind) ? found : NULL;
 }
 static BYTE *(*get_part)(const char *, int, int, BYTE *) = find_part;
 
@@ -792,13 +794,17 @@ static void change_curve(const char *effect, int parts, int part, int offset, fl
 {
     change_curve_of(BITS, effect, parts, part, offset, value);
 }
+static void change_colour_of(BYTE *kind, const char *effect, int parts, int part, int offset, const float *colour)
+{
+    BYTE *found = get_part(effect, parts, part, kind);
+    int i, c, points = found ? *(int *)(found + offset + 20) : 0;
+    for (c = 0; c < 3; c++) change(effect, parts, part, kind, offset + c * 4, bits(colour[c]));
+    for (i = 0; i < points && i < 4; i++)
+        for (c = 0; c < 3; c++) change(effect, parts, part, kind, -((offset + 16) * 1000 + i * 20 + 4 + c * 4), bits(colour[c]));
+}
 static void change_colour(const char *effect, int parts, int part, int offset, const float *colour)
 {
-    BYTE *found = get_part(effect, parts, part, BITS);
-    int i, c, points = found ? *(int *)(found + offset + 20) : 0;
-    for (c = 0; c < 3; c++) change(effect, parts, part, BITS, offset + c * 4, bits(colour[c]));
-    for (i = 0; i < points && i < 4; i++)
-        for (c = 0; c < 3; c++) change(effect, parts, part, BITS, -((offset + 16) * 1000 + i * 20 + 4 + c * 4), bits(colour[c]));
+    change_colour_of(BITS, effect, parts, part, offset, colour);
 }
 static void put_effects_back(void)
 {
@@ -845,6 +851,36 @@ static void gas_colour(BYTE *planet, float *colour)
     for (i = 0; i < 3; i++) if (colour[i] > most) most = colour[i];
     if (!(most > 0.05f)) { colour[0] = 1; colour[1] = 0.8f; colour[2] = 0.6f; most = 1; }
     for (i = 0; i < 3; i++) colour[i] /= most;
+}
+
+/* What a star's explosion looks like, by the colour of the star. Clouds: outside, inside, between. */
+enum { YELLOW, RED, BLUE };
+struct StarLook { float blast[3], cloud[3][3], dying[3]; };
+static const StarLook star_looks[] = {
+    {{1, 0.64f, 0.28f}, {{1, 0.2f, 0.12f}, {0.25f, 0.5f, 1}, {0.25f, 1, 0.6f}}, {2.4f, 0.2f, 0.02f}},
+    {{1, 0.16f, 0.06f}, {{1, 0.05f, 0.08f}, {1, 0.45f, 0.18f}, {1, 0.12f, 0.45f}}, {1.8f, 0.05f, 0.02f}},
+    {{0.22f, 0.52f, 1}, {{0.42f, 0.2f, 1}, {0.6f, 0.85f, 1}, {0.1f, 0.75f, 1}}, {0.06f, 0.4f, 2.6f}}};
+/* The light it gives: yellow 1 .8 .5, red 1 .35 .3, blue .7 .9 1 */
+static int star_kind(const float *air)
+{
+    return air[2] > air[0] * 1.1f ? BLUE : air[1] < air[0] * 0.75f ? RED : YELLOW;
+}
+/* Everything in the game's explosion that's yellow, and the flares. Yellow stars keep the game's own colours. */
+#define RAYS_COLOUR      0x48
+static void star_blast(const StarLook *look)
+{
+    static const float game_rays[3] = {1.5f, 0.96f, 0.42f};
+    BYTE *rays = get_part("planet_explosion", 1, 0, NULL);
+    float bright[3];
+    int i;
+    if (look == &star_looks[YELLOW]) return;
+    for (i = 0; i < 3; i++) { bright[i] = look->blast[i] * 1.5f; change(COMMON, 11, 1, RING, 0x1c + i * 4, bits(look->blast[i])); }
+    if (rays && !memcmp(rays + RAYS_COLOUR, game_rays, sizeof game_rays)) change_colour_of(NULL, "planet_explosion", 1, 0, RAYS_COLOUR, bright);
+    else mega->log("couldn't colour the light rays");
+    for (i = 4; i <= 6; i++) change_colour(COMMON, 11, i, 0x11c, look->blast);
+    change_colour_of(GPU_BITS, COMMON, 11, 10, 0x11c, look->blast);
+    change_colour(WAKE, 1, 0, 0x11c, look->blast);
+    for (i = 1; i <= 2; i++) change_colour("planetary_explosion_pre", 3, i, 0x11c, look->blast);
 }
 
 static int make_unit(float *v);
@@ -905,6 +941,11 @@ static int start_nova(BYTE *scene, BYTE *star)
     nova.going = 1;
     nova.kind = *(int *)(star + PLANET_KIND);
     mega->log("%s: %s, radius %.2f, size %.2f, colour %.2f %.2f %.2f", nova.kind == 2 ? "supernova" : "gas planet", planet_name(star), radius, nova.size, nova.color[0], nova.color[1], nova.color[2]);
+    nova.look = &star_looks[YELLOW];
+    if (nova.kind == 2) {
+        nova.look = &star_looks[star_kind(nova.color)];
+        mega->log("a %s star", nova.look == &star_looks[RED] ? "red" : nova.look == &star_looks[BLUE] ? "blue" : "yellow");
+    }
     ringed = nova.kind == 1 && find_ring(scene, planet_name(star), ring);
     step_in(step, scene);
     nova.belts = dress(scene, star, ringed ? ring : NULL);
@@ -912,6 +953,7 @@ static int start_nova(BYTE *scene, BYTE *star)
     effect_left = EFFECT_TIME;
     fit_ring(radius > 6.37f ? radius / 6.37f : 1);
     if (nova.kind == 2) {
+        star_blast(nova.look);
         play_effect("planet_explosion", middle, radius / 6.37f, 0, 0);
         play_effect(COMMON, middle, radius / 6.37f, 11, 3 << 8);
     } else {
@@ -927,7 +969,6 @@ static int start_nova(BYTE *scene, BYTE *star)
 /* ---- rocky planets. The game breaks these itself: the planet wobbles for 6 s and bursts. This adds
  * to that: eruptions all over the side you see, faster and faster, then a flash, more sparks and
  * blasts among the pieces. The game's own pieces get bigger, and their trails hang around and cool from yellow to red. */
-#define GPU_BITS         ((BYTE *)AT(0xa04f84))
 #define ONLY_SPARKS      0x3ff          /* what to skip of COMMON's 11 parts */
 static int chunks_going(void);
 #define ERUPTION         "planetary_explosion_pre"      /* 3 parts: sound, fire, smoke. Made for a city seen from space */
@@ -1844,7 +1885,7 @@ enum { L_RED, L_BLUE, L_GREEN, L_GAS, L_GLOW = L_GAS + 4, L_BEAM, L_DISC, L_DUST
 #define MAX_PROPS        48
 #define AFTER            (NOVA_BLAST + 0.1f)    /* the real star or planet is gone then */
 typedef struct { BYTE *object; int kind; float born, end, size, speed, way[3], spin, lean, base[9]; } Prop;     /* base: which way its x, y and z point */
-static struct { int count, star, hole; float time, radius, now, middle[3], tint[4][3]; BYTE *scene, *mark; float mark_at[3]; unsigned dice; float __attribute__((aligned(16))) matrix[16]; Prop prop[MAX_PROPS]; } props;
+static struct { int count, star, hole; float time, radius, now, middle[3], tint[4][3]; BYTE *scene; unsigned dice; float __attribute__((aligned(16))) matrix[16]; Prop prop[MAX_PROPS]; } props;
 static BYTE *look_of[LOOKS];
 
 /* How big a gas planet still is: less with every layer that goes, and then there's only the core. */
@@ -1961,17 +2002,17 @@ static void paint(int which, const float *tint, float light, float alpha)
 /* The colours of a moment. */
 static void colour_props(float time)
 {
-    static const float red[3] = {1, 0.2f, 0.12f}, blue[3] = {0.25f, 0.5f, 1}, green[3] = {0.25f, 1, 0.6f}, white[3] = {0.75f, 0.88f, 1}, orange[3] = {1, 0.5f, 0.16f},
-                       dying[3] = {2.4f, 0.2f, 0.02f}, storm[3] = {0.012f, 0.014f, 0.03f}, bolt[3] = {0.7f, 0.8f, 1}, lava[3] = {1, 0.65f, 0.38f}, ember[3] = {1, 0.17f, 0.02f}, ice[3] = {1.05f, 1, 0.92f}, black[3] = {0};
+    static const float white[3] = {0.75f, 0.88f, 1}, orange[3] = {1, 0.5f, 0.16f},
+                       storm[3] = {0.012f, 0.014f, 0.03f}, bolt[3] = {0.7f, 0.8f, 1}, lava[3] = {1, 0.65f, 0.38f}, ember[3] = {1, 0.17f, 0.02f}, ice[3] = {1.05f, 1, 0.92f}, black[3] = {0};
     float along = time < NOVA_BLAST ? time / NOVA_BLAST : 1, heat;
     int i;
     if (props.star) {
         float fade = left_of(time, NOVA_BLAST + 4, NOVA_BLAST + 75), hot = 1 + 3 * expf(-(time - NOVA_BLAST) * 0.9f);
         if (time < NOVA_BLAST) fade = 0;
-        paint(L_RED, red, 0.17f * fade * hot, 1);
-        paint(L_BLUE, blue, 0.16f * fade * hot, 1);
-        paint(L_GREEN, green, 0.1f * fade * hot, 1);
-        paint(L_SKIN, dying, 1, 0.8f * along * sqrtf(along));
+        paint(L_RED, props.tint[0], 0.17f * fade * hot, 1);
+        paint(L_BLUE, props.tint[1], 0.16f * fade * hot, 1);
+        paint(L_GREEN, props.tint[2], 0.1f * fade * hot, 1);
+        paint(L_SKIN, props.tint[3], 1, 0.8f * along * sqrtf(along));
         paint(L_BALL, black, 1, 1);
         paint(L_WHITE, white, 8, 1);
         paint(L_GLOW, props.hole ? orange : white, props.hole ? 0.7f : 1.6f, 1);
@@ -2371,10 +2412,11 @@ static int dress(BYTE *scene, BYTE *planet, const float *ring)
     props.dice = rand();
     props.scene = scene;
     props.star = *(int *)(planet + PLANET_KIND) == 2;
-    props.hole = props.star && *(float *)(planet + AIR_COLOR + 8) > *(float *)(planet + AIR_COLOR) * 1.1f;     /* the big hot ones are blue */
+    props.hole = props.star && nova.look == &star_looks[BLUE];     /* the big hot ones are blue */
     bend_seed = rand() * 32768u + rand();
     light_above = 0.002f;
     if (!like || !(props.radius > 0) || !make_prop_looks()) return 0;
+    if (props.star) memcpy(props.tint, nova.look->cloud, sizeof props.tint);        /* the 3 clouds, and then the dying star */
     if (props.star) dress_star(like, (float *)(scene + 0x2e0));
     else {
         gas_colours(planet, props.tint);
@@ -2385,28 +2427,6 @@ static int dress(BYTE *scene, BYTE *planet, const float *ring)
     return belts;
 }
 static void (*do_place_prop)(BYTE *, const float *) = place_object;
-
-/* The game moves its whole map when you arrive somewhere else, and then what's left here would be in the wrong place.
- * So this keeps an eye on where another planet is. */
-static int map_moved(BYTE *scene)
-{
-    List *planets = scene ? objects(scene, TYPE_PLANET) : NULL;
-    BYTE *other = NULL;
-    unsigned i;
-    int k, moved = 0;
-    for (i = 0; planets && i < planets->count; i++) {
-        BYTE *planet = planets->items[i];
-        if (planet[0x1c] & 8 || planet == nova.star || *(int *)(planet + 0x70) == -1) continue;
-        if (planet == props.mark) {
-            for (k = 0; k < 3; k++) if (!(fabsf(((float *)(planet + 0xa0))[k] - props.mark_at[k]) < 0.5f)) moved = 1;
-            return moved;
-        }
-        if (!other) other = planet;
-    }
-    props.mark = other;                         /* the first look, or that planet is gone */
-    if (other) memcpy(props.mark_at, other + 0xa0, sizeof props.mark_at);
-    return 0;
-}
 
 static void run_props(float seconds)
 {
@@ -2419,7 +2439,6 @@ static void run_props(float seconds)
     if (!props.count || seconds <= 0) return;
     props.time += seconds;
     scene = planet_scene();
-    if (scene == props.scene && map_moved(scene)) { mega->log("the map moved"); clear_props(); return; }
     pieces = scene ? objects(scene, TYPE_PIECE) : NULL;
     for (k = 0; k < props.count; k++) {
         Prop *p = &props.prop[k];
@@ -2547,17 +2566,109 @@ static void run_nova(float seconds)
             remove_object(scene, TYPE_PLANET, i);
             nova.star = NULL;
         } else {
-            static const float red[3] = {1, 0.35f, 0.15f};
+            const float *end = nova.look->dying;
+            float most = end[0] > end[2] ? end[0] : end[2];
             float along = nova.time < NOVA_BLAST ? nova.time / NOVA_BLAST : 1;
             props.now = size;
             resize(nova.star, nova.size * (nova.belts ? 0.985f * belts_size(nova.time) + 0.001f : size));      /* our belts are around the planet then */
-            for (c = 0; c < 3; c++) ((float *)(nova.star + AIR_COLOR))[c] = nova.color[c] * light * (nova.kind == 2 ? 1 + (red[c] - 1) * along : 1);
+            for (c = 0; c < 3; c++) ((float *)(nova.star + AIR_COLOR))[c] = nova.color[c] * light * (nova.kind == 2 ? 1 + (0.15f + 0.85f * end[c] / most - 1) * along : 1);
             if (nova.kind == 2 && nova.time < NOVA_BLAST - NOVA_FALL && nova.time >= nova.next) star_flare(scene, size);
             if (nova.kind == 1 && nova.belts) for (; nova.layer < LAYERS && nova.time >= layer_goes[nova.layer]; nova.layer++) mega->log("layer %d goes", nova.layer + 1);
         }
     }
     mega->flash(white);
     if (nova.time > NOVA_BLAST + 3) nova.going = 0;
+}
+
+/* ---- the game's map. It has no fixed middle: when you fly far enough or arrive somewhere, the game moves and turns
+ * everything to where you are. What this mod puts out there has to come along, so it watches a few planets,
+ * and when they all jump the same way, so does everything here. */
+typedef struct { BYTE *planet; float m[12]; } Mark;             /* 3 directions and a place */
+static Mark marks[4];
+static void refresh_planet(BYTE *planet) { ((void (__thiscall *)(BYTE *))AT(0x80a030))(planet); }
+static void (*do_refresh)(BYTE *) = refresh_planet;
+
+static int read_mark(BYTE *planet, float *m)
+{
+    int i;
+    if (planet[0x1c] & 8) return 0;
+    if (*(int *)(planet + 0x70) == -1) do_refresh(planet);
+    for (i = 0; i < 4; i++) memcpy(m + i * 3, planet + 0x70 + i * 16, 12);
+    for (i = 0; i < 3; i++) if (!make_unit(m + i * 3)) return 0;
+    return 1;
+}
+/* Turns a direction from the old map to the new one. */
+static void map_turn(const float *old, const float *now, float *v)
+{
+    float along[3], out[3] = {0};
+    int i, k;
+    for (i = 0; i < 3; i++) along[i] = dot(v, old + i * 3);
+    for (i = 0; i < 3; i++) for (k = 0; k < 3; k++) out[k] += along[i] * now[i * 3 + k];
+    memcpy(v, out, sizeof out);
+}
+static void map_place(const float *old, const float *now, float *v)
+{
+    int i;
+    for (i = 0; i < 3; i++) v[i] -= old[9 + i];
+    map_turn(old, now, v);
+    for (i = 0; i < 3; i++) v[i] += now[9 + i];
+}
+static void map_matrix(const float *old, const float *now, float *m)
+{
+    int i;
+    for (i = 0; i < 3; i++) map_turn(old, now, m + i * 4);
+    map_place(old, now, m + 12);
+}
+static float apart(const float *a, const float *b)
+{
+    float d[3] = {a[0] - b[0], a[1] - b[1], a[2] - b[2]};
+    return sqrtf(dot(d, d));
+}
+
+static void follow_map(void)
+{
+    BYTE *scene;
+    List *planets;
+    float now[COUNT(marks)][12];
+    int k, i, lead = -1, agree = 0, against = 0, here[COUNT(marks)] = {0}, count = 0;
+    unsigned n;
+    if (!props.count && !chunks.count && !nova.going && !rock.going) { memset(marks, 0, sizeof marks); return; }
+    scene = planet_scene();
+    planets = scene ? objects(scene, TYPE_PLANET) : NULL;
+    if (!planets) return;
+    for (k = 0; k < COUNT(marks); k++) {
+        for (n = 0; marks[k].planet && n < planets->count && planets->items[n] != marks[k].planet; n++) {}
+        if (marks[k].planet && n < planets->count && read_mark(marks[k].planet, now[k])) { here[k] = 1; count++; if (lead < 0) lead = k; }
+        else marks[k].planet = NULL;
+    }
+    if (lead >= 0 && apart(marks[lead].m + 9, now[lead] + 9) > 0.5f) {
+        const float *a = marks[lead].m, *b = now[lead];
+        for (k = lead + 1; k < COUNT(marks); k++) if (here[k]) {
+            float guess[3];
+            memcpy(guess, marks[k].m + 9, sizeof guess);
+            map_place(a, b, guess);
+            if (apart(guess, now[k] + 9) < 1 + 0.001f * apart(a + 9, marks[k].m + 9)) agree++; else against++;
+        }
+        if (agree >= against) {
+            static DWORD said;              /* it can move many times a second */
+            if (GetTickCount() - said > 5000) { said = GetTickCount(); mega->log("the map moved by %.1f %.1f %.1f, %d of %d planets agree", b[9] - a[9], b[10] - a[10], b[11] - a[11], agree + 1, count); }
+            map_place(a, b, props.middle); map_matrix(a, b, props.matrix); map_matrix(a, b, chunks.matrix);
+            map_place(a, b, nova.middle); map_place(a, b, nova.seen_from); map_place(a, b, rock.middle); map_place(a, b, rock.seen_from);
+            for (i = 0; i < props.count; i++) {
+                for (k = 0; k < 3; k++) map_turn(a, b, props.prop[i].base + k * 3);
+                map_turn(a, b, props.prop[i].way);
+            }
+        } else mega->log("a planet moved by itself");
+    }
+    for (k = 0; k < COUNT(marks); k++) if (here[k]) memcpy(marks[k].m, now[k], sizeof now[k]);
+    for (n = 0; count < COUNT(marks) && n < planets->count; n++) {       /* watch another one */
+        for (k = 0; k < COUNT(marks) && marks[k].planet != planets->items[n]; k++) {}
+        if (k < COUNT(marks) || !read_mark(planets->items[n], now[0])) continue;
+        for (k = 0; marks[k].planet; k++) {}
+        marks[k].planet = planets->items[n];
+        memcpy(marks[k].m, now[0], sizeof now[0]);
+        count++;
+    }
 }
 
 /* Blow up a planet from space, the way the game does when its build-up on the ground is over:
@@ -2900,6 +3011,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
         left_before[i] = *left;
     }
     watch_restart(player);
+    follow_map();
     run_nova(seconds);
     run_rock(seconds);
     run_chunks(seconds);
