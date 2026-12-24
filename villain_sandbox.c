@@ -573,6 +573,53 @@ static BYTE *nowhere(void)
     return find_place(NOWHERE);
 }
 
+/* The trip can also go through scenes that only appear on the way, and those have no place either. So while it takes, they're
+ * filled in again before every update of the player. And if one still gets through, the 2 places in the player's update that
+ * read it get the made-up one. */
+#define COMPARE_NAME  0x44d120
+#define COMPARES_NAME 0x5bc5a5
+#define FIND_INSIDE   0x441cc0
+#define FINDS_INSIDE  0x5bc5c4
+#define PLACE_NAME    0x8
+#define PLACES_INSIDE 0x74
+static BYTE *trip_fake;                 /* only set during a trip */
+static void fill_new_places(const char *when)
+{
+    BYTE *player = GLOBAL(BYTE *, PLAYER);
+    int n = trip_fake ? fill_places(NULL, trip_fake) : 0;
+    char line[300];
+    BYTE *scene;
+    int depth = 0, length;
+    if (!n) return;
+    length = snprintf(line, sizeof line, "%d new scenes aren't on the map (%s), from the outside in:", n, when);
+    for (scene = first_scene(); scene && depth < 16 && length < 230; scene = inner_scene(scene), depth++) {
+        List *list = objects(scene, TYPE_SUBSCENE);
+        BYTE *place = list && list->count ? *(BYTE **)(list->items[0] + SCENE_PLACE) : NULL;
+        length += snprintf(line + length, sizeof line - length, " %.24s%s", place ? *(const char **)(place + PLACE_NAME) : "-", player && scene == *(BYTE **)(player + 0x610) ? " (you)" : "");
+    }
+    mega->log("%s", line);
+}
+
+static int (__thiscall *compare_name)(BYTE *, void *);
+static int __thiscall my_compare_name(BYTE *name, void *other)
+{
+    if (name == (BYTE *)PLACE_NAME) {
+        if (!trip_fake) return 1;       /* another name */
+        name = trip_fake + PLACE_NAME;
+    }
+    return compare_name(name, other);
+}
+
+static char (__thiscall *find_inside)(BYTE *, void *, int *);
+static char __thiscall my_find_inside(BYTE *places, void *wanted, int *number)
+{
+    if (places == (BYTE *)PLACES_INSIDE) {
+        if (!trip_fake) { *number = -1; return 0; }
+        places = trip_fake + PLACES_INSIDE;
+    }
+    return find_inside(places, wanted, number);
+}
+
 /* While you travel the game updates everything again and again until you're there. If that never happens it would hang, so
  * after a while the trip is called off, the way the game marks one as finished. */
 #define TRAVEL_STEP   0x5a8064
@@ -585,6 +632,7 @@ static void __thiscall my_travel_step(BYTE *scene, float time)
 {
     BYTE *player = GLOBAL(BYTE *, PLAYER);
     DWORD now;
+    fill_new_places("before a step");
     real_travel_step(scene, time);
     now = GetTickCount();
     if (!travel.steps || now - travel.last > 3000) { travel.start = now; travel.steps = 0; }
@@ -766,9 +814,11 @@ static void do_jobs_once(void)
                 int n = fake ? fill_places(NULL, fake) : 0;
                 if (n) mega->log("%d scenes here aren't on the map", n);
                 travel.gave_up = travel.steps = 0;
+                trip_fake = fake;
                 watcher = start_watch();
                 run_commands(text);
                 end_watch(watcher);
+                trip_fake = NULL;
                 if (fake) fill_places(fake, NULL);
             }
             mega->log("travel done");
@@ -4373,6 +4423,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     int i;
     (void)unused;
     if (!in_free_mode()) leave_free_mode();
+    if (trip_fake) fill_new_places("before an update");
     real_update(player, seconds);
     if (player != GLOBAL(BYTE *, PLAYER)) return;
     if (!in_free_mode()) return;
@@ -5088,6 +5139,9 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
     draw_arrow = (void (__thiscall *)(BYTE *, void *, const float *, const float *, const float *, float, float, const float *))AT(DRAW_ARROW);
     if (!change_call(DRAWS_ARROW, DRAW_ARROW, my_draw_arrow)) mega->log("building pieces get a small arrow");
     if (!change_call(THROWS, LAUNCH, my_launch)) mega->log("building pieces are thrown slowly");
+    compare_name = (void *)AT(COMPARE_NAME);
+    find_inside = (void *)AT(FIND_INSIDE);
+    if (!change_call(COMPARES_NAME, COMPARE_NAME, my_compare_name) || !change_call(FINDS_INSIDE, FIND_INSIDE, my_find_inside)) mega->log("travelling from another galaxy can crash");
     if (!change_call(TRAVEL_STEP, UPDATE_SCENE, my_travel_step)) mega->log("a trip that never ends can still hang the game");
     if (!connect_blast()) mega->log("multishot doesn't work for the blasts");
     if (!connect_beams()) mega->log("multishot doesn't work for heat vision");

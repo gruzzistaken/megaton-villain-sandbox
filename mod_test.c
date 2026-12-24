@@ -297,6 +297,12 @@ static void test_travel(void)
 {
     static BYTE pl[0x1000]; BYTE*old=GLOBAL(BYTE*,PLAYER),**to=(BYTE**)(pl+GOING_TO);
     real_travel_step=fake_step; GLOBAL(BYTE*,PLAYER)=pl; memset(&travel,0,sizeof travel);
+    { static BYTE*hold; static BYTE fakep[0x100]; static const char*other[2]; int num=5; const char*same="go_nowhere"; const char*away="zanjan"; BYTE*kept=trip_fake;
+      CHECK(change_call(COMPARES_NAME,COMPARE_NAME,my_compare_name)&&change_call(FINDS_INSIDE,FIND_INSIDE,my_find_inside));
+      compare_name=(void*)AT(COMPARE_NAME); find_inside=(void*)AT(FIND_INSIDE); trip_fake=NULL; hold=fakep; other[0]=away; ((int*)other)[1]=6;
+      CHECK(my_compare_name((BYTE*)8,other)==1); CHECK(!my_find_inside((BYTE*)0x74,&hold,&num)&&num==-1);
+      trip_fake=fakep; *(const char**)(fakep+8)=same; *(int*)(fakep+12)=10; CHECK(my_compare_name((BYTE*)8,other)==1); num=5; CHECK(!my_find_inside((BYTE*)0x74,&hold,&num)&&num==-1);
+      other[0]=same; ((int*)other)[1]=10; CHECK(my_compare_name((BYTE*)8,other)==0); trip_fake=kept; }
     CHECK(change_call(TRAVEL_STEP,UPDATE_SCENE,my_travel_step)); CHECK(!change_call(TRAVEL_STEP,UPDATE_SCENE,my_travel_step));
     *to=pl; my_travel_step(pl,.5f); my_travel_step(pl,.5f); CHECK(went==2&&*to==pl&&travel.steps==2); travel.start-=TRAVEL_TIME+100; my_travel_step(pl,.5f); CHECK(!*to&&travel.gave_up&&!travel.steps);
     travel.gave_up=0; *to=pl; my_travel_step(pl,.5f); travel.start-=TRAVEL_TIME+100; travel.last-=4000; my_travel_step(pl,.5f); CHECK(*to==pl&&!travel.gave_up); *to=NULL; my_travel_step(pl,.5f); CHECK(!travel.steps&&!travel.gave_up); GLOBAL(BYTE*,PLAYER)=old; went=0;
