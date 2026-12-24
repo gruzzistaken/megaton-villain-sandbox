@@ -4910,6 +4910,7 @@ static void (*do_break_line)(const float *) = game_break_line;
 #define TOUCHES_SCENE    0x4c9130       /* cdecl, 12 values: place *, way *, ... */
 #define TOUCHES_MESH     0x4beee0       /* the same */
 #define TOUCHES_OBJECT   0x4bf730       /* the same, and [10] is in the object at 0x144 */
+#define BUMP_LOOK        60.0f          /* m: in one frame he flies up to 40 m, and a bump is up to 60 m */
 #define THROUGH_FOR      0.6f           /* seconds after the last hole, or as long as a building is near */
 static int change_call(DWORD where, DWORD from, void *to);
 typedef struct { DWORD v[12]; } Touch;
@@ -4931,7 +4932,7 @@ static int touch(int which, Touch t)
     for (i = 0; i < 3; i++) push[i] = at[i] - before[i] + way[i] - before[3 + i];
     size = sqrtf(dot(push, push));
     memcpy(ball, flight.at, 12);
-    ball[3] = TUNNEL;
+    ball[3] = BUMP_LOOK;
     if (which == 2 && *(int *)(t.v[10] - 0x144 + 0x14) == GLOBAL(int, TYPE_UFO)) why = "an enemy";
     else if (push[1] > size * 0.7f) why = "the ground";
     else if ((!tunnels || flight.since > THROUGH_FOR) && !do_buildings(ball, found, COUNT(found))) why = "no building near";
