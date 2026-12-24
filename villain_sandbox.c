@@ -3564,16 +3564,19 @@ static int break_from_space(BYTE *planet)
 
 static int (*do_break)(BYTE *) = break_from_space;       /* tests replace this */
 
-/* Before a planet blows up, slide the player back from it, on its sunny side, until all of it is in view.
- * The planet breaks when that's done. It starts with a trip like the picker's, to get to the scene the
- * planets are in. That leaves the picture dark for a moment, which the blast's white flash hides. From
- * there the player is moved a bit each frame. Out there the planet's middle is 0 0 0, up is away from it,
- * and 1 is a thousand km. A trip makes the game update the player again, so none of this may start inside itself. */
-#define PUSH_TIME        3200           /* thousandths of a second */
-#define PUSH_WAITS       250            /* of those, before it starts moving: until then the picture is white */
-#define PUSH_FROM        1.2            /* heights, in planet sizes. Much closer and the game uses its near-ground scene */
-#define PUSH_TO          3.0
-static struct { char planet[64], place[80]; DWORD start; int steps, trips, busy, settle; double size; } push;      /* size in metres */
+/* Before a planet blows up, the player is pushed back from where he fired, straight back along the shot, until all of the planet
+ * is in view. Then it breaks. Near a planet the player is in a scene of his own, in other units and turned another way, and it
+ * changes on the way up. So the way is kept as the planet sees it, and each frame's bit of it is worked out for the scene he's in. */
+#define PUSH_TIME        3000           /* thousandths of a second */
+#define PUSH_TO          3.0            /* the height where it ends, in planet sizes */
+#define PUSH_LEAST       0.5            /* he's always pushed this far, also in planet sizes */
+#define PLAYER_SCENE     0x610
+#define SUB_INNER        0x190          /* CSubScene: the scene inside this one, the one around it, and how to get from here to the inner one */
+#define SUB_OUTER        0x194          /* and back. Rows of four doubles */
+#define SUB_TO_INNER     0x1a0
+#define SUB_FROM_INNER   0x220
+static struct { char planet[64]; DWORD start; int steps, lost; double size, far_, done; float way[3]; BYTE *scene; } push;      /* size and far_ in the planets' scene, where 1 is a thousand km */
+static struct { BYTE *planet; float way[3]; } shot_back;        /* the way back from the last planet breaker, as the planet sees it */
 
 /* How far along a smooth push is, 0 to 1 for both. It's how the game moves the player when the Earth breaks: getting up to speed
  * softly, then slowing down for a long time. */
@@ -3585,69 +3588,126 @@ static double glide(double along)
     return (1 - (1 + k * along) * exp(-k * along)) / end;
 }
 
-static double push_height(double along)
+static BYTE *subscene_of(BYTE *scene)
 {
-    along = glide((along * PUSH_TIME - PUSH_WAITS) / (PUSH_TIME - PUSH_WAITS));
-    return PUSH_FROM + (PUSH_TO - PUSH_FROM) * along;
+    List *list = scene ? objects(scene, TYPE_SUBSCENE) : NULL;
+    return list && list->count ? list->items[0] : NULL;
 }
 
-static void push_trip(double height)
+/* A direction, with its length, through one of those. */
+static void go_through(const double *m, double *v)
 {
-    char text[256];
-    snprintf(text, sizeof text, "CScriptTeleportPlayer { pos { \"%s\" { 0.0 %.1f 0.0 } } pitch -1.5 }", push.place, height * push.size);
-    push.busy = 1;
-    run_commands(text);
-    push.busy = 0;
-    push.settle = 5;
+    double out[3];
+    int k;
+    for (k = 0; k < 3; k++) out[k] = v[0] * m[k] + v[1] * m[4 + k] + v[2] * m[8 + k];
+    memcpy(v, out, sizeof out);
 }
 
-/* Up or down to that height, if the player is where the trip should have left it. The game keeps four copies. */
-static int push_move(BYTE *player, double height)
+static int way_out(BYTE *scene, BYTE *outer, double *v)
 {
-    static const int copies[] = {0x198, 0x370, 0xcb8, 0xd14};
-    float to = (float)((1 + height) * push.size / 1e6), now = *(float *)(player + 0x198);
+    BYTE *sub;
+    int depth;
+    for (depth = 0; scene != outer; depth++) {
+        if (depth > 16 || !(sub = subscene_of(scene)) || !(scene = *(BYTE **)(sub + SUB_OUTER)) || !(sub = subscene_of(scene))) return 0;
+        go_through((double *)(sub + SUB_FROM_INNER), v);
+    }
+    return 1;
+}
+
+static int way_in(BYTE *scene, BYTE *inner, double *v)
+{
+    BYTE *sub;
+    int depth;
+    for (depth = 0; scene != inner; depth++) {
+        if (depth > 16 || !(sub = subscene_of(scene)) || !*(BYTE **)(sub + SUB_INNER)) return 0;
+        go_through((double *)(sub + SUB_TO_INNER), v);
+        scene = *(BYTE **)(sub + SUB_INNER);
+    }
+    return 1;
+}
+
+/* When a planet breaker leaves. The way is the player's scene's. */
+static void remember_shot(BYTE *player, BYTE *planet, const float *way)
+{
+    double v[3] = {-way[0], -way[1], -way[2]}, length;
+    float back[3], m[12];
     int i;
-    if (!(now > push.size / 1e6 && now < (PUSH_TO + 2) * push.size / 1e6)) return 0;
-    for (i = 0; i < COUNT(copies); i++) *(float *)(player + copies[i]) = to;
+    shot_back.planet = NULL;
+    if (!way_out(*(BYTE **)(player + PLAYER_SCENE), planet_scene(), v)) return;
+    length = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);         /* tiny, when his scene is in metres */
+    if (!(length > 0)) return;
+    for (i = 0; i < 3; i++) back[i] = (float)(v[i] / length);
+    if (!make_unit(back) || !read_mark(planet, m)) return;
+    for (i = 0; i < 3; i++) shot_back.way[i] = dot(back, m + i * 3);
+    shot_back.planet = planet;
+}
+
+/* Sets push.way and push.far_. Returns 0 when it can't be worked out. */
+static int aim_push(BYTE *planet)
+{
+    BYTE *scene = planet_scene();
+    float m[12], from[3], up[3], back[3] = {0}, along;
+    double b, c, end = (1 + PUSH_TO) * push.size;
+    int i, k;
+    if (!scene || !(push.size > 0) || !read_mark(planet, m)) return 0;
+    for (i = 0; i < 3; i++) up[i] = from[i] = ((float *)(scene + 0x2e0))[i] - m[9 + i];
+    if (!make_unit(up)) return 0;
+    if (shot_back.planet == planet) for (i = 0; i < 3; i++) for (k = 0; k < 3; k++) back[k] += shot_back.way[i] * m[i * 3 + k];
+    else memcpy(back, up, sizeof back);
+    along = dot(back, up);
+    if (along < 0.2f) for (i = 0; i < 3; i++) back[i] += (0.2f - along) * up[i];        /* never into the ground */
+    if (!make_unit(back)) return 0;
+    b = dot(from, back);
+    c = dot(from, from) - end * end;
+    push.far_ = c < 0 ? -b + sqrt(b * b - c) : 0;
+    if (push.far_ < PUSH_LEAST * push.size) push.far_ = PUSH_LEAST * push.size;
+    for (i = 0; i < 3; i++) push.way[i] = dot(back, m + i * 3);
+    mega->log("pushing the player back from %s: %.2f sizes from its middle, %.2f to go, %.2f of it upwards", push.planet, sqrt(dot(from, from)) / push.size, push.far_ / push.size, dot(back, up));
+    return 1;
+}
+
+/* That much further back. The game keeps four copies of where the player is. */
+static int push_move(BYTE *player, BYTE *planet, double much)
+{
+    static const int copies[] = {0x194, 0x36c, 0xcb4, 0xd10};
+    BYTE *scene = *(BYTE **)(player + PLAYER_SCENE);
+    double v[3] = {0};
+    float m[12];
+    int i, k;
+    if (!read_mark(planet, m)) return 0;
+    for (i = 0; i < 3; i++) for (k = 0; k < 3; k++) v[k] += push.way[i] * m[i * 3 + k] * much;
+    if (!way_in(planet_scene(), scene, v)) return 0;
+    if (scene != push.scene) {
+        push.scene = scene;
+        mega->log("push step %d, in scene %p, moving %.4f %.4f %.4f", push.steps, (void *)scene, v[0], v[1], v[2]);
+    }
+    for (i = 0; i < COUNT(copies); i++) for (k = 0; k < 3; k++) ((float *)(player + copies[i]))[k] += (float)v[k];
     return 1;
 }
 
 static void (*do_build)(BYTE *, BYTE *) = build_ahead;   /* tests replace this */
 static void run_push(BYTE *player)
 {
-    double along, white;
+    double along, now;
     BYTE *scene;
     List *planets;
     unsigned i;
-    if (!push.planet[0] || push.busy) return;
+    if (!push.planet[0]) return;
     along = (GetTickCount() - push.start) / (double)PUSH_TIME;
-    if (along > 1) along = 1;
-    if (!push.steps++) {        /* the game puts the player there in its next update */
-        mega->flash(1);
-        push_trip(PUSH_FROM);
-        return;
-    }
-    if (push_move(player, push_height(along))) push.settle = 0;
-    else if (push.settle > 0) {         /* a trip takes the game a few updates */
-        push.settle--;
-        mega->flash(1);
-        return;
-    } else if (push.trips < 4 || along >= 1) {
-        mega->log("the player wasn't where it should be, at height %.4f, planet size %.4f", *(float *)(player + 0x198), push.size / 1e6);
-        push.trips++;
-        push_trip(along >= 1 ? PUSH_TO : push_height(along) + 0.3 * push.trips);
-        push_move(player, push_height(along));
-    }
-    white = 1 - (along * PUSH_TIME - PUSH_WAITS) / 500;
-    mega->flash(white > 1 ? 1 : white > 0 ? (float)white : 0);
+    now = glide(along);
     scene = planet_scene();
     planets = scene ? objects(scene, TYPE_PLANET) : NULL;
     for (i = 0; planets && i < planets->count && strcmp(planet_name(planets->items[i]), push.planet); i++) {}
+    if (planets && i < planets->count) {
+        push.steps++;
+        if (push_move(player, planets->items[i], (now - push.done) * push.far_)) push.done = now;
+        else push.lost++;
+    }
     if (along < 1) {
-        if (planets && i < planets->count && !push.settle && !(planets->items[i][0x1c] & 8)) do_build(scene, planets->items[i]);
+        if (planets && i < planets->count && !(planets->items[i][0x1c] & 8)) do_build(scene, planets->items[i]);
         return;
     }
-    mega->log("pushed back from %s in %d steps, %lu ms", push.planet, push.steps, GetTickCount() - push.start);
+    mega->log("pushed back from %s in %d steps (%d lost), %lu ms", push.planet, push.steps, push.lost, GetTickCount() - push.start);
     push.planet[0] = 0;
     breaking_until = GetTickCount() + 10000;
     if (planets && i < planets->count && do_break(planets->items[i])) mega->log("it broke");
@@ -3658,7 +3718,6 @@ static void run_push(BYTE *player)
  * the star, and forgets them when you leave. So the usual way of travelling only goes to a galaxy. From there the player is moved
  * to one of its stars, and when that has its planets, to one of them. */
 #define TYPE_STARS       0xa7382c       /* a galaxy's stars, kept like TYPE_GALAXIES keeps galaxies */
-#define PLAYER_SCENE     0x610
 #define LOOKS_AT         0xa6c
 #define TRIP_STAR        1
 #define TRIP_PLANET      2
@@ -4232,14 +4291,17 @@ static int push_then_break(BYTE *planet)
     int kind = *(int *)(planet + PLANET_KIND);
     const char *name = planet_name(planet);
     if (push.planet[0] || nova.going) return 0;
-    if (kind < 0 || kind > 2 || strlen(name) >= sizeof push.planet || !make_planet_place(name, push.place, sizeof push.place)) return do_break(planet);
+    if (kind < 0 || kind > 2 || strlen(name) >= sizeof push.planet) return do_break(planet);
+    memset(&push, 0, sizeof push);
     strcpy(push.planet, name);
-    push.size = *(float *)(planet + SIZE) * 1e6;        /* its real size, so it also fits planets that aren't on the list */
-    if (!(push.size > 1000)) push.size = view_height(name) / 2.2;
+    push.size = *(float *)(planet + SIZE);              /* its real size, so it also fits planets that aren't on the list */
     push.start = GetTickCount();
-    push.steps = push.trips = push.settle = 0;
     no_stock = NULL;
-    mega->log("pushing the player back from %s", name);
+    if (!aim_push(planet)) {
+        push.planet[0] = 0;
+        mega->log("no push from %s", name);
+        return do_break(planet);
+    }
     return 1;
 }
 static int (*start_break)(BYTE *) = push_then_break;
@@ -4312,11 +4374,13 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_shot_update(BY
         if (doomed()) {
             shot[SHOT_BREAKER] = 0;                 /* once is enough for one planet */
         } else if (ready && ground && !on_earth && aimed_at(player, planet, at, way)) {
+            remember_shot(player, planet, way);
             flight->breaker = 1;
             flight->limit = 25000;                          /* one second of flight */
         } else if (ready && on_earth && way[1] < 0.2f) {
             float *velocity = (float *)(shot + SHOT_VELOCITY);
             flight->breaker = flight->low = 1;
+            remember_shot(player, planet, way);
             way[0] = way[2] = velocity[0] = velocity[2] = 0;
             way[1] = -1;
             velocity[1] = -*(float *)(shot + SHOT_SPEED);
