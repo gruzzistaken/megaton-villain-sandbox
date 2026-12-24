@@ -39,6 +39,7 @@ static int fl_buildings(const float*b,unsigned*f,int most){ (void)most; fl_looks
 static int thin_building(const float*b,unsigned*f,int most){ float y=b[1]; (void)most; f[0]=12; return y-b[3]<41&&fabs(b[0]-88)<b[3]&&fabs(b[2]-91)<b[3]; }
 static BYTE wd_part[2][0x200],wd_copy[SMOKE_KINDS][0x200]; static float wd_points[2+SMOKE_KINDS][8][24]; static int wd_copies,wd_ready;
 static void wd_fill(BYTE*p,float(*pts)[24]){ static const int at[6]={PART_RADIUS,PART_LIFE,PART_OFTEN,PART_ALPHA,PART_SIZE,PART_COLOUR}; int i; for(i=0;i<6;i++){ int c=i==5; *(float**)(p+at[i]+(c?16:8))=pts[i]; *(int*)(p+at[i]+(c?20:12))=i==3?4:i>3?2:1; } }
+static int yes_hands(void){ return 1; }
 static BYTE*wd_get(const char*e,int n,int p,BYTE*k){ CHECK(!strcmp(e,SMOKE)&&n==2&&k==BITS); return wd_part[p]; }
 static BYTE*wd_do_copy(BYTE*p){ BYTE*c=wd_copy[wd_copies]; CHECK(p==wd_part[1]&&wd_copies<SMOKE_KINDS); memcpy(c,p,0x200); memcpy(wd_points[2+wd_copies],wd_points[1],sizeof wd_points[1]); wd_fill(c,wd_points[2+wd_copies]); wd_copies++; return c; }
 static void wd_do_ready(BYTE*p){ (void)p; wd_ready++; }
@@ -299,6 +300,11 @@ static void test_lift(void)
       pull_pieces(pl,1/60.f); CHECK(!pull.piece&&pull.held&&pull.coming);
       for(f=0;f<200&&pull.coming;f++){ was=at[0]; pull_pieces(pl,1/60.f); CHECK(at[0]>was&&at[0]<=97); } CHECK(!pull.coming&&fabsf(go[0]-97)<.01f); was=at[0]; pull_pieces(pl,1/60.f); CHECK(at[0]==was); e[0]-=7; }
     my_find_cars(scene,0,0,0,-1,0,1); CHECK(pull.piece==pc[0]); pc[0][0x1c]=8; pull_pieces(pl,1/60.f); CHECK(!pull.piece); pc[0][0x1c]=0;
+    /* with VR controllers one yank is enough, it stays until it's thrown or he yanks again */
+    { int f; float*at=(float*)(part+0x10),was; is_hand_play=yes_hands; pull.last=NULL; my_find_cars(scene,0,0,0,-1,0,1); pull_pieces(pl,1/60.f); CHECK(pull.piece==pc[0]); for(f=0;f<90;f++) pull_pieces(pl,1/60.f); CHECK(pull.piece==pc[0]&&pull.held&&*(float*)(part+0x58)==LIFT_TIME); was=at[0]; e[0]+=7; pull_pieces(pl,1/60.f); CHECK(at[0]>was+6.9f); e[0]-=7;
+      { static const float v[3]={50,0,0},z[3]; void*keep=(void*)do_launch; int kl=launches; GLOBAL(int,TYPE_FAST_THROW)=178; do_launch=fake_launch; my_launch(pc[0],v,z,30,0,0); CHECK(!pull.piece); (void)keep; launches=kl; hards=0; memset(thrown,0,sizeof thrown); }
+      pull_pieces(pl,1/60.f); my_find_cars(scene,0,0,0,-1,0,1); pull_pieces(pl,1/60.f); CHECK(pull.piece==pc[0]); my_find_cars(scene,0,0,0,-1,0,1); pull_pieces(pl,1/60.f); CHECK(pull.piece==pc[0]);   /* the same yank */
+      pull_pieces(pl,1/60.f); pull.since-=1000; my_find_cars(scene,0,0,0,-1,0,1); pull_pieces(pl,1/60.f); CHECK(!pull.piece&&pull.wait); my_find_cars(scene,0,0,0,-1,0,1); pull_pieces(pl,1/60.f); CHECK(!pull.piece); pull_pieces(pl,1/60.f); CHECK(!pull.wait); is_hand_play=hand_play; launches=0; hards=0; memset(thrown,0,sizeof thrown); pull.yanking=0; }
     { static float a[3]={120,25,-60},b[3]={160,25,-60},w[3]={1,0,0}; draw_arrow=fake_arrow; *(BYTE**)(pl+CAN_THROW_THIS)=pc[0]; ((float*)(pc[0]+BOX))[4]=85; my_draw_arrow(pl,pl,a,b,w,3,4,w); CHECK(drawn[0]==120&&fabsf(drawn[1]-(85+19.2f))<.01f&&drawn[2]==-60&&drawn[3]==280&&drawn[4]==drawn[1]&&drawn[5]==-60&&drawn[6]==24&&drawn[7]==32);   /* twice as big, on the roof */
       *(BYTE**)(pl+CAN_THROW_THIS)=pl; my_draw_arrow(pl,pl,a,b,w,3,4,w); CHECK(drawn[1]==25&&drawn[3]==160&&drawn[6]==3); CHECK(AT(DRAWS_ARROW)[0]==0xe8&&AT(DRAW_ARROW)[0]==0x83); }
     { static const float v[3]={50,0,0},z[3]; BYTE*o=pc[0]; float*at=place_of(o),x=at[0],size=0; int f; const float*b=box_of(o); for(f=0;f<3;f++) size=fmaxf(size,b[f+3]-b[f]);

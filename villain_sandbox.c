@@ -4522,7 +4522,7 @@ static void lift_pieces(void)
 #define PULL_SIDES       2.0f           /* down at 1 side, but a building that close fills the screen */
 #define PULL_LEAST       30.0f          /* and as far as a car at least */
 #define GLOW_EVERY       70             /* ms */
-static struct { BYTE *piece, *last; int asked, held, coming, wait; DWORD glow; float far_off, to[3], eyes[3]; } pull;
+static struct { BYTE *piece, *last; int asked, held, coming, wait, yanking; DWORD glow, since; float far_off, to[3], eyes[3]; } pull;
 
 static int is_loose_piece(BYTE *piece)
 {
@@ -4638,6 +4638,12 @@ static void bring(BYTE *part, const float *along, float seconds)
     pull.coming = pull.piece || left >= 1;
 }
 
+/* With VR controllers there is no button to hold: he pulls the trigger and yanks a hand towards himself. The game keeps a car
+ * from then on until he throws it, so a piece stays as well. One more yank drops it. */
+#define HAND_PLAY        0x1882         /* a byte in the game */
+static int hand_play(void) { BYTE *game = GLOBAL(BYTE *, GAME); return game && game[HAND_PLAY]; }
+static int (*is_hand_play)(void) = hand_play;       /* the tests change it */
+static void fall(BYTE *player, BYTE *object, int car);
 static void forget_throw(BYTE *piece);
 static void follow_dropped(BYTE *piece, int car);
 static void pull_pieces(BYTE *player, float seconds)
@@ -4648,6 +4654,17 @@ static void pull_pieces(BYTE *player, float seconds)
     int k, asked = pull.asked;
     pull.asked = 0;
     if (!asked) pull.wait = 0;
+    if (is_hand_play()) {
+        int again = asked && !pull.yanking;
+        pull.yanking = asked;
+        if (again && pull.piece && pull.held && now - pull.since > 700 && is_loose_piece(pull.piece) && part_of(pull.piece, PART_LIFTED)) {
+            fall(player, pull.piece, 0);
+            pull.piece = pull.last = NULL;
+            pull.coming = 0;
+            pull.wait = 1;
+        }
+        asked = 1;
+    }
     if (pull.piece && (!asked || !is_loose_piece(pull.piece))) {
         mega->log(asked ? "the building piece broke" : "let go of the building piece");
         pull.piece = NULL;
@@ -4663,6 +4680,7 @@ static void pull_pieces(BYTE *player, float seconds)
         }
         for (k = 0; k < 3; k++) pull.to[k] = place_of(pull.piece)[k] - middle[k] + eyes[k] + look[k] * pull.far_off;
         memcpy(pull.eyes, eyes, sizeof pull.eyes);
+        if (!pull.held) pull.since = now;
         if (!pull.held) mega->log("pulling a building piece, %.0f x %.0f x %.0f, from %.0f away", box[3] - box[0], box[4] - box[1], box[5] - box[2],
                                   sqrtf(powf(middle[0] - eyes[0], 2) + powf(middle[1] - eyes[1], 2) + powf(middle[2] - eyes[2], 2)));
         part = part_of(pull.piece, PART_LIFTED);
@@ -4779,6 +4797,7 @@ static BYTE *__attribute__((cdecl, force_align_arg_pointer)) my_launch(BYTE *obj
     }
     for (k = 0; k < 3; k++) fast[k] = velocity[k] / speed * THROW_SPEED;
     part = do_launch(object, fast, spin, time, car ? hard : 1, more);
+    if (object == pull.piece) pull.piece = NULL;
     if (!car && part && part == part_of(object, PART_LOOSE)) part[LOOSE_BREAKS] = 1;
     forget_throw(object);
     mine = follow(object, car, 0);
