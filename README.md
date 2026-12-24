@@ -44,7 +44,7 @@ In Free Mode, telekinesis also works on the pieces of buildings you cut off, wit
 
 Thrown pieces and cars fly much faster than in the normal game, and they damage what they hit. A piece also cuts up the building it hits; a car makes a smaller hole, and does it again each time it bounces. After 4 hard hits the car blows up. Click the middle mouse button to let go of what's floating, so it falls and does damage where it lands.
 
-Smoke rises from damaged buildings, at the hole or the heat vision cut, until nothing of the building is left there. Every column looks a bit different, and the wind blows another way each time you start the game.
+About half of the damaged spots on buildings smoke, at the hole or the heat vision cut, until nothing of the building is left there. Every column looks a bit different, and the wind blows another way each time you start the game.
 
 Fly fast enough (150 m/s or more) and you go straight through buildings, leaving a hole.
 

@@ -4698,6 +4698,8 @@ static int add_smoke(const float *at, float reach, unsigned building, float hole
     return 1;
 }
 
+static float smoke_chance = 0.5f;       /* not every damaged spot smokes */
+
 static int has_building(const float *middle, float radius, unsigned building)
 {
     unsigned found[32];
@@ -4752,6 +4754,7 @@ static void smoke_from(const float *ball, float hole)
         }
         if (k == n) { n = 1; continue; }
         used[made++] = found[k];
+        if (luck(0, 1) >= smoke_chance) { mega->log("no smoke from building %u this time", found[k]); continue; }
         close_in(edge, found[k]);
         if (add_smoke(edge, edge[3] * 1.3f + 1, found[k], hole)) mega->log("smoke from building %u, at %.0f %.0f %.0f, for %.0f m", found[k], edge[0], edge[1], edge[2], hole * 2);
     }
