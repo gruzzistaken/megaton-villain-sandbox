@@ -94,16 +94,21 @@ static void test_balls(void)
   shots=0; spread=3; charge=0; memset(extra_megatons,0,sizeof extra_megatons); ball_go=go; ball_end=end; GLOBAL(BYTE,FREE_MODE)=mode; GLOBAL(BYTE*,PLAYER)=was; GLOBAL(BYTE*,CAMERA)=camera;
 }
 /* A stand-in for the game's heat ray code: my_beam_in, a block that notes what it sees and scribbles over its frame, my_beam_out. */
-BYTE ray_player[0x1000]; static float ray_ways[20][3]; static int ray_runs, ray_seen[20], ray_dirty; int ray_flag;
-__attribute__((cdecl,force_align_arg_pointer)) void t_ray(BYTE*p,int*frame) { memcpy(ray_ways[ray_runs],p+BEAM_WAY,12); ray_seen[ray_runs]=*(int*)(p+0x914); (*(int*)(p+0x914))++; *(int*)(p+TRAIL_ON)=100+ray_runs; *(int*)(p+0x968)=1; ((float*)(p+0x97c))[0]=ray_runs; *(float*)(p+BEAM_TIMES)+=1; if(frame[3]!=0x1234) ray_dirty++; frame[3]=ray_runs; ray_runs++; }
+static BYTE ray_obj[20][0x40]; BYTE ray_player[0x1000]; static float ray_ways[20][3]; static int ray_runs, ray_seen[20], ray_dirty; int ray_flag;
+__attribute__((cdecl,force_align_arg_pointer)) void t_ray(BYTE*p,int*frame) { memcpy(ray_ways[ray_runs],p+BEAM_WAY,12); ray_seen[ray_runs]=*(int*)(p+0x914); (*(int*)(p+0x914))++; *(int*)(p+TRAIL_ON)=(int)ray_obj[ray_runs]; *(int*)(ray_obj[ray_runs]+0x14)=14; *(int*)(p+0x968)=1; ((float*)(p+0x97c))[0]=ray_runs; *(float*)(p+BEAM_TIMES)+=1; if(frame[3]!=0x1234) ray_dirty++; frame[3]=ray_runs; ray_runs++; }
 __attribute__((naked)) void t_ray_go(void) { __asm__("movl %esp,%eax\n\tpushl %eax\n\tpushl %ebx\n\tcall _t_ray\n\taddl $8,%esp\n\tjmp _my_beam_out"); }
 __attribute__((naked)) void t_ray_end(void) { __asm__("sete _ray_flag\n\tmovl %ebp,%esp\n\tpopl %edi\n\tpopl %esi\n\tpopl %ebx\n\tpopl %ebp\n\tret"); }
 __attribute__((naked)) void t_ray_run(void) { __asm__("pushl %ebp\n\tpushl %ebx\n\tpushl %esi\n\tpushl %edi\n\tmovl %esp,%ebp\n\tsubl $0x120,%esp\n\tmovl $0x1234,12(%esp)\n\tmovl $_ray_player,%ebx\n\tjmp _my_beam_in"); }
 static int ray_draws; static float ray_ends[20][3]; static void __thiscall t_draw(void*l,const float*from,const float*to,float w,void*look,void*c,int a,float b) { CHECK(l==(void*)5&&w==2&&look==(void*)6&&c==(void*)7&&a==8&&b==9&&from==ray_ends[19]); memcpy(ray_ends[ray_draws++],to,12); }
+static int tr_draws,tr_glows; static BYTE*tr_points[20]; static void t_trail(int o,BYTE*p,BYTE*w){ CHECK(w==p+12); CHECK(o>=(int)ray_obj[0]&&o<(int)ray_obj[20]); tr_points[tr_draws++]=p; }
+static void t_glow(const float*at,const float*c,float size){ (void)at; CHECK(size==.5f?fabsf(c[0]-1)<.01f&&fabsf(c[1]-128/255.f)<.01f&&c[2]==0:size==.25f&&c[2]==1); tr_glows++; }
+int tr_eax,tr_ok; __attribute__((naked)) void t_trail_end(void){ __asm__("movl %eax,_tr_eax\n\tfaddp\n\tfistpl _tr_ok\n\tmovd %xmm1,%eax\n\taddl %eax,_tr_ok\n\tpopl %esi\n\tret"); }
+__attribute__((naked)) void t_trail_run(void){ __asm__("pushl %esi\n\tmovl $_ray_player,%esi\n\tfld1\n\tfld1\n\tmovl $40,%eax\n\tmovd %eax,%xmm1\n\tjmp _my_trails"); }
 static void test_beams(void)
 {
+  static BYTE*ray_list[20]; static BYTE*ray_scene[0x40]; static List ray_objs,*ray_tab[200]; BYTE*scene_was=GLOBAL(BYTE*,CURRENT_SCENE); void*tgo;
   int n,f,k,want; BYTE mode=GLOBAL(BYTE,FREE_MODE),*was=GLOBAL(BYTE*,PLAYER); void*go,*end; float way[3]={0,0,1},side[3],m[3]; DrawBeamFn draw;
-  CHECK(connect_beams()); CHECK(!connect_beams()); CHECK(beam_go==AT(0x5c351a)&&beam_end==AT(0x5c44af)); CHECK(*AT(BEAM_IN)==0xe9&&*AT(BEAM_OUT)==0xe9);
+  CHECK(connect_beams()); CHECK(!connect_beams()); CHECK(beam_go==AT(0x5c351a)&&beam_end==AT(0x5c44af)); CHECK(*AT(BEAM_IN)==0xe9&&*AT(BEAM_OUT)==0xe9&&*AT(TRAIL_IN)==0xe9&&trail_go==AT(0x541575)&&*AT(0x541575)==0xf3); tgo=trail_go; trail_go=t_trail_end; do_draw_trail=t_trail; do_ray_glow=t_glow; for(k=0;k<20;k++) ray_list[k]=ray_obj[k]; ray_objs.items=ray_list; ray_objs.count=20; ray_tab[14]=&ray_objs; *(List***)((BYTE*)ray_scene+0x1c)=ray_tab; GLOBAL(BYTE*,CURRENT_SCENE)=(BYTE*)ray_scene;
   draw=(DrawBeamFn)(AT(0x54133b)+5+*(int*)AT(0x54133c)); CHECK((void*)draw==(void*)my_draw_beam); go=beam_go; end=beam_end; beam_go=t_ray_go; beam_end=t_ray_end; do_draw_beam=t_draw; GLOBAL(BYTE,FREE_MODE)=1; GLOBAL(BYTE*,PLAYER)=ray_player; spread=4; sideways(way,side);
   for(n=0;n<COUNT(shot_counts);n++) {
     want=shot_counts[n]; shots=n; memset(ray_player,0,sizeof ray_player); memcpy(ray_player+BEAM_WAY,way,12);
@@ -112,16 +117,18 @@ static void test_beams(void)
     for(f=0;f<3;f++) {
       ray_runs=ray_dirty=0; ray_player[0x6b4]=f&1; t_ray_run(); CHECK(ray_runs==want&&!ray_dirty&&ray_flag==!(f&1)&&!memcmp(ray_player+BEAM_WAY,way,12)); CHECK(*(float*)(ray_player+BEAM_TIMES)==f+1);
       for(k=0;k<want;k++) CHECK(ray_seen[k]==f);                                       /* each ray has its own memory */
-      CHECK(*(int*)(ray_player+TRAIL_ON)==100+want-1);
+      CHECK(*(int*)(ray_player+TRAIL_ON)==(int)ray_obj[want-1]);
       for(k=0;k<want;k++) { int j,hits=0; float a=(k-(want-1)/2.f)*10; memcpy(m,way,12); for(j=0;j<want;j++) hits+=fabsf(atan2f(dot(ray_ways[j],side),dot(ray_ways[j],m))*57.29578f-a)<.05f; CHECK(hits==1); }
     }
     ray_draws=0; draw((void*)5,ray_ends[19],(float*)(ray_player+BEAM_END),2,(void*)6,(void*)7,8,9); CHECK(ray_draws==want);
     if(want>1) { int sum=0; for(k=0;k<want;k++) sum+=(int)ray_ends[k][0]; CHECK(sum==want*(want-1)/2); }      /* each drawn to its own hit */
     ray_draws=0; draw((void*)5,ray_ends[19],ray_ends[18],2,(void*)6,(void*)7,8,9); CHECK(ray_draws==1);
-    *(float*)(ray_player+BEAM_ON)=0; ray_runs=0; t_ray_run(); CHECK(ray_runs==1&&!beam.player); for(k=0;k<8;k++) CHECK(!*(int*)(beams[k].trail+4)&&!beams[k].on[0]);
+    beam.color=0xffff8000; tr_draws=tr_glows=0; t_trail_run(); CHECK(tr_draws==want-1&&tr_glows==2*(want-1)&&tr_ok==42&&tr_eax==(int)ray_obj[want-1]); for(k=0;k<tr_draws;k++) CHECK(tr_points[k]==beams[k].trail+0x54);
+    ray_objs.count=0; tr_draws=0; t_trail_run(); CHECK(!tr_draws); ray_objs.count=20;                                /* the object is gone */
+    *(float*)(ray_player+BEAM_ON)=0; ray_runs=0; t_ray_run(); CHECK(ray_runs==1&&!beam.player); tr_draws=0; t_trail_run(); CHECK(!tr_draws); for(k=0;k<8;k++) CHECK(!*(int*)(beams[k].trail+4)&&!beams[k].on[0]);
   }
   GLOBAL(BYTE,FREE_MODE)=0; *(float*)(ray_player+BEAM_ON)=1; ray_runs=0; t_ray_run(); CHECK(ray_runs==1);
-  shots=0; spread=3; beam.player=NULL; beam_go=go; beam_end=end; do_draw_beam=(DrawBeamFn)AT(BEAM_DRAW); GLOBAL(BYTE,FREE_MODE)=mode; GLOBAL(BYTE*,PLAYER)=was;
+  shots=0; spread=3; beam.player=NULL; beam_go=go; beam_end=end; trail_go=tgo; do_draw_trail=game_draw_trail; do_ray_glow=game_ray_glow; GLOBAL(BYTE*,CURRENT_SCENE)=scene_was; do_draw_beam=(DrawBeamFn)AT(BEAM_DRAW); GLOBAL(BYTE,FREE_MODE)=mode; GLOBAL(BYTE*,PLAYER)=was;
 }
 static void fake_cool(float t){ (void)t; }
 static int placed; static void fake_place_chunk(Chunk*k,const float*m){ CHECK(k->object&&m[15]==1); placed++; }

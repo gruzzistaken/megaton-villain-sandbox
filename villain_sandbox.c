@@ -5399,6 +5399,11 @@ static int connect_blast(void)
 #define BEAM_IN     0x5c3512            /* movss xmm0, [ebx+0x8ec] */
 #define BEAM_OUT    0x5c44a8            /* cmp byte [ebx+0x6b4], 0 */
 #define BEAM_DRAW   0x4f1920            /* thiscall(this, from, to, width, look, color, int, float) */
+#define TRAIL_IN    0x54156f            /* mov eax, [esi+0x9ac]: here the game draws the glowing line that's being burnt */
+#define DRAW_TRAIL  0x535360            /* cdecl(object, points, their ways out, look, color, 10, 1) */
+#define ADD_GLOW    0x640140            /* cdecl(place, color, size, 0, 1) */
+#define TRAIL_LOOK  0xa80b00
+#define TRAIL_COLOR 0xa8b468
 #define BEAM_ON     0x8ec               /* how long the ray has been on */
 #define BEAM_END    0x8fc               /* where it's drawn to */
 #define BEAM_WAY    0xab4
@@ -5407,11 +5412,12 @@ static int connect_blast(void)
 #define TRAIL_SIZE  0x84
 #define TRAIL_ON    0x9ac               /* the object being burnt, and which part */
 #define BEAM_TIMES  0x83c               /* two times and an object, set when a ray hits something */
-typedef struct { BYTE trail[TRAIL_SIZE]; int on[2]; } Beam;
+typedef struct { BYTE trail[TRAIL_SIZE]; int on[2], type; } Beam;      /* type: of the object it's on */
 typedef void (__thiscall *DrawBeamFn)(void *list, const float *from, const float *to, float width, void *look, void *color, int a, float b);
 static Beam beams[8];
 static struct {
     BYTE *player;                       /* whose rays they are */
+    unsigned color;
     int count, spread, running, main;   /* running: which ray is going now, or -1 */
     float way[3], times[3];
     DWORD size;
@@ -5500,6 +5506,7 @@ __attribute__((cdecl, force_align_arg_pointer)) int beams_out(BYTE *player, BYTE
     beam.running = -1;
     if (i == beam.main) return 0;
     swap_beam(player, beam_of(i));
+    beam_of(i)->type = beam_of(i)->on[0] ? *(int *)(beam_of(i)->on[0] + 0x14) : -1;
     memcpy(player + BEAM_TIMES, beam.times, sizeof beam.times);
     memcpy(frame, beam.frame, beam.size);
     start_beam(player, beam_after(i));
@@ -5551,6 +5558,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_draw_beam(void
     int i;
     (void)unused;
     if (!player || player != beam.player || to != (float *)(player + BEAM_END)) { do_draw_beam(list, from, to, width, look, color, a, b); return; }
+    if (width > 0.05f) beam.color = a;
     for (i = 0; i < beam.count; i++) {
         const float *there = end;
         const BYTE *trail = i == beam.main ? player + TRAIL : beam_of(i)->trail;
@@ -5561,6 +5569,71 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_draw_beam(void
         else beam_far(player, way, end);
         do_draw_beam(list, from, there, width, look, color, a, b);
     }
+}
+
+static void game_draw_trail(int object, BYTE *points, BYTE *ways)
+{
+    ((void (__cdecl *)(int, BYTE *, BYTE *, void *, void *, float, float))AT(DRAW_TRAIL))(object, points, ways, AT(TRAIL_LOOK), AT(TRAIL_COLOR), 10, 1);
+}
+static void game_ray_glow(const float *at, const float *color, float size)
+{
+    ((void (__cdecl *)(const float *, const float *, float, int, int))AT(ADD_GLOW))(at, color, size, 0, 1);
+}
+static void (*do_draw_trail)(int, BYTE *, BYTE *) = game_draw_trail;
+static void (*do_ray_glow)(const float *, const float *, float) = game_ray_glow;
+void *trail_go;
+
+/* The game draws the glowing line and the glow at its end only for its own ray. This does the same for the others. */
+__attribute__((cdecl, force_align_arg_pointer)) void trails(BYTE *player)
+{
+    static const float white[4] = {1, 1, 1, 1};
+    static int seen;
+    float color[4] = {(beam.color >> 16 & 255) / 255.0f, (beam.color >> 8 & 255) / 255.0f, (beam.color & 255) / 255.0f, (beam.color >> 24) / 255.0f};
+    int i, drawn = 0;
+    if (!player || player != beam.player || player != GLOBAL(BYTE *, PLAYER)) return;
+    for (i = 0; i < beam.count; i++) {
+        Beam *b;
+        if (i == beam.main) continue;
+        b = beam_of(i);
+        if (!b->on[0] || !*(int *)(b->trail + 0x968 - TRAIL) || !is_there((BYTE *)b->on[0], b->type, 1)) continue;
+        do_ray_glow((float *)(b->trail + 0x97c - TRAIL), color, 0.5f);
+        do_ray_glow((float *)(b->trail + 0x97c - TRAIL), white, 0.25f);
+        do_draw_trail(b->on[0], b->trail + 0x964 - TRAIL, b->trail + 0x970 - TRAIL);
+        drawn++;
+    }
+    if (drawn > seen) { seen = drawn; mega->log("%d more heat rays glow and leave a trail", drawn); }
+}
+
+__attribute__((naked)) void my_trails(void)
+{
+    __asm__("pushal\n\t"
+            "subl $240, %esp\n\t"
+            "fnsave (%esp)\n\t"
+            "movups %xmm0, 112(%esp)\n\t"
+            "movups %xmm1, 128(%esp)\n\t"
+            "movups %xmm2, 144(%esp)\n\t"
+            "movups %xmm3, 160(%esp)\n\t"
+            "movups %xmm4, 176(%esp)\n\t"
+            "movups %xmm5, 192(%esp)\n\t"
+            "movups %xmm6, 208(%esp)\n\t"
+            "movups %xmm7, 224(%esp)\n\t"
+            "fldcw (%esp)\n\t"
+            "pushl %esi\n\t"
+            "call _trails\n\t"
+            "addl $4, %esp\n\t"
+            "movups 112(%esp), %xmm0\n\t"
+            "movups 128(%esp), %xmm1\n\t"
+            "movups 144(%esp), %xmm2\n\t"
+            "movups 160(%esp), %xmm3\n\t"
+            "movups 176(%esp), %xmm4\n\t"
+            "movups 192(%esp), %xmm5\n\t"
+            "movups 208(%esp), %xmm6\n\t"
+            "movups 224(%esp), %xmm7\n\t"
+            "frstor (%esp)\n\t"
+            "addl $240, %esp\n\t"
+            "popal\n\t"
+            "movl 0x9ac(%esi), %eax\n\t"
+            "jmp *_trail_go");
 }
 
 static int change_code(DWORD where, const BYTE *was, int size, void *to)
@@ -5578,11 +5651,13 @@ static int change_code(DWORD where, const BYTE *was, int size, void *to)
 
 static int connect_beams(void)
 {
-    static const BYTE in[] = {0xf3, 0x0f, 0x10, 0x83, 0xec, 0x08, 0, 0}, out[] = {0x80, 0xbb, 0xb4, 0x06, 0, 0, 0};
+    static const BYTE in[] = {0xf3, 0x0f, 0x10, 0x83, 0xec, 0x08, 0, 0}, out[] = {0x80, 0xbb, 0xb4, 0x06, 0, 0, 0}, trail[] = {0x8b, 0x86, 0xac, 0x09, 0, 0};
     if (memcmp(AT(BEAM_IN), in, sizeof in) || memcmp(AT(BEAM_OUT), out, sizeof out)) return 0;
     beam_go = AT(BEAM_IN + sizeof in);
     beam_end = AT(BEAM_OUT + sizeof out);
     do_draw_beam = (DrawBeamFn)AT(BEAM_DRAW);
+    trail_go = AT(TRAIL_IN + sizeof trail);
+    if (!change_code(TRAIL_IN, trail, sizeof trail, my_trails)) mega->log("only the middle heat ray glows");
     /* the way out first: on its own it does nothing */
     return change_code(BEAM_OUT, out, sizeof out, my_beam_out) && change_code(BEAM_IN, in, sizeof in, my_beam_in) &&
            change_call(0x54133b, BEAM_DRAW, my_draw_beam) && change_call(0x5413a7, BEAM_DRAW, my_draw_beam);
