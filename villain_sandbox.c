@@ -3478,6 +3478,14 @@ static int mouse_held(void)
     return owner == GetCurrentProcessId() && (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000) != 0;
 }
 static int (*is_firing)(void) = mouse_held;
+
+static int middle_held(void)
+{
+    DWORD owner = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &owner);
+    return owner == GetCurrentProcessId() && (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
+}
+static int (*is_letting_go)(void) = middle_held;
 static float galaxy_hold;
 static int typing;
 static void watch_galaxies(BYTE *player, float seconds)
@@ -3811,7 +3819,7 @@ static void lift_pieces(void)
 #define PULL_SIDES       2.0f           /* down at 1 side, but a building that close fills the screen */
 #define PULL_LEAST       30.0f          /* and as far as a car at least */
 #define GLOW_EVERY       70             /* ms */
-static struct { BYTE *piece, *last; int asked, held, coming; DWORD glow; float far_off, to[3], eyes[3]; } pull;
+static struct { BYTE *piece, *last; int asked, held, coming, wait; DWORD glow; float far_off, to[3], eyes[3]; } pull;
 
 static int is_loose_piece(BYTE *piece)
 {
@@ -3878,6 +3886,7 @@ static void __attribute__((thiscall, force_align_arg_pointer)) my_find_cars(BYTE
     BYTE *player = GLOBAL(BYTE *, PLAYER);
     if (player && in_free_mode()) {
         pull.asked = 1;
+        if (pull.wait) return;          /* he let go with the middle button: nothing until the right one is up */
         if (!pull.piece && !*(BYTE **)(player + 0x854)) { pull.piece = aimed_piece(player); pull.held = 0; }
         if (pull.piece) return;         /* the list stays empty */
     }
@@ -3935,6 +3944,7 @@ static void pull_pieces(BYTE *player, float seconds)
     float middle[3], along[3] = {0, 0, 0};
     int k, asked = pull.asked;
     pull.asked = 0;
+    if (!asked) pull.wait = 0;
     if (pull.piece && (!asked || !is_loose_piece(pull.piece))) {
         mega->log(asked ? "the building piece broke" : "let go of the building piece");
         pull.piece = NULL;
@@ -4076,7 +4086,7 @@ static void follow_dropped(BYTE *piece, int car)
 }
 
 /* So does a car. */
-static struct { BYTE *car; int type; } held_car;
+static struct { BYTE *car; int type; BYTE *last; int last_type; } held_car;
 static void watch_held_car(BYTE *player)
 {
     BYTE *car = *(BYTE **)(player + HELD_CAR);
@@ -4084,7 +4094,40 @@ static void watch_held_car(BYTE *player)
     if (held_car.car && is_there(held_car.car, held_car.type, 1)) follow_dropped(held_car.car, 1);
     held_car.car = car;
     held_car.type = car ? *(int *)(car + OBJECT_TYPE) : -1;
-    if (car) forget_throw(car);
+    if (car) { forget_throw(car); held_car.last = car; held_car.last_type = held_car.type; }
+}
+
+/* The middle button lets go of what floats at once, like a throw without a push. Letting go of the right button leaves it
+ * floating for a while. */
+static void fall(BYTE *player, BYTE *object, int car)
+{
+    static const float down[3] = {0, -1, 0}, still[3];
+    BYTE *part = do_launch(object, down, still, 30, 1, 0);
+    if (!car && part && part == part_of(object, PART_LOOSE)) part[LOOSE_BREAKS] = 1;
+    *(DWORD *)(object + 0x10c) &= ~CAN_THROW;
+    if (*(BYTE **)(player + HELD_CAR) == object) *(BYTE **)(player + HELD_CAR) = NULL;
+    if (*(BYTE **)(player + CAN_THROW_THIS) == object) *(BYTE **)(player + CAN_THROW_THIS) = NULL;
+    forget_throw(object);
+    follow(object, car, 1);
+    mega->log("dropped a %s, %.0f m big", car ? "car" : "building piece", size_of(object));
+}
+
+static void let_go(BYTE *player)
+{
+    static int was;
+    int is = is_letting_go(), pressed = is && !was;
+    was = is;
+    if (!pressed) return;
+    if (pull.last && is_loose_piece(pull.last) && part_of(pull.last, PART_LIFTED)) {
+        fall(player, pull.last, 0);
+        pull.piece = pull.last = NULL;
+        pull.coming = 0;
+        pull.wait = 1;
+    } else if (held_car.last && is_there(held_car.last, held_car.last_type, 1) && part_of(held_car.last, PART_LIFTED)) {
+        fall(player, held_car.last, 1);
+        held_car.last = NULL;
+        pull.wait = 1;
+    }
 }
 
 static void follow_thrown(float seconds)
@@ -4176,6 +4219,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     lift_pieces();
     pull_pieces(player, seconds);
     watch_held_car(player);
+    let_go(player);
     follow_thrown(seconds);
     watch_game(player, before);
 }
