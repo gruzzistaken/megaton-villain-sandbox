@@ -249,16 +249,19 @@ static const char *city_lines(void)
  * name, the last how big it is in thousands of km. */
 #define GALAXY "@@galaxy"      /* a new one every time */
 #define ANY_PLANET "@@planet"  /* this too */
+#define ANY_CITY "@@city"      /* one of the biggest ones, most of the others are villages */
+#define BIG_CITIES 1000
 static const char planet_data[] =
     GALAXY "|Random galaxy|\n"
     ANY_PLANET "|Random planet|\n"
+    ANY_CITY "|Random city|\n"
     "@sun_sun|Sun|star|86\n@mercury|Mercury|planet|2.44\n@venus|Venus|planet|6.052\n@earth|Earth|planet|6.371\n@moon|Moon|moon|1.738\n@mars|Mars|planet|3.39\n"
     "@jupiter|Jupiter|planet|69.911\n@saturn|Saturn|planet|58.232\n@uranus|Uranus|planet|25.362\n@neptune|Neptune|planet|24.622\n"
     "@fobos|Phobos|moon|0.222\n@deimos|Deimos|moon|0.126\n@io|Io|moon|3.643\n@europa|Europa|moon|3.122\n@ganimedes|Ganymede|moon|5.262\n@calisto|Callisto|moon|4.821\n"
     "@encelado|Enceladus|moon|0.499\n@tetis|Tethys|moon|1.046\n@dione|Dione|moon|1.118\n@rea|Rhea|moon|1.528\n@titan|Titan|moon|5.15\n@japeto|Iapetus|moon|1.436\n"
     "@ariel|Ariel|moon|1.158\n@umbriel|Umbriel|moon|1.169\n@titania|Titania|moon|1.577\n@oberon|Oberon|moon|1.522\n@triton|Triton|moon|2.707\n";
 
-#define SHOWN 12
+#define SHOWN 13
 #define MAX_TYPED 30
 static const char letters[] =                       /* indexed by key number */
     "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0" "qwertyuiop\0\0\0\0as" "dfghjkl\0\0\0\0\0zxcv" "bnm\0\0\0\0\0\0 ";
@@ -3815,6 +3818,21 @@ static void stop_typing(void)
     closing = 1;
 }
 
+/* The list starts with the biggest city. Gives a line of it, or NULL. */
+static const char *random_city(void)
+{
+    static unsigned last;
+    const char *lines = city_lines(), *at;
+    unsigned count = 0, n;
+    for (at = lines; count < BIG_CITIES && (at = strchr(at, '\n')) != NULL; at++) count++;
+    if (!count) return NULL;
+    n = (rand() * 32768u + rand() + GetTickCount() * 2654435761u) % count;
+    if (n + 1 == last) n = (n + 1) % count;             /* not the same one again */
+    last = n + 1;
+    for (at = lines; n; n--) at = strchr(at, '\n') + 1;
+    return at;
+}
+
 static void type_keys(void)
 {
     int key, changed = 0, length = strlen(typed);
@@ -3832,9 +3850,15 @@ static void type_keys(void)
         if (down || pad_down) choice = (choice + 1) % found_count;
         if (mega->key_pressed(ENTER) || mega->key_pressed(PAD_ENTER)) {
             char name[128], country[16];
-            part(found[choice], 0, want_city, sizeof want_city);
-            part(found[choice], 1, name, sizeof name);
-            part(found[choice], 2, country, sizeof country);
+            const char *line = found[choice];
+            if (!strncmp(line, ANY_CITY "|", sizeof ANY_CITY) && !(line = random_city())) {
+                say("The game has no cities right now");
+                stop_typing();
+                return;
+            }
+            part(line, 0, want_city, sizeof want_city);
+            part(line, 1, name, sizeof name);
+            part(line, 2, country, sizeof country);
             if (!strcmp(want_city, GALAXY)) say("Off to a random galaxy");
             else if (!strcmp(want_city, ANY_PLANET)) say("Off to a random planet");
             else say(*country ? "Welcome to %s (%s)" : "Welcome to %s", name, country);

@@ -38,7 +38,7 @@ The menu sets the megaton's charge speed, the cooldown of each power, how many s
 
 The mod moves you back until you can see all of it. Rocky planets and moons crack open and break into big glowing chunks. Gas planets fill with lightning, lose their layers one by one and leave a cloud behind. Stars throw out flares and go supernova in their own colour, leaving a glowing cloud with a neutron star in it, or a black hole if the star was blue. This works in every star system, not only ours. Black holes and neutron stars can't be broken.
 
-The picker lists the planets and moons of our solar system. To reach other star systems, fly there. "Random planet" takes you to a planet of some star in another galaxy. "Random galaxy" takes you just outside another galaxy, a different one each time.
+The picker lists the planets and moons of our solar system. To reach other star systems, fly there. "Random city" takes you to one of the 1000 biggest cities on Earth. "Random planet" takes you to a planet of some star in another galaxy. "Random galaxy" takes you just outside another galaxy, a different one each time.
 
 You can destroy whole galaxies too. Fly out of the galaxy you're in, or use "Random galaxy", look at a galaxy and hold the left mouse button for 3 seconds. If you destroy the Milky Way, the Earth and everything else with a name is gone until you start Free Mode again.
 
