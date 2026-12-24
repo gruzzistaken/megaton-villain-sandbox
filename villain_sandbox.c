@@ -6508,6 +6508,20 @@ static int connect_menu(void)
     return 1;
 }
 
+/* With a headset the game leaves Free Mode out of the main menu: one jump skips that entry. */
+#define VR_SKIPS_FREE 0x5af40f
+static int show_free_in_vr(void)
+{
+    static const BYTE check[] = {0x80, 0xba, 0x80, 0x18, 0, 0, 0, 0x75, 0x41};
+    BYTE *jump = AT(VR_SKIPS_FREE);
+    DWORD old;
+    if (memcmp(jump - 7, check, sizeof check) || !VirtualProtect(jump, 2, PAGE_EXECUTE_READWRITE, &old)) return 0;
+    jump[0] = jump[1] = 0x90;
+    VirtualProtect(jump, 2, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), jump, 2);
+    return 1;
+}
+
 __declspec(dllexport) int mod_start(const MegaApi *api)
 {
     void **slot;
@@ -6529,6 +6543,7 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
         VirtualProtect(slot, sizeof *slot, old, &old);
     }
     if (!connect_menu()) mega->log("Free Mode may stay locked until a menu is opened and closed");
+    if (!show_free_in_vr()) mega->log("Free Mode stays out of the menu in VR");
     if (!connect_light()) mega->log("planets stay dark when their star is gone");
     real_travel_step = (void (__thiscall *)(BYTE *, float))AT(UPDATE_SCENE);
     find_cars = (void (__thiscall *)(BYTE *, void *, void *, void *, int, unsigned, int))AT(FIND_CARS);

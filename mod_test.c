@@ -506,6 +506,7 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
   /* the game log */
   { static BYTE pl[0x1000]; *(float*)(pl+HOLD)=1.6f; enemy_count=2; watch_game(pl,1.4f); *(float*)(pl+HOLD)=0; *(float*)(pl+RELOAD_LEFT)=5; enemy_count=1; watch_game(pl,1.6f); *(float*)(pl+RELOAD_LEFT)=0; watch_game(pl,0); enemy_count=0; }
   /* Free Mode is unlocked before a menu is built */
+  { BYTE *j=AT(0x5af40f); CHECK(show_free_in_vr()); CHECK(j[0]==0x90&&j[1]==0x90&&j[2]==0x68&&j[-7]==0x80); CHECK(!show_free_in_vr()); }
   { CHECK(connect_menu()); CHECK(real_build_menu==(void*)AT(BUILD_MENU)); for(i=0;i<4;i++){BYTE*call=AT(build_menu_calls[i]); CHECK(call+5+*(int*)(call+1)==(BYTE*)my_build_menu);} CHECK(!connect_menu());
     real_build_menu=fake_menu; GLOBAL(BYTE,FREE_UNLOCKED)=0; CHECK(((int(__thiscall*)(void*,int))my_build_menu)((void*)0x1234,77)==42); CHECK(built); }
   /* small cities get a place on the map; the game's own search has to find it */
