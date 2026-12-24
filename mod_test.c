@@ -306,6 +306,27 @@ static void test_galaxy(void)
     near_ones[1]=100000; CHECK(home_gone()); strcpy(want_city,"earth"); runs=0; run_commands=fake_run; do_jobs(); CHECK(!runs&&!want_city[0]&&strstr(message,"any more")); near_ones[1]=0; CHECK(!home_gone());
     run_commands=run; order[0]=0; message[0]=0; message_until=0; memset(&props,0,sizeof props); memset(&ruin,0,sizeof ruin); do_play=play_effect; do_rebuild=rebuild_points; do_dress_galaxy=dress_galaxy; lists_o[13]=oldl; GLOBAL(int,TYPE_GALAXIES)=oldt; plays=runs=0;
 }
+/* enemies that die high up fall, and blow up where they land */
+static float fall_ground; static int fall_calls,fall_moves,fall_house,fall_crashes; static float fall_ball[4];
+static void fall_play(const char*n,const float*at,float size,unsigned p,unsigned s){ (void)at; CHECK(!strcmp(n,BUILDING_BLAST)&&size>=3&&size<=10&&!p&&!s); plays++; }
+static float fall_height(const float*at){ return at[1]-fall_ground; }
+static int fall_houses(const float*b,unsigned*f,int n){ (void)n; if(!fall_house||b[1]>150) return 0; f[0]=7; return 1; }
+static void fall_crash(const float*b,const float*in,float st){ (void)in; CHECK(st>0&&st<=1); memcpy(fall_ball,b,16); fall_crashes++; }
+static void fall_move(BYTE*o,const float*at,const float*sp){ (void)sp; CHECK(at==(float*)(o+UFO_PLACE)); fall_moves++; }
+static char __attribute__((fastcall)) fall_states(BYTE*st,void*u,int what,int state,void*a,void*b)      /* like the game's: moves it, and it's over after UFO_LASTS */
+{ BYTE*f=st-UFO_STATE; float*v=(float*)(f+UFO_SPEED),*at=(float*)(f+UFO_PLACE); int i; (void)u;(void)a;(void)b; fall_calls++; if(state==8&&what==0){ for(i=0;i<3;i++) at[i]+=v[i]+((float*)(f+UFO_PUSH))[i]; if(*(float*)(f+UFO_LASTS)<=0) f[UFO_GONE]=1; } return 1; }
+static void test_fall(void)
+{
+    static BYTE f[0x800]; BYTE*g=GLOBAL(BYTE*,GAME),mode=GLOBAL(BYTE,FREE_MODE); float dt=*(float*)(g+0x25c),*at=(float*)(f+UFO_PLACE),*box=(float*)(f+BOX),*v=(float*)(f+UFO_SPEED),last; StatesFn rs=real_ufo_states; int i,round,(*db)(const float*,unsigned*,int)=do_buildings; void(*dc)(const float*,const float*,float)=do_crash; BYTE*s=f+UFO_STATE;
+    CHECK(AT(HEIGHT_AT)[0]==0xa1&&AT(MOVE_OBJECT)[0]==0x55&&AT(TURN_OF)[0]==0x56&&*(DWORD*)AT(UFO_STATES_SLOT)); real_ufo_states=(StatesFn)fall_states; do_height=fall_height; do_move=fall_move; do_buildings=fall_houses; do_crash=fall_crash; do_play=fall_play; *(float*)(g+0x25c)=1/60.f; GLOBAL(BYTE,FREE_MODE)=1; breaking_until=0;
+    for(round=0;round<6;round++){ float size=round==1?80:20; memset(f,0,sizeof f); memset(falling,0,sizeof falling); at[1]=round==3?25:300; for(i=0;i<3;i++){ box[i]=at[i]-size/2; box[3+i]=at[i]+size/2; } v[0]=2; *(float*)(f+UFO_LASTS)=round==5?0:1.5f; fall_house=round==2; fall_calls=fall_moves=fall_crashes=plays=0; GLOBAL(BYTE,FREE_MODE)=round!=4; my_ufo_states(s,0,1,8,0,0); CHECK(fall_calls==1);
+        if(round==3||round==4){ CHECK(!falling[0].ufo&&*(float*)(f+UFO_LASTS)==1.5f&&!f[UFO_STEADY]); my_ufo_states(s,0,0,8,0,0); CHECK(fall_calls==2&&!fall_crashes&&at[0]==2); continue; }
+        CHECK(falling[0].ufo==f&&f[UFO_STEADY]&&falling[0].big==(round==1)&&!f[UFO_GONE]); last=at[1]; for(i=0;i<1500&&!f[UFO_GONE];i++){ my_ufo_states(s,0,0,8,0,0); CHECK(at[1]<=last); last=at[1]; }
+        CHECK(f[UFO_GONE]&&!falling[0].ufo&&fall_crashes==1&&at[0]>20&&at[0]<250&&i>120&&i<400); CHECK(round==2?fall_ball[1]<=150&&fall_ball[1]>140:at[1]-size/2>-3&&at[1]-size/2<4); CHECK(fall_ball[3]>=18&&fall_ball[3]<=45); CHECK(round==1?fall_moves>100&&plays>5&&fall_calls==2:!fall_moves&&plays==1); }
+    GLOBAL(BYTE,FREE_MODE)=1; memset(f,0,sizeof f); at[1]=300; for(i=0;i<3;i++){ box[i]=at[i]-10; box[3+i]=at[i]+10; } my_ufo_states(s,0,1,8,0,0); CHECK(falling[0].ufo==f); my_ufo_states(s,0,3,8,0,0); CHECK(!falling[0].ufo); my_ufo_states(s,0,1,9,0,0); my_ufo_states(s,0,1,1,0,0); CHECK(!falling[0].ufo);
+    real_ufo_states=rs; do_height=game_height; do_move=game_move; do_buildings=db; do_crash=dc; do_play=play_effect; plays=0; *(float*)(g+0x25c)=dt; GLOBAL(BYTE,FREE_MODE)=mode; memset(falling,0,sizeof falling);
+}
+
 /* weapons in open space: all buttons stay, a megaton goes for the planet he looks at, and a blast bursts on what it hits */
 static BYTE*space_broken; static int space_break(BYTE*p){ space_broken=p; return *(int*)(p+PLANET_KIND)<3; }
 static void test_space(void)
@@ -541,7 +562,7 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
     run_chunks(1/60.f); CHECK(placed==2&&chunks.count==2); for(n=0;n<60*46;n++) run_chunks(1/60.f); CHECK(!chunks.count&&(obj[1][0x1c]&8)&&(obj[2][0x1c]&8)&&!(obj[0][0x1c]&8)&&!steps); n=placed; run_chunks(1/60.f); CHECK(placed==n);
     chunks.count=2; chunks.time=1; for(i=0;i<2;i++) chunks.chunk[i].object=obj[i+1]; lists_o[14].count=2; run_chunks(1/60.f); CHECK(!chunks.count);      /* the game dropped one */
     lists_o[14]=oldl; GLOBAL(int,TYPE_PIECE)=oldt; do_place=place_chunk; do_cool=cool_glow; lists_o[11]=oldpl; GLOBAL(int,TYPE_PLANET)=oldk; GLOBAL(BYTE*,PLAYER)=oldp; }
-  test_props(); test_map(); test_cut(); test_galaxy(); test_space(); test_lift();
+  test_props(); test_map(); test_cut(); test_galaxy(); test_space(); test_fall(); test_lift();
   /* changing the game's effects: every setting goes back exactly, curves and colours included */
   { static BYTE copy[3][0x200],copy2[10][64]; int k,p; get_part=fake_part; for(k=0;k<3;k++)for(p=0;p<0x200;p++)parts_mem[k][p]=(BYTE)(k*7+p*3); for(k=0;k<10;k++)for(p=0;p<64;p++)points_mem[k][p]=(BYTE)(k+p*5);
     p=0; for(k=1;k<3;k++){ static const int at[]={0x28,0x3c,0xd4,0x14c}; int q; for(q=0;q<4;q++){ *(BYTE**)(parts_mem[k]+at[q]+8)=points_mem[p++]; *(int*)(parts_mem[k]+at[q]+12)=1; } *(BYTE**)(parts_mem[k]+0x11c+16)=points_mem[p++]; *(int*)(parts_mem[k]+0x11c+20)=2; }

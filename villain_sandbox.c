@@ -6198,6 +6198,138 @@ static void fly_through(const float *at, float seconds)
     }
 }
 
+/* ---- enemies that fall out of the sky. The game has a state for dying enemies, where they drift for 1.5 s and then blow up,
+ * wherever they are. Some even do that at once. One that dies high up now falls, and blows up where it hits the ground or a building. */
+#define UFO_STATES_SLOT  0xa0a19c       /* CUfo's states: thiscall(ufo + 0x190, what, state, 2 more). 1 when it handled it */
+#define UFO_STATE        0x190          /* in the enemy: where the states are */
+#define UFO_DYING        8
+#define UFO_PLACE        0x1c4          /* where the state puts it */
+#define UFO_GONE         0x46f          /* the state sets it when the enemy blows up */
+#define UFO_LASTS        0x488          /* seconds it takes to die */
+#define UFO_STEADY       0x48c          /* the state leaves UFO_PUSH alone */
+#define UFO_SPEED        0x5dc          /* a frame */
+#define UFO_PUSH         0x5e8          /* what comes on top each frame */
+#define UFO_SPIN         0x5f4          /* a turn each frame, 4 numbers */
+#define HEIGHT_AT        0x464fc0       /* cdecl(place): meters above the ground */
+#define MOVE_OBJECT      0x47ee20       /* thiscall(object, place, turn) */
+#define TURN_OF          0x4816b0       /* thiscall(object): its turn, 4 numbers */
+#define FALL_FROM        20.0f          /* m from its underside to the ground; lower ones die like before */
+#define FALL_PULL        35.0f          /* m/s each second */
+#define FALL_FASTEST     140.0f
+#define FALL_KNOCK       30.0f          /* m/s at most, away from the blast that killed it */
+#define FALL_LASTS       25.0f          /* s */
+#define FALL_FIRE        0.25f          /* s between the fires on a big one */
+#define BIG_ENEMY        100000.0f      /* m3. The game blows up those over 125000 at once, so the mod moves them itself */
+typedef char (__thiscall *StatesFn)(BYTE *, int, int, void *, void *);
+static StatesFn real_ufo_states;
+static struct { BYTE *ufo; float speed[3], half, seconds, fire; int big; } falling[24];
+static float game_height(const float *at) { return ((float (__cdecl *)(const float *))AT(HEIGHT_AT))(at); }
+static void game_move(BYTE *object, const float *at, const float *spin)
+{
+    const float *q = ((const float *(__thiscall *)(BYTE *))AT(TURN_OF))(object);
+    float turn[4] = {
+        spin[3] * q[0] + spin[0] * q[3] + spin[1] * q[2] - spin[2] * q[1],
+        spin[3] * q[1] - spin[0] * q[2] + spin[1] * q[3] + spin[2] * q[0],
+        spin[3] * q[2] + spin[0] * q[1] - spin[1] * q[0] + spin[2] * q[3],
+        spin[3] * q[3] - spin[0] * q[0] - spin[1] * q[1] - spin[2] * q[2]};
+    ((void (__thiscall *)(BYTE *, const float *, const float *))AT(MOVE_OBJECT))(object, at, turn);
+}
+static float (*do_height)(const float *) = game_height;
+static void (*do_move)(BYTE *, const float *, const float *) = game_move;
+
+static void start_fall(BYTE *ufo)
+{
+    const float *box = box_of(ufo), *was = (float *)(ufo + UFO_SPEED), *at = (float *)(ufo + UFO_PLACE);
+    float size[3], fast, high;
+    unsigned i, k;
+    for (k = 0; k < 3; k++) size[k] = box[3 + k] - box[k];
+    high = do_height(at) - size[1] / 2;
+    if (!(high > FALL_FROM) || !(size[1] > 0)) return;
+    for (i = 0; i < COUNT(falling) && falling[i].ufo && falling[i].ufo != ufo; i++) {}
+    if (i == COUNT(falling)) return;
+    memset(&falling[i], 0, sizeof falling[i]);
+    falling[i].ufo = ufo;
+    falling[i].half = size[1] / 2;
+    falling[i].big = size[0] * size[1] * size[2] > BIG_ENEMY || fmaxf(fmaxf(size[0], size[1]), size[2]) > 95;
+    fast = sqrtf(dot(was, was));
+    if (fast > 0.001f) for (k = 0; k < 3; k++) falling[i].speed[k] = was[k] / fast * FALL_KNOCK;
+    if (falling[i].speed[1] > FALL_KNOCK / 3) falling[i].speed[1] = FALL_KNOCK / 3;
+    ufo[UFO_STEADY] = 1;
+    memset(ufo + UFO_PUSH, 0, 12);
+    *(float *)(ufo + UFO_LASTS) = FALL_LASTS * 2;
+    mega->log("enemy %p falls from %.0f m, it's %.0f x %.0f x %.0f m%s", ufo, high, size[0], size[1], size[2], falling[i].big ? ", so the mod moves it" : "");
+}
+
+/* One frame of the fall of number i. The game's own state makes the sparks and pushes through what's in the way. */
+static char fall_down(unsigned i, int state, void *more, void *most)
+{
+    BYTE *ufo = falling[i].ufo;
+    float *at = (float *)(ufo + UFO_PLACE), *speed = falling[i].speed, step[3], ball[4], inside[3], high, fast;
+    float seconds = *(float *)(GLOBAL(BYTE *, GAME) + 0x25c);
+    unsigned found[8];
+    const char *end = NULL;
+    char answer = 1;
+    int k;
+    if (!(seconds > 0)) return 1;
+    falling[i].seconds += seconds;
+    speed[1] -= FALL_PULL * seconds;
+    fast = sqrtf(dot(speed, speed));
+    if (fast > FALL_FASTEST) for (k = 0; k < 3; k++) speed[k] *= FALL_FASTEST / fast;
+    fast = fminf(fast, FALL_FASTEST);
+    for (k = 0; k < 3; k++) step[k] = speed[k] * seconds;
+    high = do_height(at) - falling[i].half;
+    for (k = 0; k < 3; k++) ball[k] = at[k] + (fast > 0 ? speed[k] / fast : 0) * falling[i].half * 0.7f;
+    ball[3] = 5;
+    if (!(high > -step[1])) end = "the ground";
+    else if (falling[i].seconds > 0.3f && do_buildings(ball, found, COUNT(found))) end = "a building";
+    else if (falling[i].seconds > FALL_LASTS) end = "nothing";
+    if (!end && falling[i].big) {
+        for (k = 0; k < 3; k++) at[k] += step[k];
+        do_move(ufo, at, (float *)(ufo + UFO_SPIN));
+        if ((falling[i].fire -= seconds) <= 0) {
+            falling[i].fire = FALL_FIRE;
+            for (k = 0; k < 3; k++) inside[k] = at[k] + chance(-0.6f, 0.6f) * falling[i].half;
+            do_play(BUILDING_BLAST, inside, BLAST_SIZE * 1.5f, 0, 0);
+        }
+        return 1;
+    }
+    if (end) {
+        memset(step, 0, sizeof step);
+        *(float *)(ufo + UFO_LASTS) = 0;
+    }
+    memcpy(ufo + UFO_SPEED, step, sizeof step);
+    answer = real_ufo_states(ufo + UFO_STATE, 0, state, more, most);
+    if (!end && ufo[UFO_GONE]) end = "something";
+    if (!end) {     /* it may have bounced off something */
+        for (k = 0; k < 3; k++) speed[k] = ((float *)(ufo + UFO_SPEED))[k] / seconds;
+        return answer;
+    }
+    for (k = 0; k < 3; k++) inside[k] = ball[k] + (fast > 0 ? speed[k] / fast : 0) * 5;
+    mega->log("enemy %p hits %s after %.1f s, at %.0f m/s", ufo, end, falling[i].seconds, fast);
+    if (*end != 'n') {
+        ball[3] = fminf(fmaxf(falling[i].half + 10, 18), 45);
+        do_crash(ball, inside, 0.7f);
+        do_play(BUILDING_BLAST, ball, fminf(fmaxf(falling[i].half / 5, 4), 10), 0, 0);
+    }
+    falling[i].ufo = NULL;
+    return answer;
+}
+
+static char __attribute__((fastcall, force_align_arg_pointer)) my_ufo_states(BYTE *states, void *unused, int what, int state, void *more, void *most)
+{
+    BYTE *ufo = states - UFO_STATE;
+    char answer;
+    unsigned i;
+    (void)unused;
+    if (state != UFO_DYING) return real_ufo_states(states, what, state, more, most);
+    for (i = 0; i < COUNT(falling) && falling[i].ufo != ufo; i++) {}
+    if (what == 0 && i < COUNT(falling)) return fall_down(i, state, more, most);
+    if (i < COUNT(falling)) falling[i].ufo = NULL;
+    answer = real_ufo_states(states, what, state, more, most);
+    if (what == 1 && in_free_mode() && !doomed()) start_fall(ufo);
+    return answer;
+}
+
 /* ---- what everything costs, for the log. One look at the clock after each part. */
 enum { T_GAME, T_PLANETS, T_TRIPS, T_PIECES, T_THROWN, T_FLYING, T_SMOKE, T_REST, T_PARTS };
 static struct { LONGLONG last, frame_at, part[T_PARTS], most[T_PARTS], longest; unsigned frames, slow; float per_ms; } costs;
@@ -7347,6 +7479,12 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
     if (VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old)) {
         real_shot_update = (UpdateFn)*slot;
         *slot = (void *)my_shot_update;
+        VirtualProtect(slot, sizeof *slot, old, &old);
+    }
+    slot = (void **)AT(UFO_STATES_SLOT);
+    if (VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old)) {
+        real_ufo_states = (StatesFn)*slot;
+        *slot = (void *)my_ufo_states;
         VirtualProtect(slot, sizeof *slot, old, &old);
     }
     if (!connect_menu()) mega->log("Free Mode may stay locked until a menu is opened and closed");
