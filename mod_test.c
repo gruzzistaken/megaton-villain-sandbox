@@ -236,8 +236,8 @@ static void test_lift(void)
     { float*m=(float*)(eye+VIEW); m[8]=1; m[12]=60; m[5]=1.7f; m[13]=-25*1.7f; m[3]=1; } e[0]=0; e[1]=25; e[2]=-60; l[1]=1; memcpy(eye+0x200,e,12);
     CHECK(!aimed_piece(pl)); my_find_cars(scene,0,0,0,-1,0,1); CHECK(finds==1&&!pull.piece); pull_pieces(pl); CHECK(arrow_size>0&&arrow_x==.5f&&arrow_turn>1.5f&&arrow_turn<1.6f);          /* aimed up: a car search; the arrow is on the piece in front of the camera */
     l[1]=0; l[0]=1; *(BYTE**)(pl+0x854)=pl; my_find_cars(scene,0,0,0,-1,0,1); CHECK(finds==2&&!pull.piece); *(BYTE**)(pl+0x854)=NULL; my_find_cars(scene,0,0,0,-1,0,1); CHECK(finds==2&&pull.piece==pc[0]);
-    pull_pieces(pl); CHECK(lifts==n+1&&glows==1&&pull.held&&fabsf(lifted_to[0]-(120-120+PULL_GAP+10))<.01f&&fabsf(lifted_to[1]-3)<.01f&&fabsf(lifted_to[2]+60)<.01f);   /* its near side is PULL_GAP away */
-    *(BYTE***)(pc[0]+0x20)=lp; my_find_cars(scene,0,0,0,-1,0,1); pull_pieces(pl); CHECK(finds==2&&lifts==n+1&&fabsf(((float*)(part+0x28))[0]-(PULL_GAP+10))<.01f&&*(float*)(part+0x58)==LIFT_TIME&&glows==1); pull_pieces(pl); CHECK(!pull.piece&&!pull.held==0);
+    pull_pieces(pl); CHECK(lifts==n+1&&glows==1&&pull.held&&fabsf(lifted_to[0]-(120-120+40+PULL_GAP))<.01f&&fabsf(lifted_to[1]-3)<.01f&&fabsf(lifted_to[2]+60)<.01f);   /* its longest side and 10 m away */
+    *(BYTE***)(pc[0]+0x20)=lp; my_find_cars(scene,0,0,0,-1,0,1); pull_pieces(pl); CHECK(finds==2&&lifts==n+1&&fabsf(((float*)(part+0x28))[0]-(40+PULL_GAP))<.01f&&*(float*)(part+0x58)==LIFT_TIME&&glows==1); pull_pieces(pl); CHECK(!pull.piece&&!pull.held==0);
     my_find_cars(scene,0,0,0,-1,0,1); CHECK(pull.piece==pc[0]); pc[0][0x1c]=8; pull_pieces(pl); CHECK(!pull.piece&&arrow_size==0); pc[0][0x1c]=0;
     at[0]=-100; at[1]=25; at[2]=0; CHECK(aim_arrow(at,&x,&y,&t)&&x>.9f&&fabsf(y-.5f)<.01f&&fabsf(t)<.01f); at[0]=10; at[1]=-900; at[2]=-60; CHECK(aim_arrow(at,&x,&y,&t)&&y>.85f&&fabsf(t-1.5708f)<.01f);
     CHECK(AT(FINDS_CARS)[0]==0xe8); stop_pulling(); CHECK(arrow_size==0&&!cut_off[0].piece); do_glow=game_glow; GLOBAL(BYTE*,PLAYER)=op; GLOBAL(BYTE*,CAMERA)=oc; GLOBAL(BYTE,FREE_MODE)=of; *(BYTE***)(pc[0]+0x20)=with; }

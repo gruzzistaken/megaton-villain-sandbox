@@ -3798,8 +3798,8 @@ static void lift_pieces(void)
 }
 
 /* Holding the right button pulls a car to you: a burst of purple, then it hangs 30 m in front of your hands until you
- * let go or throw it with the left button. This is the same for a building piece, but it hangs so that its near side is
- * close to you, however big it is, it keeps glowing, and an arrow points at it. The game looks for cars while the button is
+ * let go or throw it with the left button. This is the same for a building piece, but a big one hangs farther out,
+ * it keeps glowing, and an arrow points at it. The game looks for cars while the button is
  * held, and doesn't get any while a piece is pulled. */
 #define FIND_CARS        0x455b00
 #define FINDS_CARS       0x5c4bf8       /* the place in the player's update that calls it */
@@ -3807,7 +3807,8 @@ static void lift_pieces(void)
 #define LOOK             0xaa8
 #define PULL_REACH       400.0f
 #define PULL_AIM         0.2f           /* how far off you can aim, as a slope */
-#define PULL_GAP         18.0f          /* from you to its near side */
+#define PULL_GAP         10.0f          /* its middle is its longest side and this far from you, the way the game puts down a car */
+#define PULL_LEAST       30.0f          /* and as far as a car at least */
 #define GLOW_EVERY       200            /* ms */
 #define GLOW_FITS        8.0f           /* the glow at size 1 is about this big */
 #define VIEW             0x470          /* in the camera: the matrix from the world to the screen */
@@ -3918,10 +3919,10 @@ static void pull_pieces(BYTE *player)
     }
     if (pull.piece) {
         BYTE *part;
-        float to[3], half = 0;
+        float to[3], far_off = PULL_LEAST;
         box = box_of(pull.piece);
-        for (k = 0; k < 3; k++) { middle[k] = (box[k] + box[k + 3]) / 2; half += fabsf(look[k]) * (box[k + 3] - box[k]) / 2; }
-        for (k = 0; k < 3; k++) to[k] = place_of(pull.piece)[k] - middle[k] + eyes[k] + look[k] * (PULL_GAP + half);
+        for (k = 0; k < 3; k++) { middle[k] = (box[k] + box[k + 3]) / 2; far_off = fmaxf(far_off, box[k + 3] - box[k] + PULL_GAP); }
+        for (k = 0; k < 3; k++) to[k] = place_of(pull.piece)[k] - middle[k] + eyes[k] + look[k] * far_off;
         if (!pull.held) mega->log("pulling a building piece, %.0f x %.0f x %.0f, from %.0f away", box[3] - box[0], box[4] - box[1], box[5] - box[2],
                                   sqrtf(powf(middle[0] - eyes[0], 2) + powf(middle[1] - eyes[1], 2) + powf(middle[2] - eyes[2], 2)));
         part = part_of(pull.piece, PART_LIFTED);
