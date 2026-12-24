@@ -173,9 +173,9 @@ static const struct { const char *name, *parts; } enemies[] = {
 static int enemy;
 
 /* Keys, as DirectInput numbers */
-enum { PAD0 = 0x52, PAD_DOT = 0x53, PAD7 = 0x47, PAD8 = 0x48, PAD9 = 0x49, PAD5 = 0x4C, KEY_K = 0x25,
+enum { PAD0 = 0x52, PAD_DOT = 0x53, PAD7 = 0x47, PAD8 = 0x48, PAD9 = 0x49, PAD5 = 0x4C, PAD1 = 0x4F, PAD3 = 0x51, KEY_K = 0x25,
        UP = 0xC8, DOWN = 0xD0, LEFT = 0xCB, RIGHT = 0xCD, ENTER = 0x1C, PAD_ENTER = 0x9C, BACKSPACE = 0x0E };
-static const BYTE own_keys[] = {PAD0, PAD_DOT, PAD7, PAD8, PAD9, PAD5, KEY_K};
+static const BYTE own_keys[] = {PAD0, PAD_DOT, PAD7, PAD8, PAD9, PAD5, KEY_K, PAD1, PAD3};
 static const BYTE menu_keys[] = {UP, DOWN, LEFT, RIGHT};     /* the mod's only while its menu is open */
 enum { ROW_SPEED, ROW_RELOADS, ROW_SHOTS = ROW_RELOADS + COUNT(powers), ROW_SPREAD, ROW_ENEMY, ROWS };
 /* The simple blast, megaton and heat vision: how many at once, and the degrees between two of them. */
@@ -4351,8 +4351,56 @@ static int reloads_changed;
 /* The missions use the same cooldowns and explosions, so they get the game's own back. */
 static void stop_pulling(void);
 static void tell_costs(void);
+/* ---- for pictures and videos. One key hides the hands and the mod's text. Another one slows the world down: the game multiplies
+ * the time of everything by one number. The player gets the normal time back, so you still fly around at full speed. */
+#define TIME_FACTOR      0xa96e90       /* and the same number again right after it */
+#define SHOW_HANDS       0x7d4          /* a byte in the player */
+static const float slowness[] = {1, 0.3f, 0.1f, 0.02f};
+static int photo, slow, hands_hidden;
+static float slowed = 1;                /* what the mod set the game to */
+static DWORD photo_told;
+static void set_time(float factor)
+{
+    if (factor == slowed) return;
+    (&GLOBAL(float, TIME_FACTOR))[0] = (&GLOBAL(float, TIME_FACTOR))[1] = slowed = factor;
+    mega->log("the world goes at x%g", factor);
+}
+static float own_time(float seconds)
+{
+    float factor = GLOBAL(float, TIME_FACTOR);          /* the game puts it back to 1 when it starts a scene */
+    if (slowed == 1 || !(factor > 0 && factor < 1)) return seconds;
+    seconds /= factor;
+    return seconds > 0.1f ? 0.1f : seconds;
+}
+static void run_photo(BYTE *player)
+{
+    if (slowed != 1) slowed = GLOBAL(float, TIME_FACTOR);
+    set_time(slowness[slow]);
+    if (photo) {
+        if (player[SHOW_HANDS]) { player[SHOW_HANDS] = 0; hands_hidden = 1; }
+    } else if (hands_hidden) {
+        player[SHOW_HANDS] = 1;
+        hands_hidden = 0;
+    }
+}
+static void photo_keys(void)
+{
+    if (mega->key_pressed(PAD1)) {
+        photo = !photo;
+        say(photo ? "Everything is hidden. Keypad 1 brings it back, Keypad 3 is slow motion" : "The hands and the text are back");
+    } else if (mega->key_pressed(PAD3)) {
+        slow = (slow + 1) % COUNT(slowness);
+        if (slow) say("Slow motion x%g. You move at normal speed", slowness[slow]);
+        else say("Normal speed");
+    } else return;
+    photo_told = (GetTickCount() + 2500) | 1;
+    mega->log("photo: hidden %d, speed x%g", photo, slowness[slow]);
+}
+
 static void leave_free_mode(void)
 {
+    set_time(1);
+    photo = slow = hands_hidden = 0;    /* the next game makes a new player */
     drop_built();
     stop_pulling();
     if (reloads_changed) {
@@ -5524,7 +5572,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     if (!in_free_mode()) leave_free_mode();
     if (trip_fake) fill_new_places("before an update");
     if (player == GLOBAL(BYTE *, PLAYER)) next_frame();
-    real_update(player, seconds);
+    real_update(player, player == GLOBAL(BYTE *, PLAYER) ? own_time(seconds) : seconds);
     if (player != GLOBAL(BYTE *, PLAYER)) return;
     if (!in_free_mode()) return;
     lap(T_GAME);
@@ -5565,11 +5613,12 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     lap(T_PIECES);
     follow_thrown(seconds);
     lap(T_THROWN);
-    fly_through((float *)(player + 0x194), seconds);
+    fly_through((float *)(player + 0x194), own_time(seconds));
     lap(T_FLYING);
     run_smoke((float *)(player + 0x194), seconds);
     lap(T_SMOKE);
     watch_game(player, before);
+    run_photo(player);          /* last: until here, seconds goes with the old speed */
     lap(T_REST);
 }
 
@@ -5733,13 +5782,16 @@ static void draw(int playing)
         ADD("%sEnemy:  < %s >  (%d/%d)\n\n", ARROW(ROW_ENEMY), enemies[enemy].name, enemy + 1, COUNT(enemies));
 #undef ARROW
         ADD("Up / Down: select     Left / Right: change\n");
-        ADD("Keypad 8: spawn 1     Keypad 5: spawn %d     K: remove all\nKeypad 7 / 9: change enemy without the menu\nEnemies here now: %d\n", WAVE, enemy_count);
+        ADD("Keypad 8: spawn 1     Keypad 5: spawn %d     K: remove all\nKeypad 7 / 9: change enemy without the menu\nKeypad 1: hide the hands and all text     Keypad 3: slow motion\nEnemies here now: %d\n", WAVE, enemy_count);
         if (vr_seen) ADD("VR: sticks to select and change, B or Y: go somewhere, A or X: spawn 1, both sticks in: close\n");
+    } else if (photo) {
+        if ((int)(photo_told - GetTickCount()) <= 0) { mega->show_text(""); return; }
     } else if (!help_seen) {
         ADD("VILLAIN SANDBOX\n\n"
             "Keypad 0:  menu, for charge speed, cooldowns and multishot\n"
             "Keypad . :  go to a city, planet or galaxy\n"
-            "Keypad 8:  spawn an enemy  (Keypad 7 / 9 picks which)\n\n"
+            "Keypad 8:  spawn an enemy  (Keypad 7 / 9 picks which)\n"
+            "Keypad 1 and 3:  hide the hands and text, and slow motion, for videos\n\n"
             "Break a planet: fly close to it and hold the left mouse button until it says\n\"Planet breaker ready\". Then aim at the planet and let go.\n"
             "Throw things: hold the right mouse button on a car or a loose piece of a building,\nthen left click. The middle button drops it.\n\n"
             "In VR: press both thumbsticks in to open the menu.\n\n"
@@ -5885,6 +5937,7 @@ static void frame(void)
             if (pressed(PAD8)) { want_spawn = 1; say("Spawned %s", enemies[enemy].name); }
             if (mega->key_pressed(PAD5)) { want_spawn = WAVE; say("Spawned %d x %s", WAVE, enemies[enemy].name); }
             if (mega->key_pressed(KEY_K)) want_clear = 1;
+            photo_keys();
         }
     }
     if (arrows_taken != (playing && menu_open)) {
