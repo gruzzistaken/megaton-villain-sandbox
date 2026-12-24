@@ -977,6 +977,17 @@ static void watch_restart(BYTE *player)
     }
 }
 
+/* The game can't go on without the Earth. When the mod is what ends it, the game restarts like it does after its own megaton. */
+static void end_of_earth(void)
+{
+    BYTE *scene = first_scene();
+    List *managers = scene ? objects(scene, TYPE_SUBSCENE) : NULL;
+    if (!managers || !managers->count || *(int *)(managers->items[0] + RESTART_IN) != -1) return;
+    *(float *)(managers->items[0] + RESTART_IN) = 21.5f;
+    earth = 1;
+    mega->log("the Earth is gone, the game restarts in 21.5 s");
+}
+
 typedef void (__thiscall *UpdateFn)(BYTE *, float);
 
 /* ------------------------------------------------------ planet breaker
@@ -3816,6 +3827,7 @@ static int break_from_space(BYTE *planet)
     if (!planets || i == planets->count) return 0;
     memcpy(from, scene + 0x2e0, sizeof from);
     step_in(step, scene);
+    if (planet == GLOBAL(BYTE *, EARTH)) end_of_earth();
     my_break_rock(planet, NULL, from, 6);
     step_out(step);
     return 1;
@@ -3977,7 +3989,7 @@ static void run_push(BYTE *player)
  * across it, as the player sees it, cuts it there: along the plane through that line and the player's eyes. */
 #define BEAM_ON     0x8ec               /* how long the ray has been on */
 #define BEAM_WAY    0xab4
-#define CUT_NEAR         1.5f           /* from its middle, in planet sizes. Any closer, and he could be in its air */
+#define CUT_NEAR         1.15f          /* from its middle, in planet sizes. Any closer, and he sees too little of it */
 #define CUT_FAR          30.0f          /* it's just a dot from there */
 #define CUT_ACROSS       1.1f           /* how long the line has to be. 2 is from edge to edge */
 #define CUT_ENOUGH       0.7f           /* and when he stops or leaves the planet */
@@ -4003,8 +4015,6 @@ static void cut_in_half(BYTE *scene, BYTE *planet, unsigned place)
     float m[12], a[3], b[3], cut[3], eye[3], ring[13], size = *(float *)(planet + SIZE), color[3], off = 0;
     int i, ringed, kind = *(int *)(planet + PLANET_KIND), home = planet == GLOBAL(BYTE *, EARTH), done;
     char name[64];
-    BYTE *world = first_scene();
-    List *managers = world ? objects(world, TYPE_SUBSCENE) : NULL;
     if (!read_mark(planet, m)) return;
     memcpy(eye, scene + 0x2e0, sizeof eye);
     out_of_planet(m, size, line.first, a);
@@ -4027,9 +4037,8 @@ static void cut_in_half(BYTE *scene, BYTE *planet, unsigned place)
     if (ringed) remove_rings(scene, name, m + 9, size);
     remove_object(scene, TYPE_PLANET, place);
     cut_flash = 0.35f;
-    if (home && managers && managers->count) {          /* the game can't go on without the Earth. It restarts like it does after a megaton */
-        *(float *)(managers->items[0] + RESTART_IN) = 21.5f;
-        earth = 1;
+    if (home) {
+        end_of_earth();
         say("You cut the Earth in half. The game restarts in 21 s");
     } else say(kind == 2 ? "You cut the star in half" : "You cut the planet in half");
 }
@@ -4558,10 +4567,24 @@ static int outside_galaxies(BYTE *player)
 {
     return player && player == GLOBAL(BYTE *, PLAYER) && in_free_mode() && first_scene() && *(BYTE **)(player + PLAYER_SCENE) == first_scene();
 }
-/* Returns 1 when the player's code can go on with these buttons. */
+/* The game also takes the buttons away in open space, away from any planet. The mod leaves them all on there. */
+#define GROUND_ONLY      0xcf4          /* CPlayer: two more reasons to take them away */
+#define CAN_FIRE         0x721
+static struct { int going; float left; BYTE *planet; } space_shot;       /* a megaton on its way to a planet, from open space */
+static int in_open_space(BYTE *player)
+{
+    return player && player == GLOBAL(BYTE *, PLAYER) && player[IN_SPACE] && in_free_mode() && !outside_galaxies(player);
+}
+static int space_buttons(BYTE *player)
+{
+    if (player[GROUND_ONLY] || !player[CAN_FIRE] || typing || trip_next || push.planet[0] || ruin.going || space_shot.going) return 0;
+    return *(float *)(player + STUNNED_UNTIL) > *(float *)(GLOBAL(BYTE *, GAME) + GAME_TIME) ? 0 : 2;
+}
+/* Returns 1 when the player's code can go on with the left button only, and 2 with all of them. */
 __attribute__((cdecl, force_align_arg_pointer)) int galaxy_buttons(BYTE *player, BYTE *frame)
 {
     int held = player[HELD], before = frame[FRAME_HELD];
+    if (in_open_space(player)) return space_buttons(player);
     if (!outside_galaxies(player) || typing || trip_next || push.planet[0] || ruin.going || galaxy_shot.going) return 0;
     if (*(float *)(player + STUNNED_UNTIL) > *(float *)(GLOBAL(BYTE *, GAME) + GAME_TIME)) return 0;
     memset(player + HELD, 0, 5);
@@ -4575,6 +4598,7 @@ __attribute__((cdecl, force_align_arg_pointer)) int galaxy_buttons(BYTE *player,
     return 1;
 }
 void *buttons_go, *buttons_off;
+int buttons_answer;
 BYTE **buttons_game;
 __attribute__((naked)) void my_buttons(void)
 {
@@ -4584,15 +4608,20 @@ __attribute__((naked)) void my_buttons(void)
             "pushl %ebx\n\t"
             "call _galaxy_buttons\n\t"
             "addl $8, %esp\n\t"
-            "testl %eax, %eax\n\t"
+            "movl %eax, _buttons_answer\n\t"
             "popal\n\t"
-            "jnz 1f\n\t"
+            "cmpl $1, _buttons_answer\n\t"
+            "je 1f\n\t"
+            "ja 2f\n\t"
             "movb $0, 0x6b8(%ebx)\n\t"
             "jmp *_buttons_off\n"
             "1:\tmovl _buttons_game, %ecx\n\t"
             "movl (%ecx), %ecx\n\t"
             "movb $0, 0xa3(%esp)\n\t"          /* the other two powers stay off */
             "movb $0, 0x3b(%esp)\n\t"
+            "jmp *_buttons_go\n"
+            "2:\tmovl _buttons_game, %ecx\n\t"
+            "movl (%ecx), %ecx\n\t"
             "jmp *_buttons_go");
 }
 
@@ -4610,7 +4639,7 @@ static void (*do_set_speed)(void *, const float *) = set_speed;     /* the tests
 static void __attribute__((fastcall, force_align_arg_pointer)) my_kick(BYTE *player, void *unused, const float *speed)
 {
     (void)unused;
-    if (!outside_galaxies(player)) do_set_speed(player, speed);
+    if (!outside_galaxies(player) && !in_open_space(player)) do_set_speed(player, speed);      /* 5 planets a second, out there */
 }
 
 /* From the galaxy at that place, or without one just backwards. */
@@ -4700,6 +4729,109 @@ static int push_then_break(BYTE *planet)
 }
 static int (*start_break)(BYTE *) = push_then_break;
 
+/* ---- weapons in open space, where 1 is 1000 km. The game's shots are made for meters: they'd cross a whole star system in a
+ * moment, and their blasts would be bigger than planets. So the mod does the hitting there. */
+#define SPACE_AIM        0.05f          /* a planet can be missed by this much, in radians */
+#define SPACE_SLOW       0.005f         /* shots go this much slower */
+#define SPACE_FAST       1000.0f        /* faster than this: it hasn't been slowed down yet */
+
+/* The planet or star he looks at. Something right on the line goes first, and then the nearest one. */
+static BYTE *aimed_planet(const float *eye, const float *way)
+{
+    BYTE *scene = planet_scene(), *found = NULL;
+    List *planets = scene ? objects(scene, TYPE_PLANET) : NULL;
+    float best_off = SPACE_AIM, best_far = 1e30f;
+    unsigned n;
+    int i;
+    for (n = 0; planets && n < planets->count; n++) {
+        float m[12], to[3], away, along, off, size = *(float *)(planets->items[n] + SIZE);
+        if (!(size > 0) || !read_mark(planets->items[n], m)) continue;
+        for (i = 0; i < 3; i++) to[i] = m[9 + i] - eye[i];
+        away = sqrtf(dot(to, to));
+        if (!(away > size)) continue;
+        along = dot(to, way) / away;
+        off = acosf(along > 1 ? 1 : along < -1 ? -1 : along) - asinf(size / away);
+        if (off < 0) off = 0;
+        if (off > best_off || (off == best_off && away >= best_far)) continue;
+        best_off = off; best_far = away; found = planets->items[n];
+    }
+    return found;
+}
+
+static void throw_at_planet(BYTE *player, int ready)
+{
+    BYTE *scene = planet_scene(), *planet = NULL;
+    float way[3];
+    double v[3], length = 0;
+    int i;
+    for (i = 0; i < 3; i++) v[i] = ((float *)(player + LOOKS_AT))[i];
+    if (scene && way_out(*(BYTE **)(player + PLAYER_SCENE), scene, v)) length = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (length > 0) {
+        for (i = 0; i < 3; i++) way[i] = (float)(v[i] / length);
+        planet = aimed_planet((float *)(scene + 0x2e0), way);
+    }
+    mega->log("a megaton in open space, at %s, %s", planet_name(planet), ready ? "strong enough" : "too weak");
+    if (doomed()) return;
+    if (!planet) { say("There's no planet there"); return; }
+    if (!ready) { say("Too weak for a planet. Keep charging until it says it's ready"); return; }
+    remember_shot(player, planet, (float *)(player + LOOKS_AT));
+    space_shot.going = 1;
+    space_shot.left = GALAXY_FLIGHT;
+    space_shot.planet = planet;
+}
+
+static void run_space_shot(float seconds)
+{
+    BYTE *scene, *planet = space_shot.planet;
+    List *planets;
+    unsigned n;
+    int kind;
+    if (!space_shot.going || seconds <= 0 || (space_shot.left -= seconds) > 0) return;
+    space_shot.going = 0;
+    scene = planet_scene();
+    planets = scene ? objects(scene, TYPE_PLANET) : NULL;
+    for (n = 0; planets && n < planets->count && planets->items[n] != planet; n++) {}
+    if (!planets || n == planets->count || (planet[0x1c] & 8)) { mega->log("that planet is gone"); return; }
+    kind = *(int *)(planet + PLANET_KIND);
+    breaking_until = GetTickCount() + 10000;
+    if (start_break(planet)) say(kind == 2 ? "Supernova!" : kind == 1 ? "The planet is collapsing" : "The planet is breaking up");
+    else { breaking_until = 0; mega->log("it can't be broken"); say("This one can't be broken"); }
+}
+
+/* A simple blast in open space: slow enough to see, and it bursts on what it hits. Returns 1 when it's over. */
+static int space_blast(BYTE *player, BYTE *shot, float seconds)
+{
+    static BYTE __attribute__((aligned(16))) step[0x1000];
+    BYTE *scene = planet_scene();
+    List *planets = scene ? objects(scene, TYPE_PLANET) : NULL;
+    float *at = (float *)(shot + SHOT_AT), *speed = (float *)(shot + SHOT_SPEED), way[3], place[3];
+    unsigned n;
+    int i;
+    if (*speed > SPACE_FAST) {
+        *speed *= SPACE_SLOW;
+        *(float *)(shot + SHOT_RANGE) *= SPACE_SLOW;
+        for (i = 0; i < 3; i++) ((float *)(shot + SHOT_VELOCITY))[i] *= SPACE_SLOW;
+    }
+    memcpy(way, shot + SHOT_WAY, sizeof way);
+    if (*(BYTE **)(player + PLAYER_SCENE) != scene || !make_unit(way)) return 0;
+    for (n = 0; planets && n < planets->count; n++) {
+        float m[12], from[3], far_, size = *(float *)(planets->items[n] + SIZE);
+        if (!(size > 0) || !read_mark(planets->items[n], m)) continue;
+        for (i = 0; i < 3; i++) from[i] = at[i] - m[9 + i];
+        far_ = meets(from, way, size);
+        if (dot(from, from) > size * size && (far_ < 0 || far_ > *speed * seconds + size * 0.02f)) continue;
+        for (i = 0; i < 3; i++) place[i] = at[i] + way[i] * (far_ > 0 ? far_ : 0);
+        step_in(step, scene);
+        do_play(ERUPTION, place, size * chance(12, 18), 3, 1 | 4);
+        step_out(step);
+        mega->log("a blast hits %s", planet_name(planets->items[n]));
+        shot[SHOT_LANDED] = 1;
+        shot[0x1c] |= 8;
+        return 1;
+    }
+    return 0;
+}
+
 /* In open space the nearest planet can be anywhere, so the shot has to go towards it. */
 static int aimed_at(BYTE *player, BYTE *planet, const float *at, const float *way)
 {
@@ -4749,6 +4881,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_shot_update(BY
     float *way = (float *)(shot + SHOT_WAY), *at = (float *)(shot + SHOT_AT), before[3];
     BYTE *player = GLOBAL(BYTE *, PLAYER);
     (void)unused;
+    if (*(int *)(shot + SHOT_KIND) == 0 && !(shot[0x1c] & 8) && !shot[SHOT_LANDED] && in_open_space(player) && space_blast(player, shot, seconds)) return;
     if (*(int *)(shot + SHOT_KIND) != 1 || !player || !in_free_mode() || (shot[0x1c] & 8) || shot[SHOT_LANDED] || is_extra(number)) {
         real_shot_update(shot, seconds);
         return;
@@ -4842,10 +4975,10 @@ static void watch_game(BYTE *player, float before)
     planet_before = planet;
     if (before <= PLANET_HOLD && after > PLANET_HOLD) {
         mega->log("planet breaker ready");
-        say(outside_galaxies(player) ? (is_hand_play() ? "Galaxy breaker ready. Look at a galaxy and push both hands at it" : "Galaxy breaker ready. Aim at a galaxy and let go") : !planet ? "Planet breaker ready, but no planet is close enough. Keep holding and fly closer" :
+        say(outside_galaxies(player) ? (is_hand_play() ? "Galaxy breaker ready. Look at a galaxy and push both hands at it" : "Galaxy breaker ready. Aim at a galaxy and let go") : in_open_space(player) ? (is_hand_play() ? "Planet breaker ready. Look at a planet and push both hands at it" : "Planet breaker ready. Aim at a planet or star and let go") : !planet ? "Planet breaker ready, but no planet is close enough. Keep holding and fly closer" :
             is_hand_play() ? (planet == earth ? "Planet breaker ready. Push both hands at the ground" : "Planet breaker ready. Push both hands at the planet") :
             planet == earth ? "Planet breaker ready. Aim at the ground and let go" : "Planet breaker ready. Aim at the planet and let go");
-        too_far = !planet && !outside_galaxies(player);
+        too_far = !planet && !outside_galaxies(player) && !in_open_space(player);
     }
     if (left > reload_before + 0.05f) mega->log("megaton fired, reload %.1f s", left);
     if (reload_before > 0 && left <= 0) mega->log("megaton reloaded");
@@ -4942,7 +5075,7 @@ static void leave_free_mode(void)
     }
     effect_left = 0;
     if (rock.going || ruin.going) mega->flash(0);
-    trip_next = ruin.going = galaxy_shot.going = kick.going = 0;
+    trip_next = ruin.going = galaxy_shot.going = space_shot.going = kick.going = 0;
     dusk.going = nova.going = rock.going = chunks.count = props.count = 0;
     breaking_until = 0;
     charge = 0;
@@ -6147,6 +6280,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     do_jobs();
     run_push(player);
     watch_cut(player, seconds);
+    run_space_shot(seconds);
     run_trip(player);
     watch_galaxies(player, seconds);
     lap(T_TRIPS);
@@ -6612,7 +6746,7 @@ static void set_up_all(BYTE *shot, const float *at, const float *way, void *owne
             memcpy(volley.way[volley.count++], extra + SHOT_WAY, sizeof turned);
             extra[SHOT_BREAKER] = 0;
             extra_megatons[next_extra++ % COUNT(extra_megatons)] = *(int *)(extra + SHOT_NUMBER) + 1;
-            if (outside_galaxies(owner)) extra[0x1c] |= 8;
+            if (outside_galaxies(owner) || in_open_space(owner)) extra[0x1c] |= 8;
         }
     }
     if (told < 20) { told++; mega->log("multishot: %d %s, %g degrees apart", count, kind ? "megatons" : "shots", gap); }
@@ -6625,10 +6759,11 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_set_up(BYTE *s
     (void)unused;
     memcpy(one[0], way, sizeof one[0]);
     set_up_all(shot, at, way, owner, kind, size);
-    if (kind != 1 || !outside_galaxies(owner)) return;
+    if (kind != 1 || (!outside_galaxies(owner) && !in_open_space(owner))) return;
     shot[0x1c] |= 8;
     charge = 0;
     *(float *)((BYTE *)owner + HANDS_FULL) = -1000;     /* one push, one shot */
+    if (in_open_space(owner)) { throw_at_planet(owner, ready); return; }
     throw_at_galaxy(owner, volley.count ? volley.way : one, volley.count ? volley.count : 1, ready);
 }
 
