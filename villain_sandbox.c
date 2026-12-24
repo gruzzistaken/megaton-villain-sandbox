@@ -580,7 +580,7 @@ static BYTE *nowhere(void)
 #define GOING_TO      0x3d8
 #define TRAVEL_TIME   8000
 static void (__thiscall *real_travel_step)(BYTE *, float);
-static struct { DWORD start, last; int steps, gave_up; } travel;
+static struct { DWORD start, last, said; int steps, gave_up; } travel;
 static void __thiscall my_travel_step(BYTE *scene, float time)
 {
     BYTE *player = GLOBAL(BYTE *, PLAYER);
@@ -590,6 +590,11 @@ static void __thiscall my_travel_step(BYTE *scene, float time)
     if (!travel.steps || now - travel.last > 3000) { travel.start = now; travel.steps = 0; }
     travel.last = now;
     travel.steps++;
+    if (player && now - travel.said >= 500) {       /* a long trip leaves a trace, in case it's never finished */
+        float *at = (float *)(player + 0x194);
+        travel.said = now;
+        mega->log("on the way, step %d, %s, at %.2f %.2f %.2f", travel.steps, *(BYTE **)(player + GOING_TO) ? "not there yet" : "there", at[0], at[1], at[2]);
+    }
     if (!player || !*(BYTE **)(player + GOING_TO)) { travel.steps = 0; return; }
     if (now - travel.start > TRAVEL_TIME) {
         float *at = (float *)(player + 0x194);
