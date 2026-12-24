@@ -4064,6 +4064,9 @@ static void run_ruin(BYTE *player, float seconds)
 static int hand_play(void) { BYTE *game = GLOBAL(BYTE *, GAME); return game && game[HAND_PLAY]; }
 static int (*is_hand_play)(void) = hand_play;       /* the tests change it */
 #define HANDS_TIME       0xf80          /* in the player: seconds */
+#define HANDS_FULL       0xf84          /* in the player: when that was last a full charge, on the clock below */
+#define PLAY_TIME        0x260          /* in the game: seconds */
+#define HANDS_LATE       0.25f          /* the push may come this much later, then the game makes it a simple blast */
 static float *charge_of(BYTE *player) { return (float *)(player + (is_hand_play() ? HANDS_TIME : HOLD)); }
 
 static int middle_held(void)
@@ -4100,7 +4103,10 @@ __attribute__((cdecl, force_align_arg_pointer)) int galaxy_buttons(BYTE *player,
     memset(player + HELD, 0, 5);
     player[HELD] = held;
     /* without a full charge it would be a simple blast, and there's nothing for that to hit */
-    player[LET_GO] = before && !held && *(float *)(player + HOLD) > FULL_HOLD && *(float *)(player + RELOAD_LEFT) <= 0;
+    if (is_hand_play())             /* here "held" is the push itself, and the game fires one frame after it starts */
+        player[LET_GO] = before && *(float *)(GLOBAL(BYTE *, GAME) + PLAY_TIME) - *(float *)(player + HANDS_FULL) < HANDS_LATE && *(float *)(player + RELOAD_LEFT) <= 0;
+    else
+        player[LET_GO] = before && !held && *(float *)(player + HOLD) > FULL_HOLD && *(float *)(player + RELOAD_LEFT) <= 0;
     frame[FRAME_READY] = 1;
     return 1;
 }
@@ -4163,7 +4169,7 @@ static void watch_galaxies(BYTE *player, float seconds)
     if (ruin.going) return;
     memcpy(look, player + LOOKS_AT, sizeof look);
     if (!make_unit(look) || !aimed_galaxy(eye, look, at)) return;
-    if (!told_at || GetTickCount() - told_at > 60000) { told_at = GetTickCount() | 1; say("Hold the left mouse button until the megaton can break a galaxy, then let go"); }
+    if (!told_at || GetTickCount() - told_at > 60000) { told_at = GetTickCount() | 1; say(is_hand_play() ? "Hold a trigger with both hands close together until the megaton can break a galaxy, then push" : "Hold the left mouse button until the megaton can break a galaxy, then let go"); }
 }
 
 static int push_then_break(BYTE *planet)
@@ -4323,7 +4329,7 @@ static void watch_game(BYTE *player, float before)
     planet_before = planet;
     if (before <= PLANET_HOLD && after > PLANET_HOLD) {
         mega->log("planet breaker ready");
-        say(outside_galaxies(player) ? "Galaxy breaker ready. Aim at a galaxy and let go" : !planet ? "Planet breaker ready, but no planet is close enough. Keep holding and fly closer" :
+        say(outside_galaxies(player) ? (is_hand_play() ? "Galaxy breaker ready. Look at a galaxy and push both hands at it" : "Galaxy breaker ready. Aim at a galaxy and let go") : !planet ? "Planet breaker ready, but no planet is close enough. Keep holding and fly closer" :
             is_hand_play() ? (planet == earth ? "Planet breaker ready. Push both hands at the ground" : "Planet breaker ready. Push both hands at the planet") :
             planet == earth ? "Planet breaker ready. Aim at the ground and let go" : "Planet breaker ready. Aim at the planet and let go");
         too_far = !planet && !outside_galaxies(player);
@@ -6103,6 +6109,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_set_up(BYTE *s
     if (kind != 1 || !outside_galaxies(owner)) return;
     shot[0x1c] |= 8;
     charge = 0;
+    *(float *)((BYTE *)owner + HANDS_FULL) = -1000;     /* one push, one shot */
     throw_at_galaxy(owner, volley.count ? volley.way : one, volley.count ? volley.count : 1, ready);
 }
 
