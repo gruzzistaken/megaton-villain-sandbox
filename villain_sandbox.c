@@ -3807,7 +3807,8 @@ static void lift_pieces(void)
 #define LOOK             0xaa8
 #define PULL_REACH       400.0f
 #define PULL_AIM         0.2f           /* how far off you can aim, as a slope */
-#define PULL_GAP         10.0f          /* its middle is its longest side and this far from you, the way the game puts down a car */
+#define PULL_GAP         10.0f          /* its middle is this and its longest side, times PULL_SIDES, from you. The game puts a car */
+#define PULL_SIDES       2.0f           /* down at 1 side, but a building that close fills the screen */
 #define PULL_LEAST       30.0f          /* and as far as a car at least */
 #define GLOW_EVERY       70             /* ms */
 static struct { BYTE *piece, *last; int asked, held, coming; DWORD glow; float far_off, to[3], eyes[3]; } pull;
@@ -3889,6 +3890,8 @@ static void __attribute__((thiscall, force_align_arg_pointer)) my_find_cars(BYTE
 #define DRAWS_ARROW      0x53ea57       /* the place in the player's drawing that calls it */
 #define CAN_THROW_THIS   0x858          /* in the player */
 #define ARROW_LONG       40.0f
+#define ARROW_LONGER     2.0f           /* than the piece */
+#define ARROW_THICKER    4.0f
 static void (__thiscall *draw_arrow)(BYTE *, void *, const float *, const float *, const float *, float, float, const float *);
 static void __attribute__((thiscall, force_align_arg_pointer)) my_draw_arrow(BYTE *player, void *with, const float *from, const float *to, const float *way, float thin, float thick, const float *color)
 {
@@ -3899,9 +3902,9 @@ static void __attribute__((thiscall, force_align_arg_pointer)) my_draw_arrow(BYT
         const float *box = box_of(piece);
         for (k = 0; k < 3; k++) length = fmaxf(length, box[k + 3] - box[k]);
         bigger = fmaxf(length / ARROW_LONG, 1);
-        for (k = 0; k < 3; k++) start[k] = k == 1 ? box[4] + thick * bigger : (box[k] + box[k + 3]) / 2;
-        for (k = 0; k < 3; k++) end[k] = start[k] + (to[k] - from[k]) * bigger;
-        draw_arrow(player, with, start, end, way, thin * bigger, thick * bigger, color);
+        for (k = 0; k < 3; k++) start[k] = k == 1 ? box[4] + thick * bigger * ARROW_THICKER * 0.6f : (box[k] + box[k + 3]) / 2;
+        for (k = 0; k < 3; k++) end[k] = start[k] + (to[k] - from[k]) * bigger * ARROW_LONGER;
+        draw_arrow(player, with, start, end, way, thin * bigger * ARROW_THICKER, thick * bigger * ARROW_THICKER, color);
         return;
     }
     draw_arrow(player, with, from, to, way, thin, thick, color);
@@ -3940,7 +3943,7 @@ static void pull_pieces(BYTE *player, float seconds)
         if (!pull.held) pull.far_off = PULL_LEAST;
         for (k = 0; k < 3; k++) {
             middle[k] = (box[k] + box[k + 3]) / 2;
-            if (!pull.held) pull.far_off = fmaxf(pull.far_off, box[k + 3] - box[k] + PULL_GAP);     /* only once: the box changes while it turns */
+            if (!pull.held) pull.far_off = fmaxf(pull.far_off, (box[k + 3] - box[k]) * PULL_SIDES + PULL_GAP);     /* only once: the box changes while it turns */
             else if (fabsf(eyes[k] - pull.eyes[k]) < 100) along[k] = eyes[k] - pull.eyes[k];
         }
         for (k = 0; k < 3; k++) pull.to[k] = place_of(pull.piece)[k] - middle[k] + eyes[k] + look[k] * pull.far_off;

@@ -236,15 +236,15 @@ static void test_lift(void)
      e[0]=0; e[1]=25; e[2]=-60; l[1]=1; memcpy(eye+0x200,e,12);
     CHECK(!aimed_piece(pl)); my_find_cars(scene,0,0,0,-1,0,1); CHECK(finds==1&&!pull.piece); pull_pieces(pl,1/60.f);          /* aimed up: a car search */
     l[1]=0; l[0]=1; *(BYTE**)(pl+0x854)=pl; my_find_cars(scene,0,0,0,-1,0,1); CHECK(finds==2&&!pull.piece); *(BYTE**)(pl+0x854)=NULL; my_find_cars(scene,0,0,0,-1,0,1); CHECK(finds==2&&pull.piece==pc[0]);
-    pull_pieces(pl,1/60.f); CHECK(lifts==n+1&&glows==1&&pull.held&&fabsf(lifted_to[0]-(120-120+40+PULL_GAP))<.01f&&fabsf(lifted_to[1]-3)<.01f&&fabsf(lifted_to[2]+60)<.01f);   /* its longest side and 10 m away */
+    pull_pieces(pl,1/60.f); CHECK(lifts==n+1&&glows==1&&pull.held&&fabsf(lifted_to[0]-(120-120+80+PULL_GAP))<.01f&&fabsf(lifted_to[1]-3)<.01f&&fabsf(lifted_to[2]+60)<.01f);   /* its longest side and 10 m away */
     *(BYTE***)(pc[0]+0x20)=lp; my_find_cars(scene,0,0,0,-1,0,1); pull_pieces(pl,1/60.f); CHECK(finds==2&&lifts==n+1&&*(float*)(part+0x58)==LIFT_TIME&&glows==1);
-    { float*at=(float*)(part+0x10),*go=(float*)(part+0x28),was; int f; CHECK(fabsf(at[0]-5)<.01f&&go[0]==at[0]);      /* a tenth of the way, and no spring */
-      for(f=0;f<20;f++){ was=at[0]; ((float*)(part+0x1c))[0]=9; my_find_cars(scene,0,0,0,-1,0,1); pull_pieces(pl,1/60.f); CHECK(at[0]>was&&at[0]<=50&&((float*)(part+0x1c))[0]==0); }
-      was=at[0]; e[0]+=7; my_find_cars(scene,0,0,0,-1,0,1); pull_pieces(pl,1/60.f); CHECK(at[0]>was+7&&at[0]<57);                    /* along with him */
+    { float*at=(float*)(part+0x10),*go=(float*)(part+0x28),was; int f; CHECK(fabsf(at[0]-9)<.01f&&go[0]==at[0]);      /* a tenth of the way, and no spring */
+      for(f=0;f<20;f++){ was=at[0]; ((float*)(part+0x1c))[0]=9; my_find_cars(scene,0,0,0,-1,0,1); pull_pieces(pl,1/60.f); CHECK(at[0]>was&&at[0]<=90&&((float*)(part+0x1c))[0]==0); }
+      was=at[0]; e[0]+=7; my_find_cars(scene,0,0,0,-1,0,1); pull_pieces(pl,1/60.f); CHECK(at[0]>was+7&&at[0]<97);                    /* along with him */
       pull_pieces(pl,1/60.f); CHECK(!pull.piece&&pull.held&&pull.coming);
-      for(f=0;f<200&&pull.coming;f++){ was=at[0]; pull_pieces(pl,1/60.f); CHECK(at[0]>was&&at[0]<=57); } CHECK(!pull.coming&&fabsf(go[0]-57)<.01f); was=at[0]; pull_pieces(pl,1/60.f); CHECK(at[0]==was); e[0]-=7; }
+      for(f=0;f<200&&pull.coming;f++){ was=at[0]; pull_pieces(pl,1/60.f); CHECK(at[0]>was&&at[0]<=97); } CHECK(!pull.coming&&fabsf(go[0]-97)<.01f); was=at[0]; pull_pieces(pl,1/60.f); CHECK(at[0]==was); e[0]-=7; }
     my_find_cars(scene,0,0,0,-1,0,1); CHECK(pull.piece==pc[0]); pc[0][0x1c]=8; pull_pieces(pl,1/60.f); CHECK(!pull.piece); pc[0][0x1c]=0;
-    { static float a[3]={120,25,-60},b[3]={160,25,-60},w[3]={1,0,0}; draw_arrow=fake_arrow; *(BYTE**)(pl+CAN_THROW_THIS)=pc[0]; ((float*)(pc[0]+BOX))[4]=85; my_draw_arrow(pl,pl,a,b,w,3,4,w); CHECK(drawn[0]==120&&drawn[1]==85+8&&drawn[2]==-60&&drawn[3]==200&&drawn[4]==93&&drawn[5]==-60&&drawn[6]==6&&drawn[7]==8);   /* twice as big, on the roof */
+    { static float a[3]={120,25,-60},b[3]={160,25,-60},w[3]={1,0,0}; draw_arrow=fake_arrow; *(BYTE**)(pl+CAN_THROW_THIS)=pc[0]; ((float*)(pc[0]+BOX))[4]=85; my_draw_arrow(pl,pl,a,b,w,3,4,w); CHECK(drawn[0]==120&&fabsf(drawn[1]-(85+19.2f))<.01f&&drawn[2]==-60&&drawn[3]==280&&drawn[4]==drawn[1]&&drawn[5]==-60&&drawn[6]==24&&drawn[7]==32);   /* twice as big, on the roof */
       *(BYTE**)(pl+CAN_THROW_THIS)=pl; my_draw_arrow(pl,pl,a,b,w,3,4,w); CHECK(drawn[1]==25&&drawn[3]==160&&drawn[6]==3); CHECK(AT(DRAWS_ARROW)[0]==0xe8&&AT(DRAW_ARROW)[0]==0x83); }
     CHECK(AT(FINDS_CARS)[0]==0xe8); stop_pulling(); CHECK(!pull.last); do_glow=game_glow; GLOBAL(BYTE*,PLAYER)=op; GLOBAL(BYTE*,CAMERA)=oc; GLOBAL(BYTE,FREE_MODE)=of; *(BYTE***)(pc[0]+0x20)=with; }
   do_lift=game_lift; GLOBAL(BYTE*,CURRENT_SCENE)=was; GLOBAL(int,TYPE_LIFT_SPOT)=a; GLOBAL(int,TYPE_PIECE)=b; GLOBAL(int,PART_LOOSE)=c; GLOBAL(int,PART_LIFTED)=d;
