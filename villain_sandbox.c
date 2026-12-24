@@ -2196,6 +2196,10 @@ static int cut_ground(const Ball *ball, float size, const Plan *plan, Chunkful *
  * its ground is cut when it's needed. The main thread only touches any of this when the other one is done. */
 static struct { HANDLE thread; int ready, has_ground; DWORD seed; Plan plan; Chunkful into[PIECES]; Ball ball; float size; } ahead = {.size = 1};
 
+/* The pieces as models of the game. That takes about 0.1 s, so while the player is pushed back from a planet they are made one
+ * by one, and when it breaks they only have to be put there. Lost time is made up for then, so it also works without the push. */
+static struct { BYTE *like, *ground[MAX_PARTS], *piece[PIECES]; char planet[64]; unsigned parts; int next; float size; DWORD took; const char *how; } stock;
+
 static DWORD WINAPI cut_ahead(void *unused)
 {
     (void)unused;
@@ -2207,7 +2211,7 @@ static DWORD WINAPI cut_ahead(void *unused)
 /* Every frame of play: starts on the next one after a planet is used up. */
 static void prepare_cut(void)
 {
-    if (ahead.thread || ahead.ready) return;
+    if (ahead.thread || ahead.ready || stock.like) return;       /* the pieces being built are still in ahead.into */
     ahead.has_ground = 0;
     ahead.seed = rand() * 32768u + rand() + GetTickCount();
     if ((ahead.thread = CreateThread(NULL, 0, cut_ahead, NULL, 0, NULL))) SetThreadPriority(ahead.thread, THREAD_PRIORITY_BELOW_NORMAL);
@@ -2387,14 +2391,19 @@ static void add_to_model(BYTE **model, const Heap *heap, BYTE *look, BYTE *plane
     ((void (__thiscall *)(BYTE **, BYTE **, int, int))AT(0x85fea0))(model, &look, 0, 0);
 }
 
-/* Puts a model in the scene as an object of its own. */
-static BYTE *new_object(BYTE **model)
+/* The model's bounds, its shape for bumps, and its lists for the graphics card. */
+static void finish_model(BYTE **model)
 {
-    BYTE *scene = GLOBAL(BYTE *, 0xa97f04), **ready, *object;
+    BYTE **ready;
     ready = ((BYTE **(__thiscall *)(BYTE **))AT(0x856c10))(model);
     ready = ((BYTE **(__thiscall *)(BYTE **, float, int))AT(0x856f40))(ready, 0.15f, 0);
     *(DWORD *)(*ready + 0x18) &= 0xfddfffff;
     ((void (__thiscall *)(BYTE *, BYTE *, int))AT(0x85e260))(*ready + 0x88, *ready + 0x1c, 0);
+}
+/* Puts a finished model in the scene as an object of its own. */
+static BYTE *new_object(BYTE **model)
+{
+    BYTE *scene = GLOBAL(BYTE *, 0xa97f04), *object;
     object = ((BYTE *(__cdecl *)(int))AT(0x44c670))(GLOBAL(int, TYPE_PIECE));
     ((void (__thiscall *)(BYTE *, BYTE *))AT(0x4740b0))(scene, object);
     object[0x190] = 0;
@@ -2483,23 +2492,26 @@ static int make_core(Heap *heap, float size)
     return 1;
 }
 
-/* Leaves 0 pieces when the model can't be cut. */
-static int cut_planet(BYTE **model, const float *matrix)
+static void drop_built(void)
 {
-    Chunkful *into = ahead.into;
-    Plan *plan = &ahead.plan;
-    Chunk like;
-    BYTE *planet = *model, *parts;
+    int i;
+    if (!stock.like) return;
+    for (i = 0; i < PIECES; i++) drop_model(&stock.piece[i]);
+    drop_chunkfuls(ahead.into, ahead.plan.first[CHUNKS]);
+    memset(&stock, 0, sizeof stock);
+}
+
+/* Cuts the planet, nearly always ahead of time already, and gets everything ready to make the pieces. */
+static int start_build(BYTE *planet, const char *name)
+{
     float middle[3], size;
+    BYTE *parts;
     unsigned k;
-    int i, n, left;
+    int left;
     Ball ball;
-    Heap core = {0};
-    BYTE *ground[MAX_PARTS];
-    DWORD start = GetTickCount(), cutting;
+    DWORD start = GetTickCount();
+    drop_built();
     clear_chunks();
-    memset(&chunks, 0, sizeof chunks);
-    memcpy(chunks.matrix, matrix, sizeof chunks.matrix);
     if (!planet || !(size = model_size(planet, middle))) { mega->log("this planet's model has no points to cut"); return 0; }
     ball.at = *(float **)(planet + 0x1c);
     ball.count = *(unsigned *)(planet + 0x20);
@@ -2514,29 +2526,83 @@ static int cut_planet(BYTE **model, const float *matrix)
         return 0;
     }
     for (k = 0; k < ball.parts; k++) ball.end[k] = *(unsigned *)(parts + k * 20 + 4) + *(unsigned *)(parts + k * 20 + 12);
-    for (k = 0; k < ball.parts; k++) {
-        ground[k] = *(BYTE **)(parts + k * 20);
-        if (MADE_UP(rock.planet)) ground[k] = own_ground(ground[k], k);
-    }
-    chunks.size = size / sqrtf(3);              /* a ball's radius from its box */
-    light_above = chunks.size * 0.002f;
+    size /= sqrtf(3);                           /* a ball's radius from its box */
     if (!make_looks()) { mega->log("no rock for the cuts"); return 0; }
-    if ((left = cut_ball(&ball, chunks.size)) < 0) { mega->log("cutting the planet failed"); return 0; }
-    cutting = GetTickCount();
-    for (n = i = 0; i < plan->first[CHUNKS]; i++) {
-        BYTE *piece = NULL;
-        if (i == plan->first[n]) { plan_chunk(&like, plan->middle[n], chunks.size, plan->first[n + 1] - i); like.leader = 1; n++; }
-        ((BYTE **(__thiscall *)(BYTE **, const char *))AT(0x464cc0))(&piece, (const char *)AT(0xa5c66b));
-        if (!piece) continue;
-        for (k = 0; k < ball.parts; k++) add_to_model(&piece, &into[i].ground[k], ground[k], planet, 1, NULL);
-        add_to_model(&piece, &into[i].rock, rock_look, planet, 0, NULL);
-        add_to_model(&piece, &into[i].hot, vein_look, planet, 0, vein_heat);
-        add_to_model(&piece, &into[i].hot, ember_look, planet, 0, ember_heat);
-        add_to_model(&piece, &into[i].bright, glare_look, planet, 0, NULL);
-        if (model_size(piece, middle)) { new_chunk(&piece, &like, middle); like.leader = 0; }
-        drop_model(&piece);
+    if ((left = cut_ball(&ball, size)) < 0) { mega->log("cutting the planet failed"); return 0; }
+    stock.like = planet;
+    stock.parts = ball.parts;
+    stock.size = size;
+    snprintf(stock.planet, sizeof stock.planet, "%s", name);
+    for (k = 0; k < ball.parts; k++) {
+        stock.ground[k] = *(BYTE **)(parts + k * 20);
+        if (MADE_UP(name)) stock.ground[k] = own_ground(stock.ground[k], k);
     }
-    drop_chunkfuls(into, plan->first[CHUNKS]);
+    stock.how = left == 0 ? "all cut ahead" : left == 1 ? "the rock was cut ahead" : "nothing was cut ahead";
+    stock.took = GetTickCount() - start;
+    return 1;
+}
+
+/* Makes the next piece. 0 when there are none left to make. */
+static int build_piece(void)
+{
+    Chunkful *from = &ahead.into[stock.next];
+    BYTE **piece = &stock.piece[stock.next];
+    float middle[3];
+    unsigned k;
+    if (!stock.like || stock.next >= ahead.plan.first[CHUNKS]) return 0;
+    stock.next++;
+    light_above = stock.size * 0.002f;
+    ((BYTE **(__thiscall *)(BYTE **, const char *))AT(0x464cc0))(piece, (const char *)AT(0xa5c66b));
+    if (!*piece) return 1;
+    for (k = 0; k < stock.parts; k++) add_to_model(piece, &from->ground[k], stock.ground[k], stock.like, 1, NULL);
+    add_to_model(piece, &from->rock, rock_look, stock.like, 0, NULL);
+    add_to_model(piece, &from->hot, vein_look, stock.like, 0, vein_heat);
+    add_to_model(piece, &from->hot, ember_look, stock.like, 0, ember_heat);
+    add_to_model(piece, &from->bright, glare_look, stock.like, 0, NULL);
+    if (model_size(*piece, middle)) finish_model(piece);
+    else drop_model(piece);
+    return 1;
+}
+
+/* Every frame of the push. The planet can still turn out to be another one, then cut_planet starts over. */
+static void build_ahead(BYTE *scene, BYTE *planet)
+{
+    static BYTE __attribute__((aligned(16))) step[0x1000];
+    BYTE *model = *(BYTE **)(planet + 0x110);
+    if (*(int *)(planet + PLANET_KIND) || !model || (stock.like == model && stock.next >= ahead.plan.first[CHUNKS])) return;
+    step_in(step, scene);
+    if (stock.like == model) build_piece();
+    else if (!stock.like) start_build(model, planet_name(planet));
+    step_out(step);
+}
+
+/* Leaves 0 pieces when the model can't be cut. */
+static int cut_planet(BYTE **model, const float *matrix)
+{
+    Plan *plan = &ahead.plan;
+    Chunk like;
+    BYTE *planet = *model;
+    float middle[3];
+    int i, n, early, count;
+    Heap core = {0};
+    DWORD start = GetTickCount(), making;
+    if (stock.like && (stock.like != planet || strcmp(stock.planet, rock.planet))) drop_built();
+    if (!stock.like && !start_build(planet, rock.planet)) { chunks.count = 0; return 0; }
+    early = stock.next;
+    while (build_piece()) {}
+    making = GetTickCount();
+    clear_chunks();
+    memset(&chunks, 0, sizeof chunks);
+    memcpy(chunks.matrix, matrix, sizeof chunks.matrix);
+    chunks.size = stock.size;
+    light_above = chunks.size * 0.002f;
+    cool_glow(0);
+    count = plan->first[CHUNKS];
+    for (n = i = 0; i < count; i++) {
+        BYTE **piece = &stock.piece[i];
+        if (i == plan->first[n]) { plan_chunk(&like, plan->middle[n], chunks.size, plan->first[n + 1] - i); like.leader = 1; n++; }
+        if (*piece && model_size(*piece, middle)) { new_chunk(piece, &like, middle); like.leader = 0; }
+    }
     if (chunks.count && make_core(&core, chunks.size * 0.87f)) {
         BYTE *piece = NULL;
         ((BYTE **(__thiscall *)(BYTE **, const char *))AT(0x464cc0))(&piece, (const char *)AT(0xa5c66b));
@@ -2548,15 +2614,16 @@ static int cut_planet(BYTE **model, const float *matrix)
             memset(&like, 0, sizeof like);
             like.axis[0] = like.way[0] = 1;
             like.core = 1;
+            finish_model(&piece);
             new_chunk(&piece, &like, middle);
             drop_model(&piece);
         }
     }
     drop_heap(&core);
     chunks.scene = GLOBAL(BYTE *, 0xa97f04);
-    mega->log("cut into %d chunks, %d pieces in %u + %u ms (%s), %u points, %u parts, radius %.2f", CHUNKS, chunks.count, (unsigned)(cutting - start), (unsigned)(GetTickCount() - cutting),
-              left == 0 ? "all cut ahead" : left == 1 ? "the rock was cut ahead" : "nothing was cut ahead",
-              ball.count, ball.parts, chunks.size);
+    mega->log("cut into %d chunks, %d pieces: %d of %d made ahead, then %u + %u ms (cutting took %u ms, %s), %u parts, radius %.2f", CHUNKS, chunks.count, early, count,
+              (unsigned)(making - start), (unsigned)(GetTickCount() - making), (unsigned)stock.took, stock.how, stock.parts, chunks.size);
+    drop_built();
     return chunks.count;
 }
 static int (*do_cut)(BYTE **, const float *) = cut_planet;
@@ -2987,7 +3054,7 @@ static Prop *add_prop(int kind, Layer *layer, int layers, BYTE *like, float born
     for (i = 0; i < layers; i++) drop_heap(&layer[i].heap);
     if (!model) return NULL;
     memset(p, 0, sizeof *p);
-    if (model_size(model, middle)) p->object = new_object(&model);
+    if (model_size(model, middle)) { finish_model(&model); p->object = new_object(&model); }
     drop_model(&model);
     if (!p->object) return NULL;
     p->kind = kind; p->born = born; p->end = end; p->size = 1;
@@ -3255,6 +3322,7 @@ static void stop_breaking(void)
 {
     if (rock.going) { rock.going = 0; lose_ring(); mega->flash(0); }
     if (ruin.going) { ruin.going = 0; mega->flash(0); if (!ruin.gone) mega->log("the galaxy stays, something else came first"); }
+    drop_built();
     clear_chunks();
     clear_props();
 }
@@ -3527,6 +3595,7 @@ static int push_move(BYTE *player, double height)
     return 1;
 }
 
+static void (*do_build)(BYTE *, BYTE *) = build_ahead;   /* tests replace this */
 static void run_push(BYTE *player)
 {
     double along, white;
@@ -3554,11 +3623,14 @@ static void run_push(BYTE *player)
     }
     white = 1 - (along * PUSH_TIME - 250) / 700;
     mega->flash(white > 1 ? 1 : white > 0 ? (float)white : 0);
-    if (along < 1) return;
-    mega->log("pushed back from %s in %d steps, %lu ms", push.planet, push.steps, GetTickCount() - push.start);
     scene = planet_scene();
     planets = scene ? objects(scene, TYPE_PLANET) : NULL;
     for (i = 0; planets && i < planets->count && strcmp(planet_name(planets->items[i]), push.planet); i++) {}
+    if (along < 1) {
+        if (planets && i < planets->count && !push.settle && !(planets->items[i][0x1c] & 8)) do_build(scene, planets->items[i]);
+        return;
+    }
+    mega->log("pushed back from %s in %d steps, %lu ms", push.planet, push.steps, GetTickCount() - push.start);
     push.planet[0] = 0;
     breaking_until = GetTickCount() + 10000;
     if (planets && i < planets->count && do_break(planets->items[i])) mega->log("it broke");
@@ -4265,6 +4337,7 @@ static void stop_pulling(void);
 static void tell_costs(void);
 static void leave_free_mode(void)
 {
+    drop_built();
     stop_pulling();
     if (reloads_changed) {
         memcpy(&GLOBAL(float, POWER_RELOADS), normal_reloads, sizeof normal_reloads);
@@ -5428,6 +5501,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     if (!in_free_mode()) return;
     lap(T_GAME);
     if (seconds > 0) last_update = GetTickCount();
+    if (!push.planet[0]) drop_built();          /* nothing came of the last one */
     prepare_cut();
     if (!reloads_changed) {
         memcpy(normal_reloads, &GLOBAL(float, POWER_RELOADS), sizeof normal_reloads);
