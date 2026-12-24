@@ -42,6 +42,8 @@ The picker lists the planets and moons of our solar system. To reach other star 
 
 In Free Mode, telekinesis also works on the pieces of buildings you cut off, with the same buttons as for cars: hold the right mouse button on a loose piece to pull it to you, then left click to throw it. It glows purple while it floats, and the arrow on its roof shows where it will fly. Buildings that still stand stay where they are.
 
+Thrown pieces and cars fly much faster than in the normal game, and they damage what they hit. A piece also cuts up the building it hits; a car makes a smaller hole, and does it again each time it bounces. Click the middle mouse button to let go of what's floating, so it falls and does damage where it lands.
+
 You can destroy whole galaxies too. Fly out of the galaxy you're in, or use "Random galaxy", look at a galaxy and hold the left mouse button for 3 seconds. If you destroy the Milky Way, the Earth and everything else with a name is gone until you start Free Mode again.
 
 ## Good to know
