@@ -81,4 +81,4 @@ This builds the mod only. The loader, and how to write your own mod for it, are 
 
 Fan-made. Not affiliated with Pentadimensional Games. This repository contains no game files.
 
-Villain Sandbox is based on the idea of the mod Be The Villain, improved and taken in a new direction with many new features. It is written from scratch and uses none of its code. Any similarity to other mods is coincidental.
+Villain Sandbox is based on the idea of the mod Be The Villain, improved and taken in a new direction with many new features. It is written from scratch and uses none of its code. Any similarity to other mods is coincidental. Made entirely with AI.
