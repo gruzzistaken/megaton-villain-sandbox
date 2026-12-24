@@ -3569,14 +3569,25 @@ static int (*do_break)(BYTE *) = break_from_space;       /* tests replace this *
  * planets are in. That leaves the picture dark for a moment, which the blast's white flash hides. From
  * there the player is moved a bit each frame. Out there the planet's middle is 0 0 0, up is away from it,
  * and 1 is a thousand km. A trip makes the game update the player again, so none of this may start inside itself. */
-#define PUSH_TIME        2000           /* thousandths of a second */
+#define PUSH_TIME        3200           /* thousandths of a second */
+#define PUSH_WAITS       250            /* of those, before it starts moving: until then the picture is white */
 #define PUSH_FROM        1.2            /* heights, in planet sizes. Much closer and the game uses its near-ground scene */
 #define PUSH_TO          3.0
 static struct { char planet[64], place[80]; DWORD start; int steps, trips, busy, settle; double size; } push;      /* size in metres */
 
+/* How far along a smooth push is, 0 to 1 for both. It's how the game moves the player when the Earth breaks: getting up to speed
+ * softly, then slowing down for a long time. */
+static double glide(double along)
+{
+    const double k = 6.5, end = 1 - (1 + k) * exp(-k);
+    if (along <= 0) return 0;
+    if (along >= 1) return 1;
+    return (1 - (1 + k * along) * exp(-k * along)) / end;
+}
+
 static double push_height(double along)
 {
-    along = 1 - (1 - along) * (1 - along) * (1 - along);        /* fast at first, then easing off */
+    along = glide((along * PUSH_TIME - PUSH_WAITS) / (PUSH_TIME - PUSH_WAITS));
     return PUSH_FROM + (PUSH_TO - PUSH_FROM) * along;
 }
 
@@ -3627,7 +3638,7 @@ static void run_push(BYTE *player)
         push_trip(along >= 1 ? PUSH_TO : push_height(along) + 0.3 * push.trips);
         push_move(player, push_height(along));
     }
-    white = 1 - (along * PUSH_TIME - 250) / 700;
+    white = 1 - (along * PUSH_TIME - PUSH_WAITS) / 500;
     mega->flash(white > 1 ? 1 : white > 0 ? (float)white : 0);
     scene = planet_scene();
     planets = scene ? objects(scene, TYPE_PLANET) : NULL;
@@ -4132,6 +4143,48 @@ __attribute__((naked)) void my_buttons(void)
             "jmp *_buttons_go");
 }
 
+/* The game throws the player back when he fires a megaton, at a fixed speed. Between the galaxies that's 150 units, and a galaxy is
+ * 3 across. So there the mod moves him instead: smoothly, and only until he has the whole galaxy in view. */
+#define KICKS            0x6dedea       /* in SET_UP_SHOT */
+#define SET_SPEED        0x5cb160       /* thiscall(player, speed) */
+#define KICK_TIME        2.5f           /* seconds */
+#define KICK_VIEW        (GALAXY_RADIUS * 4)    /* as far from the middle as the push from a planet ends */
+#define KICK_LEAST       1.0f
+static struct { int going; float time, way[3], far_; } kick;
+
+static void set_speed(void *player, const float *speed) { ((void (__thiscall *)(void *, const float *))AT(SET_SPEED))(player, speed); }
+static void (*do_set_speed)(void *, const float *) = set_speed;     /* the tests change it */
+static void __attribute__((fastcall, force_align_arg_pointer)) my_kick(BYTE *player, void *unused, const float *speed)
+{
+    (void)unused;
+    if (!outside_galaxies(player)) do_set_speed(player, speed);
+}
+
+/* From the galaxy at that place, or without one just backwards. */
+static void start_kick(const float *eye, const float *look, const float *at)
+{
+    int i;
+    float away = 0;
+    memset(&kick, 0, sizeof kick);
+    for (i = 0; i < 3; i++) kick.way[i] = at ? eye[i] - at[i] : -look[i];
+    if (at) away = sqrtf(dot(kick.way, kick.way));
+    if (!make_unit(kick.way)) return;
+    kick.far_ = at && KICK_VIEW - away > KICK_LEAST ? KICK_VIEW - away : KICK_LEAST;
+    kick.going = 1;
+}
+
+static void run_kick(BYTE *player, float seconds)
+{
+    static const int copies[] = {0x194, 0x36c, 0xcb4, 0xd10};
+    float step;
+    int i, k;
+    if (!kick.going || seconds <= 0) return;
+    step = (float)(glide((kick.time + seconds) / KICK_TIME) - glide(kick.time / KICK_TIME)) * kick.far_;
+    kick.time += seconds;
+    for (i = 0; i < COUNT(copies); i++) for (k = 0; k < 3; k++) ((float *)(player + copies[i]))[k] += kick.way[k] * step;
+    if (kick.time >= KICK_TIME) { kick.going = 0; mega->log("pushed back %.1f, smoothly", kick.far_); }
+}
+
 /* Megatons just left the player, outside every galaxy. */
 static void throw_at_galaxy(BYTE *player, float (*ways)[3], int count, int ready)
 {
@@ -4144,6 +4197,7 @@ static void throw_at_galaxy(BYTE *player, float (*ways)[3], int count, int ready
         found = make_unit(look) && aimed_galaxy(eye, look, at);
     }
     mega->log("%d megaton(s) thrown outside the galaxies, from %.2f %.2f %.2f, looking %.2f %.2f %.2f: %s, %s", count, eye[0], eye[1], eye[2], look[0], look[1], look[2], found ? "at a galaxy" : "at nothing", ready ? "strong enough" : "too weak");
+    start_kick(eye, look, found ? at : NULL);
     if (!found) { say("There's no galaxy there, or it's too far away"); return; }
     if (!ready) { say("Too weak for a galaxy. Keep charging until it says it's ready"); return; }
     galaxy_shot.going = 1;
@@ -4157,9 +4211,10 @@ static void watch_galaxies(BYTE *player, float seconds)
     float look[3], at[3], *eye = (float *)(player + 0x194);
     if (trip_next || push.planet[0] || *(BYTE **)(player + PLAYER_SCENE) != first_scene()) {
         if (galaxy_shot.going) mega->log("you left before the megaton got there");
-        galaxy_shot.going = 0;
+        galaxy_shot.going = kick.going = 0;
         return;
     }
+    run_kick(player, seconds);
     if (galaxy_shot.going) {
         if ((galaxy_shot.left -= seconds) > 0) return;
         galaxy_shot.going = 0;
@@ -4429,7 +4484,7 @@ static void leave_free_mode(void)
     }
     effect_left = 0;
     if (rock.going || ruin.going) mega->flash(0);
-    trip_next = ruin.going = galaxy_shot.going = 0;
+    trip_next = ruin.going = galaxy_shot.going = kick.going = 0;
     dusk.going = nova.going = rock.going = chunks.count = props.count = 0;
     breaking_until = 0;
     charge = 0;
@@ -6134,6 +6189,7 @@ static int change_call(DWORD where, DWORD from, void *to)
 
 static int connect_blast(void)
 {
+    if (!change_call(KICKS, SET_SPEED, my_kick)) mega->log("a megaton between the galaxies throws you far back");
     return change_call(BLAST_FIRES, SET_UP_SHOT, my_set_up) && change_call(MEGATON_FIRES, SET_UP_SHOT, my_megaton_set_up);
 }
 

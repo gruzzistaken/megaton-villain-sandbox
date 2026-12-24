@@ -40,6 +40,7 @@ static int thin_building(const float*b,unsigned*f,int most){ float y=b[1]; (void
 static BYTE wd_part[2][0x200],wd_copy[SMOKE_KINDS][0x200]; static float wd_points[2+SMOKE_KINDS][8][24]; static int wd_copies,wd_ready;
 static void wd_fill(BYTE*p,float(*pts)[24]){ static const int at[6]={PART_RADIUS,PART_LIFE,PART_OFTEN,PART_ALPHA,PART_SIZE,PART_COLOUR}; int i; for(i=0;i<6;i++){ int c=i==5; *(float**)(p+at[i]+(c?16:8))=pts[i]; *(int*)(p+at[i]+(c?20:12))=i==3?4:i>3?2:1; } }
 static int yes_hands(void){ return 1; }
+static int kicks; static void count_kick(void*p,const float*v){ (void)p; (void)v; kicks++; }
 static BYTE*wd_get(const char*e,int n,int p,BYTE*k){ CHECK(!strcmp(e,SMOKE)&&n==2&&k==BITS); return wd_part[p]; }
 static BYTE*wd_do_copy(BYTE*p){ BYTE*c=wd_copy[wd_copies]; CHECK(p==wd_part[1]&&wd_copies<SMOKE_KINDS); memcpy(c,p,0x200); memcpy(wd_points[2+wd_copies],wd_points[1],sizeof wd_points[1]); wd_fill(c,wd_points[2+wd_copies]); wd_copies++; return c; }
 static void wd_do_ready(BYTE*p){ (void)p; wd_ready++; }
@@ -62,7 +63,7 @@ static void fire3(int kind,const float*way) { static const float at[3]={1,2,3}; 
 static void test_blast(void)
 {
   static const float ways[][3]={{0,0,1},{3,4,0},{0,-1,0},{.1f,.99f,.1f},{-1,-1,-1}}; int i,c,n,g,k,j; BYTE mode=GLOBAL(BYTE,FREE_MODE); BYTE*camera=GLOBAL(BYTE*,CAMERA);
-  CHECK(connect_blast()); CHECK(!connect_blast()); do_set_up_shot=t_set_up; do_new_shot=t_new_shot; GLOBAL(BYTE,FREE_MODE)=1;
+  CHECK(connect_blast()); CHECK(*(int*)AT(KICKS+1)==(int)((BYTE*)my_kick-AT(KICKS+5))); CHECK(!connect_blast()); do_set_up_shot=t_set_up; do_new_shot=t_new_shot; GLOBAL(BYTE,FREE_MODE)=1;
   *(float*)(cam3+0x1d0)=.6f; *(float*)(cam3+0x1d8)=.8f;
   for(n=0;n<COUNT(shot_counts);n++) for(g=0;g<COUNT(spreads);g++) for(c=0;c<2;c++) for(i=0;i<5;i++) {
     int want=shot_counts[n]; float mid[3],side[3],angles[9]; shots=n; spread=g; GLOBAL(BYTE*,CAMERA)=c?cam3:NULL;
@@ -260,6 +261,13 @@ static void test_galaxy(void)
       /* VR controllers: "held" is the push, the frame after it fires, but only when the hands were charged just before, and once */
       { float*now=(float*)(GLOBAL(BYTE*,GAME)+PLAY_TIME),was=*now,*full=(float*)(pl+HANDS_FULL); is_hand_play=yes_hands; memset(&galaxy_shot,0,sizeof galaxy_shot); *now=50; *full=40; *(float*)(pl+HOLD)=0; frame_buttons(pl,1,0); frame_buttons(pl,1,0); CHECK(pl[HELD]&&!pl[LET_GO]); frame_buttons(pl,0,0); *full=49.9f; frame_buttons(pl,1,0); CHECK(!pl[LET_GO]); frame_buttons(pl,1,0); CHECK(pl[LET_GO]&&buttons_end==1); *(float*)(pl+RELOAD_LEFT)=1; frame_buttons(pl,1,0); CHECK(!pl[LET_GO]); *(float*)(pl+RELOAD_LEFT)=0;
         charge=40; galaxy_throw(pl,1); CHECK(galaxy_shot.going&&galaxy_shot.at[0]==10); memset(&galaxy_shot,0,sizeof galaxy_shot); frame_buttons(pl,1,0); CHECK(!pl[LET_GO]); frame_buttons(pl,0,0); *(float*)(pl+HANDS_TIME)=PLANET_HOLD+1; watch_game(pl,PLANET_HOLD-1); CHECK(strstr(message,"Look at a galaxy")); charge=0; is_hand_play=hand_play; *now=was; galaxy_shot.going=1; }
+      /* the kick between the galaxies: no sudden speed, away from the galaxy until it's in view, everywhere else the game's own */
+      { float speed[3]={5,0,0},*at=(float*)(pl+0x194),was[12],far_[3]={13,0,0},look[3]={1,0,0},gal[3]={10,0,0},x; static const int places[]={0x194,0x36c,0xcb4,0xd10}; int i,shot_was=galaxy_shot.going;
+        for(i=0;i<4;i++) memcpy(was+i*3,pl+places[i],12);
+        do_set_speed=count_kick; kicks=0; my_kick(pl,NULL,speed); CHECK(!kicks); *(BYTE**)(pl+PLAYER_SCENE)=away; my_kick(pl,NULL,speed); CHECK(kicks==1); *(BYTE**)(pl+PLAYER_SCENE)=first_scene(); do_set_speed=set_speed; galaxy_shot.going=0;
+        x=at[0]=7; start_kick(at,look,gal); for(i=0;i<200;i++){ float b=at[0]; run_kick(pl,1/60.f); CHECK(at[0]<=b&&b-at[0]<.1f); if(!i) CHECK(b-at[0]<.01f); } CHECK(!kick.going&&fabs(at[0]-(10-KICK_VIEW))<.01&&at[1]==was[1]&&fabs(*(float*)(pl+0xd10)-was[9]-(at[0]-x))<.01);
+        start_kick(at,look,far_); CHECK(kick.far_==KICK_LEAST&&kick.way[0]==-1); start_kick(at,look,NULL); CHECK(kick.far_==KICK_LEAST&&kick.way[0]==-1); run_kick(pl,0); CHECK(kick.time==0);
+        *(BYTE**)(pl+PLAYER_SCENE)=away; x=at[0]; watch_galaxies(pl,1/60.f); CHECK(!kick.going&&at[0]==x); *(BYTE**)(pl+PLAYER_SCENE)=first_scene(); for(i=0;i<4;i++) memcpy(pl+places[i],was+i*3,12); galaxy_shot.going=shot_was; }
       *(BYTE**)(pl+PLAYER_SCENE)=away; watch_galaxies(pl,1/60.f); CHECK(!galaxy_shot.going&&!dressed); *(BYTE**)(pl+PLAYER_SCENE)=first_scene();
       charge=29; galaxy_throw(pl,1); CHECK(!galaxy_shot.going&&charge==0&&strstr(message,"Too weak")); shots=2; charge=3; memset(shots3,0,sizeof shots3); shot_sets=shot_news=0; galaxy_throw(pl,1); CHECK(!galaxy_shot.going&&volley.count==3); charge=31; galaxy_throw(pl,1); CHECK(galaxy_shot.going&&volley.count==0); shots=0; volley.count=0; for(n=0;n<50;n++) watch_galaxies(pl,1/60.f); CHECK(!dressed); for(;n<62;n++) watch_galaxies(pl,1/60.f); CHECK(dressed==1&&ruin.going&&!galaxy_shot.going&&props_scene()==first_scene());
       buttons_go=go; buttons_off=off; do_set_up_shot=(void*)set; do_new_shot=new_shot; GLOBAL(BYTE*,PLAYER)=oldp; GLOBAL(BYTE,FREE_MODE)=mode; GLOBAL(BYTE*,CAMERA)=cam; memset(extra_megatons,0,sizeof extra_megatons); }
@@ -540,7 +548,8 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
     /* the push: gets there bit by bit, then breaks the planet once; a planet that isn't on the map just breaks */
     { static BYTE pl[0x400]; static BYTE*one[1]; int oldt=GLOBAL(int,TYPE_PLANET),k; void*oldr=(void*)run_commands; List oldl=lists_o[13]; double h=0; one[0]=pl; GLOBAL(int,TYPE_PLANET)=13; lists_o[13].items=one; lists_o[13].count=1;
       *(const char**)(pl+8)="earth"; *(int*)(pl+PLANET_KIND)=1; do_break=fake_break; do_build=fake_build; builds=0; run_commands=fake_run; far_breaks=runs=0;
-      for(k=0;k<=20;k++){ CHECK(push_height(k/20.)>h); h=push_height(k/20.); } CHECK(fabs(h-PUSH_TO)<1e-9);
+      for(k=0;k<=20;k++){ CHECK(push_height(k/20.)>=h&&(k<3||push_height(k/20.)>h)); h=push_height(k/20.); } CHECK(fabs(h-PUSH_TO)<1e-9); CHECK(push_height(0)==PUSH_FROM&&push_height(PUSH_WAITS/(double)PUSH_TIME)==PUSH_FROM);
+      { double was=0,most=0,step; for(k=1;k<=100;k++){ step=glide(k/100.)-glide((k-1)/100.); CHECK(step>0&&fabs(step-was)<.008); was=step; if(step>most) most=step; } CHECK(glide(.01)<most/5&&was<most/10&&glide(0)==0&&glide(1)==1); }
       CHECK(push_then_break(pl)&&!far_breaks&&push.planet[0]&&fabs(push.size-6.37e6)<2e5); CHECK(!push_then_break(pl)); static BYTE man[0x1000]; float*y=(float*)(man+0x198); *y=8.9f; run_push(man); CHECK(runs==1&&!far_breaks&&push.planet[0]&&flashed==1&&*y==8.9f); run_push(man); CHECK(runs==1&&fabs(*y-6.371*2.2)<.6&&*y==*(float*)(man+0xd14)); CHECK(builds==1); push.start-=PUSH_TIME/2; run_push(man); CHECK(builds==2&&runs==1&&*y>6.371*2.5&&*y<6.371*4&&flashed<1);
       push.busy=1; push.start-=PUSH_TIME; run_push(man); CHECK(runs==1&&!far_breaks); push.busy=0; run_push(man); CHECK(runs==1&&far_breaks==1&&!push.planet[0]&&flashed==0&&fabs(*y-6.371*4)<.05); run_push(man); CHECK(runs==1&&far_breaks==1); CHECK(push_then_break(pl)); push.start-=PUSH_TIME; *y=-3000; run_push(man); CHECK(runs==2&&far_breaks==1); for(int k=0;k<5;k++) run_push(man); CHECK(runs==2&&far_breaks==1&&flashed==1); run_push(man); CHECK(runs==3&&*y==-3000&&far_breaks==2&&!push.planet[0]); far_breaks=1;
       *(float*)(pl+SIZE)=250; CHECK(push_then_break(pl)&&fabs(push.size-2.5e8)<1); push.planet[0]=0;
