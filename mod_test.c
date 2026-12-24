@@ -258,10 +258,19 @@ static void test_lift(void)
       my_launch(o,v,z,30,0,0); for(f=0;f<20;f++){ at[0]+=5; follow_thrown(1/60.f); } o[0x1c]=8; follow_thrown(1/60.f); CHECK(crashes==2); o[0x1c]=0; follow_thrown(1/60.f); CHECK(crashes==2);    /* it broke */
       my_launch(o,v,z,30,0,0); for(f=0;f<20;f++){ at[0]+=5; follow_thrown(1/60.f); } at[0]+=9000; for(f=0;f<5;f++){ at[0]+=5; follow_thrown(1/60.f); } CHECK(crashes==2);    /* the world moved */
       my_launch(o,v,z,30,0,0); for(f=0;f<200;f++){ at[0]+=5*powf(-1,f/24); follow_thrown(1/60.f); } CHECK(crashes==2+CRASHES);    /* never more than that */
-      { int c=crashes; float y=at[1],v=0; forget_throw(o); follow_dropped(o); for(f=0;f<120;f++){ v+=9.8f/60; at[1]-=v/60; follow_thrown(1/60.f); } CHECK(crashes==c);
+      { int c=crashes; float y=at[1],v=0; forget_throw(o); follow_dropped(o,0); for(f=0;f<120;f++){ v+=9.8f/60; at[1]-=v/60; follow_thrown(1/60.f); } CHECK(crashes==c);
         for(f=0;f<9;f++) follow_thrown(1/60.f); CHECK(crashes==c+1&&strong>.1f&&strong<.25f&&!cut_too&&ball_was[1]<at[1]&&ball_was[3]>=10);          /* fell for 2 s */
-        my_launch(o,v?((const float[3]){50,0,0}):z,z,30,0,0); follow_dropped(o); for(f=0;f<20;f++){ at[0]+=5; follow_thrown(1/60.f); } for(f=0;f<9;f++) follow_thrown(1/60.f); CHECK(crashes==c+2&&strong==1&&cut_too);
+        my_launch(o,v?((const float[3]){50,0,0}):z,z,30,0,0); follow_dropped(o,0); for(f=0;f<20;f++){ at[0]+=5; follow_thrown(1/60.f); } for(f=0;f<9;f++) follow_thrown(1/60.f); CHECK(crashes==c+2&&strong==1&&cut_too);
         forget_throw(o); at[1]=y; }
+      { static BYTE car[0x300]; static BYTE*cars[1]={car}; static const float fast[3]={300,0,0}; static List one; float*spot=place_of(car),*b2=(float*)(car+BOX); int c=crashes,l=launches,hh=hards;
+        { List*old=tab[177]; one.items=cars; one.count=1; tab[177]=&one; *(int*)(car+OBJECT_TYPE)=177; for(f=0;f<3;f++) b2[f+3]=4;
+        CHECK(is_there(car,177,1)&&!is_there(car,-1,1)&&!is_there(pl,177,1));
+        my_launch(car,fast,z,30,0,0); CHECK(launches==l+1&&launched[0]==300&&hards==hh);                       /* thrown by the game itself */
+        for(f=0;f<20;f++){ spot[0]+=5; follow_thrown(1/60.f); } CHECK(crashes==c); one.count=0; follow_thrown(1/60.f); CHECK(crashes==c+1&&strong==1&&cut_too&&ball_was[3]==25); one.count=1;     /* it blew up */
+        my_launch(car,fast,z,30,0,0); for(f=0;f<200;f++){ spot[0]+=5*powf(-1,f/24); follow_thrown(1/60.f); } CHECK(crashes==c+2);           /* one crash a car */
+        *(BYTE**)(pl+HELD_CAR)=car; watch_held_car(pl); for(f=0;f<30;f++) follow_thrown(1/60.f); *(BYTE**)(pl+HELD_CAR)=NULL; watch_held_car(pl);
+        for(f=0;f<60;f++){ spot[1]-=.8f; follow_thrown(1/60.f); } CHECK(crashes==c+2); for(f=0;f<9;f++) follow_thrown(1/60.f); CHECK(crashes==c+3&&strong>.4f&&strong<.55f);      /* let go of */
+        *(BYTE**)(pl+HELD_CAR)=car; watch_held_car(pl); one.count=0; *(BYTE**)(pl+HELD_CAR)=NULL; watch_held_car(pl); for(f=0;f<30;f++) follow_thrown(1/60.f); CHECK(crashes==c+3); tab[177]=old; } }
       at[0]=x; CHECK(AT(THROWS)[0]==0xe8&&AT(LAUNCH)[0]==0xa1&&AT(DAMAGE)[0]==0x83&&AT(SHATTER)[0]==0x55); do_launch=game_launch; do_crash=game_crash; }
     CHECK(AT(FINDS_CARS)[0]==0xe8); stop_pulling(); CHECK(!pull.last); do_glow=game_glow; GLOBAL(BYTE*,PLAYER)=op; GLOBAL(BYTE*,CAMERA)=oc; GLOBAL(BYTE,FREE_MODE)=of; *(BYTE***)(pc[0]+0x20)=with; }
   do_lift=game_lift; GLOBAL(BYTE*,CURRENT_SCENE)=was; GLOBAL(int,TYPE_LIFT_SPOT)=a; GLOBAL(int,TYPE_PIECE)=b; GLOBAL(int,PART_LOOSE)=c; GLOBAL(int,PART_LIFTED)=d;

@@ -3927,7 +3927,7 @@ static void bring(BYTE *part, const float *along, float seconds)
 }
 
 static void forget_throw(BYTE *piece);
-static void follow_dropped(BYTE *piece);
+static void follow_dropped(BYTE *piece, int car);
 static void pull_pieces(BYTE *player, float seconds)
 {
     DWORD now = GetTickCount();
@@ -3962,7 +3962,7 @@ static void pull_pieces(BYTE *player, float seconds)
     }
     /* it glows until it stops floating */
     if (pull.last && pull.last != pull.piece && (!is_loose_piece(pull.last) || !part_of(pull.last, PART_LIFTED))) {
-        if (is_loose_piece(pull.last)) follow_dropped(pull.last);
+        if (is_loose_piece(pull.last)) follow_dropped(pull.last, 0);
         mega->log(is_loose_piece(pull.last) ? "the building piece stopped floating" : "the floating building piece is gone");
         pull.last = NULL;
     }
@@ -3982,10 +3982,13 @@ static void pull_pieces(BYTE *player, float seconds)
 #define LOOSE_BREAKS     0x104          /* in the loose part: breaks up when it lands hard. The game marks its own chunks with it */
 #define THROW_SPEED      300.0f
 #define FULL_CRASH       100.0f         /* m/s; slower than this does less */
+#define HELD_CAR         0x854          /* in the player: what the game's own pull holds */
+#define OBJECT_TYPE      0x14
+#define CAR_SPEED        100.0f         /* the game throws cars at 150 or 300 */
 #define CRASHES          3              /* one throw can hit this often */
 #define CRASH_GAP        0.3f           /* seconds between them at least */
 #define LOOK_EVERY       0.06f          /* seconds; from one frame to the next the speed jumps about */
-static struct { BYTE *piece; float at[3], speed[3], size, seconds, since, quiet; int flying, hits, dropped; } thrown[8];
+static struct { BYTE *piece; float at[3], speed[3], size, seconds, since, quiet; int flying, hits, dropped, car, type; } thrown[8];
 static unsigned next_thrown;
 
 static void forget_throw(BYTE *piece)
@@ -4008,42 +4011,78 @@ static void game_crash(const float *ball, const float *inside, float strength)
 static BYTE *(*do_launch)(BYTE *, const float *, const float *, float, int, float) = game_launch;
 static void (*do_crash)(const float *, const float *, float) = game_crash;
 
+/* It's still there and not on its way out. Only looks at the object if the game still lists it. */
+static int is_there(BYTE *object, int type, int car)
+{
+    BYTE *scene = GLOBAL(BYTE *, CURRENT_SCENE);
+    List **lists = scene ? *(List ***)(scene + 0x1c) : NULL, *all = lists && type >= 0 ? lists[type] : NULL;
+    unsigned i;
+    if (!car) return is_loose_piece(object);
+    for (i = 0; all && i < all->count; i++) if (all->items[i] == object) return !(object[0x1c] & 8);
+    return 0;
+}
+
+static float size_of(BYTE *object)
+{
+    const float *box = box_of(object);
+    return fmaxf(fmaxf(box[3] - box[0], box[4] - box[1]), box[5] - box[2]);
+}
+
+static void follow(BYTE *object, int car, int dropped)
+{
+    unsigned i = next_thrown++ % COUNT(thrown);
+    memset(&thrown[i], 0, sizeof thrown[i]);
+    thrown[i].piece = object;
+    thrown[i].size = size_of(object);
+    thrown[i].car = car;
+    thrown[i].type = *(int *)(object + OBJECT_TYPE);
+    thrown[i].dropped = dropped;
+    memcpy(thrown[i].at, place_of(object), sizeof thrown[i].at);
+}
+
 static BYTE *__attribute__((cdecl, force_align_arg_pointer)) my_launch(BYTE *object, const float *velocity, const float *spin, float time, int hard, float more)
 {
-    float fast[3], size = 0, speed = sqrtf(velocity[0] * velocity[0] + velocity[1] * velocity[1] + velocity[2] * velocity[2]);
-    const float *box;
+    float fast[3], speed = sqrtf(velocity[0] * velocity[0] + velocity[1] * velocity[1] + velocity[2] * velocity[2]);
     BYTE *part;
-    unsigned i = next_thrown % COUNT(thrown);
-    int k;
-    if (!in_free_mode() || !(speed > 1) || !is_loose_piece(object)) return do_launch(object, velocity, spin, time, hard, more);
-    box = box_of(object);
-    for (k = 0; k < 3; k++) { fast[k] = velocity[k] / speed * THROW_SPEED; size = fmaxf(size, box[k + 3] - box[k]); }
+    int k, car = speed > CAR_SPEED;
+    if (!in_free_mode() || !(speed > 1)) return do_launch(object, velocity, spin, time, hard, more);
+    if (car && is_there(object, *(int *)(object + OBJECT_TYPE), 1)) {
+        forget_throw(object);
+        follow(object, 1, 0);
+        mega->log("threw a car, %.0f m big, %.0f m/s", size_of(object), speed);
+        return do_launch(object, velocity, spin, time, hard, more);
+    }
+    if (car || !is_loose_piece(object)) {
+        mega->log("threw something else, %.0f m/s", speed);
+        return do_launch(object, velocity, spin, time, hard, more);
+    }
+    for (k = 0; k < 3; k++) fast[k] = velocity[k] / speed * THROW_SPEED;
     part = do_launch(object, fast, spin, time, 1, more);
     if (part && part == part_of(object, PART_LOOSE)) part[LOOSE_BREAKS] = 1;
     forget_throw(object);
-    memset(&thrown[i], 0, sizeof thrown[i]);
-    thrown[i].piece = object;
-    thrown[i].size = size;
-    memcpy(thrown[i].at, place_of(object), sizeof thrown[i].at);
-    next_thrown++;
-    mega->log("threw a building piece, %.0f m big, %.0f m/s (the game's own %.0f)", size, THROW_SPEED, speed);
+    follow(object, 0, 0);
+    mega->log("threw a building piece, %.0f m big, %.0f m/s (the game's own %.0f)", size_of(object), THROW_SPEED, speed);
     return part;
 }
 
 /* A piece that he pulled and let go of does damage where it lands as well. */
-static void follow_dropped(BYTE *piece)
+static void follow_dropped(BYTE *piece, int car)
 {
     unsigned i;
-    const float *box;
-    int k;
     for (i = 0; i < COUNT(thrown); i++) if (thrown[i].piece == piece) return;       /* he threw it */
-    i = next_thrown++ % COUNT(thrown);
-    memset(&thrown[i], 0, sizeof thrown[i]);
-    box = box_of(piece);
-    for (k = 0; k < 3; k++) thrown[i].size = fmaxf(thrown[i].size, box[k + 3] - box[k]);
-    memcpy(thrown[i].at, place_of(piece), sizeof thrown[i].at);
-    thrown[i].piece = piece;
-    thrown[i].dropped = 1;
+    follow(piece, car, 1);
+}
+
+/* So does a car. */
+static struct { BYTE *car; int type; } held_car;
+static void watch_held_car(BYTE *player)
+{
+    BYTE *car = *(BYTE **)(player + HELD_CAR);
+    if (car == held_car.car) return;
+    if (held_car.car && is_there(held_car.car, held_car.type, 1)) follow_dropped(held_car.car, 1);
+    held_car.car = car;
+    held_car.type = car ? *(int *)(car + OBJECT_TYPE) : -1;
+    if (car) forget_throw(car);
 }
 
 static void follow_thrown(float seconds)
@@ -4055,7 +4094,7 @@ static void follow_thrown(float seconds)
         const float *at;
         int gone;
         if (!thrown[i].piece) continue;
-        gone = !is_loose_piece(thrown[i].piece);
+        gone = !is_there(thrown[i].piece, thrown[i].type, thrown[i].car);
         thrown[i].seconds += seconds;
         thrown[i].since += seconds;
         thrown[i].quiet -= seconds;
@@ -4076,12 +4115,12 @@ static void follow_thrown(float seconds)
                 inside[k] = ball[k] + thrown[i].speed[k] / was * 5;     /* a little past the wall */
             }
             ball[3] = fminf(fmaxf((reach + 10) * (0.5f + strength / 2), thrown[i].dropped ? 10 : 25), 60);
-            mega->log("the %s piece %s after %.1f s, from %.0f to %.0f m/s: a crash %.0f m wide, strength %.2f", thrown[i].dropped ? "dropped" : "thrown", gone ? "broke" : "hit something", thrown[i].seconds, was, now, ball[3] * 2, strength);
+            mega->log("the %s %s %s after %.1f s, from %.0f to %.0f m/s: a crash %.0f m wide, strength %.2f", thrown[i].dropped ? "dropped" : "thrown", thrown[i].car ? "car" : "piece", gone ? "broke" : "hit something", thrown[i].seconds, was, now, ball[3] * 2, strength);
             do_crash(ball, was > 30 ? inside : NULL, strength);
             thrown[i].hits++;
             thrown[i].quiet = CRASH_GAP;
         }
-        if (gone || thrown[i].hits >= CRASHES || thrown[i].seconds > 30) { thrown[i].piece = NULL; continue; }
+        if (gone || thrown[i].hits >= (thrown[i].car ? 1 : CRASHES) || thrown[i].seconds > 30) { thrown[i].piece = NULL; continue; }
         memcpy(thrown[i].speed, speed, sizeof speed);
         memcpy(thrown[i].at, at, sizeof thrown[i].at);
         thrown[i].since = 0;
@@ -4091,6 +4130,7 @@ static void follow_thrown(float seconds)
 static void stop_pulling(void)
 {
     memset(thrown, 0, sizeof thrown);
+    memset(&held_car, 0, sizeof held_car);
     pull.piece = pull.last = NULL;
 }
 
@@ -4131,6 +4171,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     watch_galaxies(player, seconds);
     lift_pieces();
     pull_pieces(player, seconds);
+    watch_held_car(player);
     follow_thrown(seconds);
     watch_game(player, before);
 }
