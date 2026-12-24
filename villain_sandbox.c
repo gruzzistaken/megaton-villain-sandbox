@@ -608,6 +608,76 @@ static void __thiscall my_travel_step(BYTE *scene, float time)
     }
 }
 
+/* A trip that never ends freezes the game, and then nobody can say where. So a second thread looks at the first one a few
+ * times when a trip takes too long, and logs where it is and what called that. */
+#define STUCK_AFTER   5000
+#define STUCK_LOOKS   4
+static struct { HANDLE thread, over; } trip_watch;
+
+/* The addresses on the stack that are inside the game or the mod and come right after a call. */
+static int find_callers(const DWORD *stack, const DWORD *end, DWORD *found, int most)
+{
+    int n = 0;
+    MEMORY_BASIC_INFORMATION about;
+    for (; stack < end && n < most; stack++) {
+        BYTE *at = (BYTE *)*stack;
+        if (at < (BYTE *)AT(0x401000) || at >= (BYTE *)AT(0x9ea000)) continue;
+        if (!VirtualQuery(at - 6, &about, sizeof about) || about.State != MEM_COMMIT || !(about.Protect & (PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) continue;
+        if (at[-5] == 0xe8 || (at[-2] == 0xff && (at[-1] & 0x38) == 0x10) || (at[-3] == 0xff && (at[-2] & 0x38) == 0x10) || (at[-6] == 0xff && (at[-5] & 0x38) == 0x10)) found[n++] = *stack;
+    }
+    return n;
+}
+
+static DWORD WINAPI __attribute__((force_align_arg_pointer)) watch_trip(void *stack_end)
+{
+    int look, i;
+    DWORD wait = STUCK_AFTER;
+    for (look = 0; look < STUCK_LOOKS && WaitForSingleObject(trip_watch.over, wait) == WAIT_TIMEOUT; look++, wait = 1500) {
+        static DWORD stack[4096];
+        DWORD callers[14], size = 0;
+        char line[400];
+        int n, length;
+        CONTEXT now;
+        memset(&now, 0, sizeof now);
+        now.ContextFlags = CONTEXT_CONTROL;
+        if (SuspendThread(trip_watch.thread) == (DWORD)-1) break;
+        if (GetThreadContext(trip_watch.thread, &now)) {        /* only copies: the other thread may be holding a lock */
+            size = (DWORD)stack_end - now.Esp;
+            if (size > sizeof stack) size = sizeof stack;
+            memcpy(stack, (void *)now.Esp, size);
+        }
+        ResumeThread(trip_watch.thread);
+        n = find_callers(stack, stack + size / 4, callers, COUNT(callers));
+        length = snprintf(line, sizeof line, "the trip is stuck, step %d, at %x, called from", travel.steps, (unsigned)(now.Eip - (DWORD)AT(0)));
+        for (i = 0; i < n; i++) length += snprintf(line + length, sizeof line - length, " %x", (unsigned)(callers[i] - (DWORD)AT(0)));
+        mega->log("%s", line);
+    }
+    return 0;
+}
+
+static HANDLE start_watch(void)
+{
+    HANDLE watcher;
+    DWORD *here = (DWORD *)__builtin_frame_address(0);
+    MEMORY_BASIC_INFORMATION about;
+    if (!VirtualQuery(here, &about, sizeof about)) return NULL;
+    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &trip_watch.thread, 0, FALSE, DUPLICATE_SAME_ACCESS)) return NULL;
+    trip_watch.over = CreateEventA(NULL, TRUE, FALSE, NULL);
+    watcher = trip_watch.over ? CreateThread(NULL, 0, watch_trip, (BYTE *)about.BaseAddress + about.RegionSize, 0, NULL) : NULL;
+    if (!watcher) { if (trip_watch.over) CloseHandle(trip_watch.over); CloseHandle(trip_watch.thread); }
+    return watcher;
+}
+
+static void end_watch(HANDLE watcher)
+{
+    if (!watcher) return;
+    SetEvent(trip_watch.over);
+    WaitForSingleObject(watcher, INFINITE);
+    CloseHandle(watcher);
+    CloseHandle(trip_watch.over);
+    CloseHandle(trip_watch.thread);
+}
+
 static void stop_breaking(void);
 static int home_gone(void);
 static int trip_next;                   /* what the trip to a random planet waits for, see run_trip */
@@ -642,10 +712,13 @@ static void do_jobs_once(void)
             stop_breaking();
             {
                 BYTE *fake = nowhere();
+                HANDLE watcher;
                 int n = fake ? fill_places(NULL, fake) : 0;
                 if (n) mega->log("%d scenes here aren't on the map", n);
                 travel.gave_up = travel.steps = 0;
+                watcher = start_watch();
                 run_commands(text);
+                end_watch(watcher);
                 if (fake) fill_places(fake, NULL);
             }
             mega->log("travel done");
