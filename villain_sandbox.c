@@ -3799,7 +3799,7 @@ static void lift_pieces(void)
 
 /* Holding the right button pulls a car to you: a burst of purple, then it hangs 30 m in front of your hands until you
  * let go or throw it with the left button. This is the same for a building piece, but a big one hangs farther out,
- * it keeps glowing, and an arrow points at it. The game looks for cars while the button is
+ * and it keeps glowing. The game looks for cars while the button is
  * held, and doesn't get any while a piece is pulled. */
 #define FIND_CARS        0x455b00
 #define FINDS_CARS       0x5c4bf8       /* the place in the player's update that calls it */
@@ -3810,11 +3810,7 @@ static void lift_pieces(void)
 #define PULL_GAP         10.0f          /* its middle is its longest side and this far from you, the way the game puts down a car */
 #define PULL_LEAST       30.0f          /* and as far as a car at least */
 #define GLOW_EVERY       70             /* ms */
-#define VIEW             0x470          /* in the camera: the matrix from the world to a place on the screen */
-#define WIDE             (16 / 9.0f)
-#define ARROW_TIME       20000          /* ms that the arrow points at a piece that was just cut off */
 static struct { BYTE *piece, *last; int asked, held; DWORD glow; } pull;
-static struct { BYTE *piece; DWORD since; } cut_off[32];
 
 static int is_loose_piece(BYTE *piece)
 {
@@ -3887,40 +3883,35 @@ static void __attribute__((thiscall, force_align_arg_pointer)) my_find_cars(BYTE
     find_cars(scene, list, where, out, types, flag, one);
 }
 
-/* Where the arrow goes for something at this place: on it, or at the edge of the screen on its side. 0 if there's no camera. */
-static int aim_arrow(const float *at, float *x, float *y, float *turn)
+/* The game draws an arrow from the car you can throw to where it will fly, 40 m long and starting at its middle. Inside a
+ * building piece that can't be seen, so there it starts on the roof and is as much bigger as the piece is. */
+#define DRAW_ARROW       0x50a1e0
+#define DRAWS_ARROW      0x53ea57       /* the place in the player's drawing that calls it */
+#define CAN_THROW_THIS   0x858          /* in the player */
+#define ARROW_LONG       40.0f
+static void (__thiscall *draw_arrow)(BYTE *, void *, const float *, const float *, const float *, float, float, const float *);
+static void __attribute__((thiscall, force_align_arg_pointer)) my_draw_arrow(BYTE *player, void *with, const float *from, const float *to, const float *way, float thin, float thick, const float *color)
 {
-    const BYTE *camera = GLOBAL(const BYTE *, CAMERA);
-    const float *view = (float *)(camera + VIEW);
-    float a, b, c, longest;
-    if (!camera) return 0;
-    a = at[0] * view[0] + at[1] * view[4] + at[2] * view[8] + view[12];
-    b = at[0] * view[1] + at[1] * view[5] + at[2] * view[9] + view[13];
-    c = at[0] * view[3] + at[1] * view[7] + at[2] * view[11] + view[15];
-    a = 2 * a - c;                      /* it gives 0 to 1 from the left and from the top; now -1 to 1 from the left and from the bottom */
-    b = c - 2 * b;
-    if (c > 0.1f && fabsf(a / c) < 0.9f && fabsf(b / c) < 0.8f) {
-        *x = 0.5f + a / c / 2;
-        *y = 0.5f - b / c / 2;
-        *turn = 1.5708f;                /* on the screen: points down at it */
-        return 1;
+    BYTE *piece = *(BYTE **)(player + CAN_THROW_THIS);
+    float start[3], end[3], length = 0, bigger;
+    int k;
+    if (in_free_mode() && is_loose_piece(piece)) {
+        const float *box = box_of(piece);
+        for (k = 0; k < 3; k++) length = fmaxf(length, box[k + 3] - box[k]);
+        bigger = fmaxf(length / ARROW_LONG, 1);
+        for (k = 0; k < 3; k++) start[k] = k == 1 ? box[4] + 2 * thick * bigger : (box[k] + box[k + 3]) / 2;
+        for (k = 0; k < 3; k++) end[k] = start[k] + (to[k] - from[k]) * bigger;
+        draw_arrow(player, with, start, end, way, thin * bigger, thick * bigger, color);
+        return;
     }
-    longest = fmaxf(fabsf(a) / 0.9f, fabsf(b) / 0.8f);
-    if (longest < 0.001f) { b = -1; longest = 1 / 0.8f; }
-    *x = 0.5f + a / longest / 2;
-    *y = 0.5f - b / longest / 2;
-    *turn = atan2f(*y - 0.5f, (*x - 0.5f) * WIDE);
-    return 1;
+    draw_arrow(player, with, from, to, way, thin, thick, color);
 }
 
 static void pull_pieces(BYTE *player)
 {
     DWORD now = GetTickCount();
-    BYTE *scene = GLOBAL(BYTE *, CURRENT_SCENE), *shown = NULL;
-    List *pieces = scene ? objects(scene, TYPE_PIECE) : NULL;
     const float *eyes = (float *)(player + EYES), *look = (float *)(player + LOOK), *box;
-    float nearest = PULL_REACH, x = 0, y = 0, turn = 0, middle[3];
-    unsigned i, d, oldest;
+    float middle[3];
     int k, asked = pull.asked;
     pull.asked = 0;
     if (pull.piece && (!asked || !is_loose_piece(pull.piece))) {
@@ -3943,7 +3934,7 @@ static void pull_pieces(BYTE *player)
         }
         if (!pull.held) { do_glow(pull.piece, 1); pull.glow = now; }
         pull.held = 1;
-        shown = pull.last = pull.piece;
+        pull.last = pull.piece;
     }
     /* it glows until it stops floating */
     if (pull.last && (!is_loose_piece(pull.last) || !part_of(pull.last, PART_LIFTED)) && pull.last != pull.piece) pull.last = NULL;
@@ -3951,37 +3942,11 @@ static void pull_pieces(BYTE *player)
         do_glow(pull.last, 0);
         pull.glow = now;
     }
-    /* remember when each piece came off */
-    for (d = 0; d < COUNT(cut_off); d++) if (cut_off[d].piece && !is_loose_piece(cut_off[d].piece)) cut_off[d].piece = NULL;
-    for (i = 0; pieces && i < pieces->count; i++) {
-        BYTE *piece = pieces->items[i];
-        float far_off = 0;
-        if (!is_loose_piece(piece)) continue;
-        for (d = oldest = 0; d < COUNT(cut_off) && cut_off[d].piece != piece; d++)
-            if (cut_off[oldest].piece && (!cut_off[d].piece || now - cut_off[d].since > now - cut_off[oldest].since)) oldest = d;
-        if (d == COUNT(cut_off)) { d = oldest; cut_off[d].piece = piece; cut_off[d].since = now; }
-        if (part_of(piece, PART_LIFTED)) cut_off[d].since = now;
-        if (pull.piece || now - cut_off[d].since > ARROW_TIME) continue;
-        box = box_of(piece);
-        for (k = 0; k < 3; k++) far_off += powf((box[k] + box[k + 3]) / 2 - eyes[k], 2);
-        far_off = piece == pull.last ? 0 : sqrtf(far_off);      /* the one he pulled goes first */
-        if (far_off < nearest) { nearest = far_off; shown = piece; }
-    }
-    if (mega->version < 4) return;
-    if (shown) {
-        box = box_of(shown);
-        for (k = 0; k < 3; k++) middle[k] = (box[k] + box[k + 3]) / 2;
-        middle[1] = box[4];             /* its top */
-    }
-    if (shown && aim_arrow(middle, &x, &y, &turn)) mega->show_arrow(x, y, turn, 0.07f);
-    else mega->show_arrow(0, 0, 0, 0);
 }
 
 static void stop_pulling(void)
 {
     pull.piece = pull.last = NULL;
-    memset(cut_off, 0, sizeof cut_off);
-    if (mega->version >= 4) mega->show_arrow(0, 0, 0, 0);
 }
 
 static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *player, void *unused, float seconds)
@@ -4700,6 +4665,8 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
     real_travel_step = (void (__thiscall *)(BYTE *, float))AT(UPDATE_SCENE);
     find_cars = (void (__thiscall *)(BYTE *, void *, void *, void *, int, unsigned, int))AT(FIND_CARS);
     if (!change_call(FINDS_CARS, FIND_CARS, my_find_cars)) mega->log("building pieces can't be pulled");
+    draw_arrow = (void (__thiscall *)(BYTE *, void *, const float *, const float *, const float *, float, float, const float *))AT(DRAW_ARROW);
+    if (!change_call(DRAWS_ARROW, DRAW_ARROW, my_draw_arrow)) mega->log("building pieces get a small arrow");
     if (!change_call(TRAVEL_STEP, UPDATE_SCENE, my_travel_step)) mega->log("a trip that never ends can still hang the game");
     if (!connect_blast()) mega->log("multishot doesn't work for the blasts");
     if (!connect_beams()) mega->log("multishot doesn't work for heat vision");
