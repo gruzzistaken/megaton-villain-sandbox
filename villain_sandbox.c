@@ -1532,6 +1532,7 @@ static int rock_is_back(BYTE *scene)
 {
     List *planets = objects(scene, TYPE_PLANET);
     unsigned i;
+    if (!strcmp(rock.planet, "unnamed")) return 0;      /* its neighbours have no name either */
     for (i = 0; planets && i < planets->count; i++)
         if (!(planets->items[i][0x1c] & 8) && !strcmp(planet_name(planets->items[i]), rock.planet)) return 1;
     return 0;
@@ -2198,6 +2199,7 @@ static struct { HANDLE thread; int ready, has_ground; DWORD seed; Plan plan; Chu
 
 /* The pieces as models of the game. That takes about 0.1 s, so while the player is pushed back from a planet they are made one
  * by one, and when it breaks they only have to be put there. Lost time is made up for then, so it also works without the push. */
+static BYTE *no_stock;                  /* a model that can't be cut, so it isn't tried again every frame */
 static struct { BYTE *like, *ground[MAX_PARTS], *piece[PIECES]; char planet[64]; unsigned parts; int next; float size; DWORD took; const char *how; } stock;
 
 static DWORD WINAPI cut_ahead(void *unused)
@@ -2345,7 +2347,7 @@ static void log_look(const char *what, BYTE *look)
 
 /* Planets outside our solar system are made up while you fly, and so is what they look like. The game names that after a spot
  * in its memory, which the next planet can get, so the pieces have a copy of their own. */
-#define MADE_UP(name)    (!strncmp(name, "PLANET_", 7))
+#define MADE_UP(name)    (!strncmp(name, "PLANET_", 7) || !strcmp(name, "unnamed"))     /* they get their name when the game first needs it */
 static BYTE *own_ground(BYTE *look, unsigned which)
 {
     char name[32];
@@ -2569,10 +2571,10 @@ static void build_ahead(BYTE *scene, BYTE *planet)
 {
     static BYTE __attribute__((aligned(16))) step[0x1000];
     BYTE *model = *(BYTE **)(planet + 0x110);
-    if (*(int *)(planet + PLANET_KIND) || !model || (stock.like == model && stock.next >= ahead.plan.first[CHUNKS])) return;
+    if (*(int *)(planet + PLANET_KIND) || !model || model == no_stock || (stock.like == model && stock.next >= ahead.plan.first[CHUNKS])) return;
     step_in(step, scene);
     if (stock.like == model) build_piece();
-    else if (!stock.like) start_build(model, planet_name(planet));
+    else if (!stock.like && !start_build(model, planet_name(planet))) no_stock = model;
     step_out(step);
 }
 
@@ -3682,7 +3684,7 @@ static BYTE *random_planet(BYTE *scene)
         BYTE *planet = planets->items[i];
         const char *name = planet_name(planet);
         if ((planet[0x1c] & 8) || *(unsigned *)(planet + PLANET_KIND) > 1 || !(*(float *)(planet + SIZE) > 0)) continue;
-        if (strcmp(name, "unnamed") && !MADE_UP(name)) continue;
+        if (!MADE_UP(name)) continue;
         if ((rand() + GetTickCount()) % ++seen == 0) found = planet;
     }
     return found;
@@ -4155,6 +4157,7 @@ static int push_then_break(BYTE *planet)
     if (!(push.size > 1000)) push.size = view_height(name) / 2.2;
     push.start = GetTickCount();
     push.steps = push.trips = push.settle = 0;
+    no_stock = NULL;
     mega->log("pushing the player back from %s", name);
     return 1;
 }
@@ -5335,7 +5338,7 @@ static List *without_pieces(List *types)
     static void *kept[64];
     static List fewer;
     unsigned i, n = 0;
-    if (!chunks_going() || GLOBAL(BYTE *, 0xa97f04) != chunks.scene || !types || types->count > COUNT(kept)) return types;
+    if (!(chunks_going() || (props.count && props.time < 60)) || !types || types->count > COUNT(kept)) return types;
     for (i = 0; i < types->count; i++) if ((int)(size_t)types->items[i] != GLOBAL(int, TYPE_PIECE)) kept[n++] = types->items[i];
     fewer.items = (void *)kept;
     fewer.count = n;
@@ -5374,8 +5377,20 @@ static int __cdecl __attribute__((force_align_arg_pointer)) touch_scene(Touch t)
 static int __cdecl __attribute__((force_align_arg_pointer)) touch_mesh(Touch t) { return touch(1, t); }
 static int __cdecl __attribute__((force_align_arg_pointer)) touch_object(Touch t) { return touch(2, t); }
 
+/* Every frame the game also looks for the nearest thing around the player, triangle by triangle. The pieces don't count there either. */
+#define LOOKS_AROUND     0x455a50
+typedef char (__attribute__((thiscall)) *LookFn)(BYTE *scene, const float *ball, List *types, void *found, DWORD how, DWORD last);
+static LookFn real_look;
+static char __attribute__((fastcall, force_align_arg_pointer)) look_around(BYTE *scene, void *unused, const float *ball, List *types, void *found, DWORD how, DWORD last)
+{
+    (void)unused;
+    return real_look(scene, ball, without_pieces(types), found, how, last);
+}
+
 static void connect_touch(void)
 {
+    real_look = (LookFn)AT(LOOKS_AROUND);
+    if (!change_call(0x5be119, LOOKS_AROUND, look_around)) mega->log("the game can be slow near the pieces of a planet");
     real_touch[0] = (TouchFn)AT(TOUCHES_SCENE);
     real_touch[1] = (TouchFn)AT(TOUCHES_MESH);
     real_touch[2] = (TouchFn)AT(TOUCHES_OBJECT);
