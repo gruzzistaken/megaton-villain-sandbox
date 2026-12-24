@@ -4493,7 +4493,14 @@ static int was_playing;
 #define SMOKE_FAR        1500.0f        /* the game doesn't keep the details of buildings that are far away */
 typedef struct { BYTE *object; float at[3], reach; unsigned building; int moves; } Smoke;
 static Smoke smokes[SMOKES];
-static struct { float ball[4], hole; } hits[8];
+/* Heat vision draws a line, sets the plane through it, and hits the middle of the line with a radius of 25 m. Only what the
+ * plane cuts changes, so the smoke starts near the line. */
+#define CUT_PLANE        0xa8bb50       /* unsigned: -1 when there's no plane */
+#define SLICE_EDGE       10.0f
+#define SLICE_REACH      25.0f
+#define SLICE_SMOKE      15.0f          /* as much smoke as from a hole with this radius */
+static struct { float ball[4], hole, wait; } hits[32];
+static float smoke_delay = 0.3f;        /* seconds: right after a cut the game is still changing the building, and lists nothing there */
 static int hit_count, next_smoke, look_smoke;
 static float smoke_wait;
 
@@ -4731,7 +4738,7 @@ static void close_in(float *ball, unsigned building)
 }
 
 /* The edge of the hole: below first, because smoke from there rises through all of it, then around it, then above. */
-static void smoke_from(const float *ball, float hole)
+static int smoke_from(const float *ball, float hole)
 {
     static const float ways[][3] = {{0, -1, 0}, {.7f, -.7f, 0}, {-.7f, -.7f, 0}, {0, -.7f, .7f}, {0, -.7f, -.7f}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1},
         {.7f, 0, .7f}, {-.7f, 0, .7f}, {.7f, 0, -.7f}, {-.7f, 0, -.7f}, {.7f, .7f, 0}, {-.7f, .7f, 0}, {0, .7f, .7f}, {0, .7f, -.7f}, {0, 1, 0}};
@@ -4762,6 +4769,7 @@ static void smoke_from(const float *ball, float hole)
     QueryPerformanceFrequency(&often);
     mega->log("%s around the hit at %.0f %.0f %.0f, %.0f m wide (%.1f ms)", made ? "buildings are left" : "no building is left", ball[0], ball[1], ball[2],
               ball[3] * 2, (end.QuadPart - start.QuadPart) * 1000.0 / often.QuadPart);
+    return made;
 }
 
 static void run_smoke(const float *player_at, float seconds)
@@ -4770,7 +4778,14 @@ static void run_smoke(const float *player_at, float seconds)
     Smoke *smoke = NULL;
     float ball[4];
     int i, n;
-    if (hit_count) { float hole = hits[0].hole; memcpy(ball, hits[0].ball, sizeof ball); hit_count--; memmove(hits, hits + 1, hit_count * sizeof hits[0]); smoke_from(ball, hole); }
+    for (i = 0; i < hit_count; i++) hits[i].wait -= seconds;
+    if (hit_count && hits[0].wait <= 0) {
+        float hole = hits[0].hole;
+        memcpy(ball, hits[0].ball, sizeof ball);
+        hit_count--;
+        memmove(hits, hits + 1, hit_count * sizeof hits[0]);
+        if (!smoke_from(ball, hole) && ball[3] == SLICE_EDGE) { ball[3] = SLICE_REACH; smoke_from(ball, hole); }
+    }
     smoke_wait += seconds;
     if (smoke_wait < SMOKE_LOOKS) return;
     smoke_wait = 0;
@@ -4804,6 +4819,7 @@ static void note_hit(const float *at, float radius, float hole)
     if (hit_count == COUNT(hits)) { hit_count--; memmove(hits, hits + 1, hit_count * sizeof hits[0]); }
     memcpy(hits[hit_count].ball, at, 12);
     hits[hit_count].ball[3] = radius;
+    hits[hit_count].wait = smoke_delay;
     hits[hit_count++].hole = hole;
 }
 
@@ -4814,15 +4830,14 @@ static char __cdecl my_cut(const float *ball, float *strength, int flags)
     char cut;
     memcpy(copy, ball, sizeof copy);
     cut = real_cut(ball, strength, flags);
-    if (cut && copy[3] > 0.5f) note_hit(copy, copy[3], copy[3]);
+    if (cut && GLOBAL(unsigned, CUT_PLANE) != 0xffffffff) note_hit(copy, SLICE_EDGE, SLICE_SMOKE);
+    else if (cut && copy[3] > 0.5f) note_hit(copy, copy[3], copy[3]);
     return cut;
 }
 
 /* Everything that cuts a building in two, heat vision too, goes through this one. What's left stands right below the cut.
  * It gives back two models: the piece that came off, and the rest that comes off with it. */
 #define SLICE            0x72c560       /* cdecl(middle and radius, model *, matrix, model *, flags) */
-#define SLICE_EDGE       6.0f
-#define SLICE_SMOKE      15.0f          /* as much smoke as from a hole with this radius */
 static const DWORD slices[] = {0x73c925, 0x73cc29, 0x73dfa6, 0x740da5, 0x746bab};
 static int (__cdecl *real_slice)(const float *, BYTE **, void *, BYTE **, int);
 static int __cdecl my_slice(const float *ball, BYTE **piece, void *matrix, BYTE **rest, int flags)
