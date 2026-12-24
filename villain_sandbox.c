@@ -5818,7 +5818,7 @@ static void draw(int playing)
             "Keypad 1 and 3:  hide the hands and text, and slow motion, for videos\n\n"
             "Break a planet: fly close to it and hold the left mouse button until it says\n\"Planet breaker ready\". Then aim at the planet and let go.\n"
             "Throw things: hold the right mouse button on a car or a loose piece of a building,\nthen left click. The middle button drops it.\n\n"
-            "In VR: press both thumbsticks in to open the menu. To charge, hold a trigger with\nboth hands close together. To fire, push them forward.\n\n"
+            "In VR: press both thumbsticks in to open the menu. To charge, hold a trigger with\nboth hands close together. To fire, push them forward.\nThe right stick up and down looks up and down.\n\n"
             "This goes away by itself. Keypad 0 shows the menu.\n");
     }
     if (playing && message_until && (int)(message_until - GetTickCount()) > 0) ADD("%s%s\n", n ? "\n" : "", message);
@@ -6532,6 +6532,129 @@ static int connect_menu(void)
     return 1;
 }
 
+/* ------------------------------------------------------------ looking up and down with the stick in VR
+ * The game only turns left and right there. Every frame it puts together which way the body faces: first the turn, then
+ * the tilt of the ground. That sum is made here instead, with one more rotation in front. The camera, the hands and
+ * flying all follow from it. It uses the game's own setting: steps of 45 degrees, or smooth at the game's speed. */
+#define MULTIPLY       0x91a3ae         /* D3DXQuaternionMultiply(out, first, then) */
+#define BODY_TURNS     0x5b466d         /* the player's own update; the stick is read here */
+#define BODY_TURNS_2   0x5b1ba2         /* the same sum in other states */
+#define BODY_TURNS_3   0x4bafbf
+#define HEAD_TURNS     0x59984e         /* on arriving somewhere else: the head on top of the body */
+#define TILT           0xa10            /* CPlayer: float[4], the tilt of the ground */
+#define HEAD           0xa30            /* CPlayer: float[4], the headset */
+#define STICK_RIGHT_Y  0x6c0            /* CPlayer: up is positive with VR controllers */
+#define STICK_RIGHT_X  0x6bc
+#define VR_ON          0x1880           /* in the game */
+#define TURN_STEPS     0x11b            /* in the game: turns go in steps */
+#define TURN_MODE      0xcc             /* in the game: vr_rotate_mode, 0 is steps too */
+#define TURN_FAST      0x11c
+#define INVERTED       0xe0             /* in the game: gamepad_invert */
+#define QUARTER        1.5707964f
+static struct { float now, goal, axis[2]; int pushed, wait; LONGLONG before; BYTE *player; } pitch;
+
+static void multiply(float *out, const float *a, const float *b)       /* a first, then b */
+{
+    float q[4] = {b[3] * a[0] + b[0] * a[3] + b[1] * a[2] - b[2] * a[1],
+                  b[3] * a[1] - b[0] * a[2] + b[1] * a[3] + b[2] * a[0],
+                  b[3] * a[2] + b[0] * a[1] - b[1] * a[0] + b[2] * a[3],
+                  b[3] * a[3] - b[0] * a[0] - b[1] * a[1] - b[2] * a[2]};
+    memcpy(out, q, sizeof q);
+}
+
+static void add_pitch(float *out, const float *then)
+{
+    float half = -pitch.now / 2, q[4] = {pitch.axis[0] * sinf(half), 0, pitch.axis[1] * sinf(half), cosf(half)};
+    multiply(out, q, then);
+}
+
+/* Up and down are measured from where the head looked when it left level. */
+static void find_pitch_axis(const float *head)
+{
+    float x = 2 * (head[0] * head[2] + head[3] * head[1]), z = 1 - 2 * (head[0] * head[0] + head[1] * head[1]), size = sqrtf(x * x + z * z);
+    if (size < 0.1f) { x = 0; z = size = 1; }
+    pitch.axis[0] = z / size;
+    pitch.axis[1] = -x / size;
+}
+
+static void move_pitch(BYTE *player, float seconds)
+{
+    BYTE *game = GLOBAL(BYTE *, GAME);
+    float y = *(float *)(player + STICK_RIGHT_Y), x = *(float *)(player + STICK_RIGHT_X), was = pitch.now, step;
+    int far_out = fabsf(y) > 0.5f && fabsf(y) > fabsf(x);
+    if (game[INVERTED]) y = -y;
+    if (pitch.now == 0 && pitch.goal == 0) find_pitch_axis((float *)(player + HEAD));
+    if (game[TURN_STEPS] || !*(int *)(game + TURN_MODE)) {
+        if (far_out && !pitch.pushed) {
+            pitch.goal = (roundf(pitch.goal / (QUARTER / 2)) + (y > 0 ? 1 : -1)) * (QUARTER / 2);
+            pitch.goal = fmaxf(-QUARTER, fminf(QUARTER, pitch.goal));
+            mega->log("looking %.0f degrees up", pitch.goal * 90 / QUARTER);
+        }
+        if (far_out || fabsf(y) < 0.4f) pitch.pushed = far_out;
+        step = (game[TURN_FAST] ? 6.28f : 12.56f) * seconds;
+        pitch.now += fmaxf(-step, fminf(step, pitch.goal - pitch.now));
+        return;
+    }
+    if (fabsf(y) < 0.2f) pitch.wait = 0;
+    if (fabsf(y) < 0.2f || fabsf(y) < fabsf(x) || pitch.wait) return;
+    pitch.now = fmaxf(-QUARTER, fminf(QUARTER, pitch.now + 1.366f * y * seconds));
+    if (was * pitch.now < 0) { pitch.now = 0; pitch.wait = 1; }         /* it stops at level until he lets go of the stick */
+    pitch.goal = pitch.now;
+}
+
+static int may_pitch(BYTE *player)
+{
+    BYTE *game = GLOBAL(BYTE *, GAME);
+    if (game && game[VR_ON] && player == GLOBAL(BYTE *, PLAYER) && in_free_mode()) {
+        if (player == pitch.player) return 1;
+        memset(&pitch, 0, sizeof pitch);
+        pitch.player = player;
+        return 1;
+    }
+    memset(&pitch, 0, sizeof pitch);
+    return 0;
+}
+
+static float *__attribute__((stdcall, force_align_arg_pointer)) my_body(float *out, const float *turn, const float *tilt)
+{
+    float body[4];
+    memcpy(body, turn, sizeof body);
+    if (may_pitch((BYTE *)tilt - TILT) && pitch.now != 0) add_pitch(body, turn);
+    multiply(out, body, tilt);
+    return out;
+}
+
+static float *__attribute__((stdcall, force_align_arg_pointer)) my_body_and_stick(float *out, const float *turn, const float *tilt)
+{
+    BYTE *player = (BYTE *)tilt - TILT;
+    if (may_pitch(player)) {
+        LARGE_INTEGER often;
+        LONGLONG now = clock_now();
+        QueryPerformanceFrequency(&often);
+        if (pitch.before) move_pitch(player, fminf(0.05f, (float)(now - pitch.before) / often.QuadPart));
+        pitch.before = now;
+    }
+    return my_body(out, turn, tilt);
+}
+
+static float *__attribute__((stdcall, force_align_arg_pointer)) my_head(float *out, const float *head, const float *body)
+{
+    float all[4];
+    memcpy(all, body, sizeof all);
+    if (may_pitch((BYTE *)head - HEAD) && pitch.now != 0) {
+        /* here the body has the turn and the tilt in one, and the extra rotation goes in front of both */
+        add_pitch(all, body);
+    }
+    multiply(out, head, all);
+    return out;
+}
+
+static int connect_pitch(void)
+{
+    return change_call(BODY_TURNS, MULTIPLY, my_body_and_stick) && change_call(BODY_TURNS_2, MULTIPLY, my_body) &&
+           change_call(BODY_TURNS_3, MULTIPLY, my_body) && change_call(HEAD_TURNS, MULTIPLY, my_head);
+}
+
 /* With a headset the game leaves Free Mode out of the main menu: one jump skips that entry. */
 #define VR_SKIPS_FREE 0x5af40f
 static int show_free_in_vr(void)
@@ -6568,6 +6691,7 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
     }
     if (!connect_menu()) mega->log("Free Mode may stay locked until a menu is opened and closed");
     if (!show_free_in_vr()) mega->log("Free Mode stays out of the menu in VR");
+    if (!connect_pitch()) mega->log("the stick doesn't look up and down in VR");
     if (!connect_light()) mega->log("planets stay dark when their star is gone");
     real_travel_step = (void (__thiscall *)(BYTE *, float))AT(UPDATE_SCENE);
     find_cars = (void (__thiscall *)(BYTE *, void *, void *, void *, int, unsigned, int))AT(FIND_CARS);

@@ -510,6 +510,18 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
     *tf=21.48f; watch_restart(pl); CHECK(*tf==21.48f&&strstr(message,"breaking up")); *tf=14; watch_restart(pl); CHECK(*tf==14); *tf=.5f; watch_restart(pl); CHECK(*tf==.5f);
     *ti=-1; watch_restart(pl); *tf=15; watch_restart(pl); CHECK(*ti==-1); message[0]=0; message_until=0; }
   /* the game log */
+  /* the stick looks up and down in VR: same sums as the game's, steps, smooth, limits, level, and nothing outside VR */
+  { static BYTE pl[0x1000]; BYTE*g=game_app,*gs=GLOBAL(BYTE*,PLAYER),*gg=GLOBAL(BYTE*,GAME),keep[0x1a00]; GLOBAL(BYTE*,GAME)=g; float*y=(float*)(pl+STICK_RIGHT_Y),*tilt=(float*)(pl+TILT),*head=(float*)(pl+HEAD),turn[4]={0,.6f,0,.8f},o[4],e[4],q[4]={.1f,.7f,.1f,.7f}; int k; BYTE fm=GLOBAL(BYTE,FREE_MODE);
+    float*(WINAPI*real)(float*,const float*,const float*)=(void*)GetProcAddress(LoadLibraryA("d3dx9_43.dll"),"D3DXQuaternionMultiply"); CHECK(real!=NULL); if(!real) real=(void*)multiply; memcpy(keep,g,sizeof keep);
+#define SAME(a,b) (fabsf(a[0]-b[0])+fabsf(a[1]-b[1])+fabsf(a[2]-b[2])+fabsf(a[3]-b[3])<1e-4f)
+#define FORWARD_Y(q) (2*(q[1]*q[2]-q[3]*q[0]))
+    tilt[3]=head[3]=1; real(e,turn,q); multiply(o,turn,q); CHECK(SAME(o,e)); g[VR_ON]=1; g[TURN_STEPS]=0; g[INVERTED]=0; g[TURN_FAST]=0; *(int*)(g+TURN_MODE)=0; GLOBAL(BYTE*,PLAYER)=pl; GLOBAL(BYTE,FREE_MODE)=1; CHECK(in_free_mode());
+    CHECK(may_pitch(pl)); my_body(o,turn,tilt); CHECK(SAME(o,turn)); *y=1; move_pitch(pl,.01f); CHECK(pitch.now>.1f&&pitch.now<.2f); for(k=0;k<50;k++) move_pitch(pl,.01f); CHECK(fabsf(pitch.now-QUARTER/2)<1e-4f);
+    my_body(o,turn,tilt); CHECK(fabsf(FORWARD_Y(o)-.7071f)<.001f&&fabsf(2*(o[0]*o[1]+o[2]*o[3]))<.001f); my_head(e,head,turn); CHECK(SAME(o,e));
+    for(k=0;k<4;k++){ *y=0; move_pitch(pl,.05f); *y=1; move_pitch(pl,.05f); move_pitch(pl,.05f); move_pitch(pl,.05f); } CHECK(fabsf(pitch.now-QUARTER)<1e-4f); *y=0; move_pitch(pl,.01f); g[INVERTED]=1; *y=1; move_pitch(pl,.05f); move_pitch(pl,.05f); CHECK(fabsf(pitch.now-QUARTER/2)<1e-4f); g[INVERTED]=0;
+    *(int*)(g+TURN_MODE)=1; *y=-1; for(k=0;k<200;k++) move_pitch(pl,.01f); CHECK(pitch.now==0); *y=0; move_pitch(pl,.01f); *y=-1; for(k=0;k<100;k++) move_pitch(pl,.01f); CHECK(fabsf(pitch.now+1.366f)<.01f); my_body(o,turn,tilt); CHECK(FORWARD_Y(o)<-.9f);
+    *(float*)(pl+STICK_RIGHT_X)=1.1f; move_pitch(pl,.05f); CHECK(fabsf(pitch.now+1.366f)<.01f); g[VR_ON]=0; my_body(o,turn,tilt); CHECK(SAME(o,turn)&&!pitch.now); CHECK(connect_pitch());
+    memcpy(g,keep,sizeof keep); GLOBAL(BYTE*,GAME)=gg; GLOBAL(BYTE*,PLAYER)=gs; GLOBAL(BYTE,FREE_MODE)=fm; }
   /* VR controllers: the time with both hands together is the charge, also for the planet breaker */
   { static BYTE pl[0x1000]; float*h=(float*)(pl+HANDS_TIME); CHECK((BYTE*)charge_of(pl)==pl+HOLD); is_hand_play=yes_hands; CHECK(charge_of(pl)==h); *(float*)(pl+HOLD)=1.4f; *h=1.6f; charge=0; watch_game(pl,1.4f); CHECK(charge==1.6f); *h=PLANET_HOLD+.1f; message[0]=0; watch_game(pl,PLANET_HOLD-.1f); CHECK(charge>PLANET_HOLD&&strstr(message,"ready")); *h=0; watch_game(pl,PLANET_HOLD+.1f); CHECK(charge>PLANET_HOLD); is_hand_play=hand_play; charge=0; message[0]=0; message_until=0; }
   { static BYTE pl[0x1000]; *(float*)(pl+HOLD)=1.6f; enemy_count=2; watch_game(pl,1.4f); *(float*)(pl+HOLD)=0; *(float*)(pl+RELOAD_LEFT)=5; enemy_count=1; watch_game(pl,1.6f); *(float*)(pl+RELOAD_LEFT)=0; watch_game(pl,0); enemy_count=0; }
