@@ -2216,7 +2216,7 @@ static void prop_matrix(const Prop *p, int which, float time, const float *seen,
         case BELT: size = belts_size(time); break;
         case ICE: size = age > p->end - p->born - 3 ? (p->end - time) / 3 : 1; break;
         case GLOW: size = p->size * (1 + 0.06f * sinf(time * 9)); break;
-        case FLARE: size = time < GALAXY_BLAST ? 0.12f + 0.5f * (time / GALAXY_BLAST) * (time / GALAXY_BLAST) * (1 + 0.1f * sinf(time * 14)) : 0.7f + 1.9f * (1 - expf(-(time - GALAXY_BLAST) * 3)); break;
+        case FLARE: size = time < GALAXY_BLAST ? 0.12f + 0.5f * (time / GALAXY_BLAST) * (time / GALAXY_BLAST) * (1 + 0.1f * sinf(time * 14)) : 0.7f + 1.3f * (1 - expf(-(time - GALAXY_BLAST) * 3)); break;
         case SWARM: case SHOCK: size = cloud_size(p, time); break;
         case JET: size = p->size * (1 - expf(-age * 2)); break;
         default: size = p->size;
@@ -2268,13 +2268,12 @@ static void colour_props(float time)
     int i;
     if (props.galaxy) {
         float after = time - GALAXY_BLAST, build = time / GALAXY_BLAST, hot = after < 0 ? 1 : 1 + 3 * expf(-after * 0.9f), fade = left_of(time, GALAXY_BLAST + 3, GALAXY_BLAST + 45);
-        paint(L_BLUE, props.tint[0], 1.1f * fade * hot, 1);
-        paint(L_RED, props.tint[1], 0.9f * fade * hot, 1);
-        paint(L_GREEN, props.tint[2], 0.16f * fade * hot, 1);
-        paint(L_GLOW, white, after < 0 ? 0.2f + 1.8f * build * build : 2.2f * left_of(time, GALAXY_BLAST, GALAXY_BLAST + 14), 1);
-        paint(L_DISC, props.tint[0], 3.5f * left_of(time, GALAXY_BLAST, GALAXY_BLAST + 16), 1);
-        paint(L_DUST, props.tint[1], 2.2f * left_of(time, GALAXY_BLAST, GALAXY_BLAST + 11), 1);
-        paint(L_BEAM, white, 1.6f * left_of(time, GALAXY_BLAST + 2, GALAXY_BLAST + 20), 1);
+        paint(L_WHITE, props.tint[0], 1.1f * fade * hot, 1);
+        paint(L_BOLT, props.tint[1], 1.1f * fade * hot, 1);
+        paint(L_BEAM, props.tint[2], 1.1f * fade * hot, 1);
+        paint(L_GREEN, props.tint[0], 0.12f * fade * hot, 1);
+        paint(L_GLOW, white, after < 0 ? 0.2f + 1.8f * build * build : 2.2f * left_of(time, GALAXY_BLAST, GALAXY_BLAST + 9), 1);
+        paint(L_DISC, props.tint[0], 2.6f * left_of(time, GALAXY_BLAST, GALAXY_BLAST + 16), 1);
         return;
     }
     if (props.star) {
@@ -3259,23 +3258,68 @@ static int remove_galaxy(const float *at)
     return moved;
 }
 
-/* Stars or puffs along the arms of a spiral that lies flat around y. */
-static int make_swirl(Heap *heap, int arms, int count, float inner, float outer, float puff, const float *box)
+/* The galaxy's own stars: where they are, with the outer edge at 1, and which of 3 colours is closest to theirs. */
+#define GALAXY_MODELS    0xa8c1f0       /* 9 of them */
+#define MOST_STARS       6000
+typedef struct { float at[3]; int colour; } Star;
+static int read_stars(BYTE *model, Star *star, float tint[3][3])
 {
-    int i, k;
-    for (i = 0; i < count; i++) {
-        float along = sqrtf(chance(0, 1)), out = inner + (outer - inner) * along, turn = 6.2831853f * (i % arms) / arms + out * 3.2f + chance(-0.5f, 0.5f) * (1.1f - 0.5f * along);
-        float at[3] = {cosf(turn) * out, chance(-0.07f, 0.07f) * (1.3f - along), sinf(turn) * out}, right[3], up[3], away[3], light[4], size = puff * chance(0.5f, 1.5f);
-        do for (k = 0; k < 3; k++) away[k] = chance(-1, 1); while (!make_unit(away));
-        do for (k = 0; k < 3; k++) right[k] = chance(-1, 1); while (!make_unit(right));
-        for (k = 0; k < 3; k++) up[k] = away[(k + 1) % 3] * right[(k + 2) % 3] - away[(k + 2) % 3] * right[(k + 1) % 3];
-        if (!make_unit(up)) { i--; continue; }
-        for (k = 0; k < 3; k++) right[k] = up[(k + 1) % 3] * away[(k + 2) % 3] - up[(k + 2) % 3] * away[(k + 1) % 3];
-        for (k = 0; k < 3; k++) { right[k] *= size; up[k] *= size; }
-        light[0] = light[1] = light[2] = light[3] = chance(0.3f, 1);
-        if (!put_picture(heap, at, right, up, box, light)) return 0;
+    const float *at = model ? *(const float **)(model + 0x1c) : NULL;
+    const DWORD *colour = model ? *(const DWORD **)(model + 0x40) : NULL;
+    unsigned count = at ? *(unsigned *)(model + 0x20) : 0, step, i;
+    float far_out = 0, middle[3] = {0};
+    int n = 0, k, c, round, best;
+    if (!count || !colour || *(unsigned *)(model + 0x44) < count) return 0;
+    step = (count + MOST_STARS - 1) / MOST_STARS;
+    for (i = 0; i < count; i++) for (k = 0; k < 3; k++) middle[k] += at[i * 3 + k] / count;
+    for (i = 0; i < count; i += step) far_out += sqrtf((at[i * 3] - middle[0]) * (at[i * 3] - middle[0]) + (at[i * 3 + 2] - middle[2]) * (at[i * 3 + 2] - middle[2])) * step / count;
+    if (!(far_out > 0)) return 0;
+    for (k = 0; k < 3; k++) for (c = 0; c < 3; c++) tint[k][c] = (colour[(count - 1) * k / 2] >> c * 8 & 255) / 255.0f;
+    for (round = 0; round < 8; round++) {
+        float sum[3][3] = {{0}};
+        int in[3] = {0};
+        for (i = n = 0; i < count; i += step, n++) {
+            float rgb[3], off, least = 1e9f;
+            for (c = 0; c < 3; c++) rgb[c] = (colour[i] >> c * 8 & 255) / 255.0f;
+            for (k = best = 0; k < 3; k++) {
+                off = (rgb[0] - tint[k][0]) * (rgb[0] - tint[k][0]) + (rgb[1] - tint[k][1]) * (rgb[1] - tint[k][1]) + (rgb[2] - tint[k][2]) * (rgb[2] - tint[k][2]);
+                if (off < least) { least = off; best = k; }
+            }
+            star[n].colour = best;
+            for (c = 0; c < 3; c++) { sum[best][c] += rgb[c]; star[n].at[c] = (at[i * 3 + c] - middle[c]) / (far_out * 2); }
+            in[best]++;
+        }
+        for (k = 0; k < 3; k++) for (c = 0; in[k] && c < 3; c++) tint[k][c] = sum[k][c] / in[k];
     }
-    return 1;
+    return n;
+}
+/* When the galaxy's own can't be read: a spiral that lies flat around y. */
+static int make_stars(Star *star, int count)
+{
+    int i;
+    for (i = 0; i < count; i++) {
+        float out = 0.05f + 0.95f * sqrtf(chance(0, 1)), turn = 3.1415927f * (i % 2) + out * 3.2f + chance(-0.5f, 0.5f) * (1.1f - 0.5f * out);
+        star[i].at[0] = cosf(turn) * out; star[i].at[1] = chance(-0.07f, 0.07f) * (1.3f - out); star[i].at[2] = sinf(turn) * out;
+        star[i].colour = rand() % 3;
+    }
+    return count;
+}
+/* Pictures of stars or gas, all facing the way the player sees them from. Every so many stars of one colour, or of any (-1). */
+static int put_stars(Heap *heap, const Star *star, int count, int colour, int first, int every, float size, const float *box, const float *towards)
+{
+    float right[3] = {-towards[2], 0, towards[0]}, up[3], r[3], u[3], light[4];
+    int i, k, seen = 0;
+    if (!make_unit(right)) { right[0] = 1; right[1] = right[2] = 0; }
+    for (k = 0; k < 3; k++) up[k] = towards[(k + 1) % 3] * right[(k + 2) % 3] - towards[(k + 2) % 3] * right[(k + 1) % 3];
+    for (i = 0; i < count; i++) {
+        float s = size * chance(0.5f, 1.4f);
+        if ((colour >= 0 && star[i].colour != colour) || seen++ % every != first) continue;
+        if (rand() % 40 == 0) s *= 2;
+        for (k = 0; k < 3; k++) { r[k] = right[k] * s; u[k] = up[k] * s; }
+        light[0] = light[1] = light[2] = light[3] = chance(0.35f, 1);
+        if (!put_picture(heap, star[i].at, r, u, box, light)) return 0;
+    }
+    return heap->count > 0;
 }
 
 static BYTE *model_with_pictures(void)
@@ -3288,12 +3332,23 @@ static BYTE *model_with_pictures(void)
     model = planets && planets->count ? *(BYTE **)(planets->items[0] + 0x110) : NULL;
     return model && *(unsigned *)(model + 0x20) && *(unsigned *)(model + 0x50) ? model : NULL;
 }
+/* As bright as the colour gets. */
+static void even_out(float *colour)
+{
+    float most = 0.05f;
+    int k;
+    for (k = 0; k < 3; k++) if (colour[k] > most) most = colour[k];
+    for (k = 0; k < 3; k++) colour[k] /= most;
+}
 /* Called inside the outermost scene. */
 static void dress_galaxy(BYTE *scene, const float *at)
 {
-    static const float flat[3] = {0}, big_right[3] = {1, 0, 0}, big_up[3] = {0, 1, 0}, full[4] = {1, 1, 1, 1},
+    static const float flat[3] = {0}, big_right[3] = {1, 0, 0}, big_up[3] = {0, 1, 0}, full[4] = {1, 1, 1, 1}, *eye,
         colours[3][3][3] = {{{0.45f, 0.65f, 1}, {1, 0.55f, 0.25f}, {0.75f, 0.3f, 1}}, {{0.35f, 0.9f, 1}, {1, 0.4f, 0.6f}, {0.3f, 0.5f, 1}}, {{0.7f, 0.6f, 1}, {1, 0.7f, 0.35f}, {1, 0.3f, 0.35f}}};
-    BYTE *space = galaxies_object(), *like = model_with_pictures();
+    static Star star[MOST_STARS];
+    BYTE *space = galaxies_object(), *like = model_with_pictures(), **own = GLOBAL(BYTE **, GALAXY_MODELS);
+    float seen[3], towards[3], all[3] = {0};
+    int stars = 0;
     float axes[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     DWORD start = GetTickCount();
     Layer l[1];
@@ -3314,34 +3369,46 @@ static void dress_galaxy(BYTE *scene, const float *at)
         for (i = 0; i < 3; i++) for (k = 0; k < 3; k++) axes[i * 3 + k] = tilt[i * 4 + k];
         for (i = 0; i < 3; i++) if (!make_unit(axes + i * 3)) { memset(axes, 0, sizeof axes); axes[0] = axes[4] = axes[8] = 1; }
         mega->log("the galaxy looks like %d, tilt %d, its top is %.2f %.2f %.2f", space[GALAXY_NEAREST + 0xc], space[GALAXY_NEAREST + 0xd], axes[3], axes[4], axes[5]);
+        if (own && space[GALAXY_NEAREST + 0xc] < 9) stars = read_stars(own[space[GALAXY_NEAREST + 0xc]], star, props.tint);
     }
-    memcpy(props.tint, colours[rand() % 3], sizeof colours[0]);
+    if (!stars) { stars = make_stars(star, 3000); memcpy(props.tint, colours[rand() % 3], sizeof colours[0]); }
+    mega->log("%d stars, colours %.2f %.2f %.2f, %.2f %.2f %.2f, %.2f %.2f %.2f", stars, props.tint[0][0], props.tint[0][1], props.tint[0][2], props.tint[1][0], props.tint[1][1], props.tint[1][2], props.tint[2][0], props.tint[2][1], props.tint[2][2]);
+    for (i = 0; i < 3; i++) for (k = 0; k < 3; k++) all[k] += props.tint[i][k];
+    even_out(all);
+    for (i = 0; i < 3; i++) {           /* the game draws them over each other, so on their own they're much too colourful */
+        even_out(props.tint[i]);
+        for (k = 0; k < 3; k++) props.tint[i][k] = 0.45f * props.tint[i][k] + 0.3f * all[k] + 0.25f;
+    }
+    eye = (const float *)(scene + 0x2e0);
+    for (i = 0; i < 3; i++) seen[i] = eye[i] - at[i];
+    for (i = 0; i < 3; i++) towards[i] = dot(seen, axes + i * 3);
+    if (!make_unit(towards)) towards[1] = 1;
     memset(l, 0, sizeof l);
     l[0].look = L_GLOW; l[0].heat = as_it_is;
     if (put_picture(&l[0].heap, flat, big_right, big_up, glow_box, full)) add_prop(FLARE, l, 1, like, 0, GALAXY_BLAST + 14);
-    for (i = 0; i < 6; i++) {           /* stars in 2 colours, and gas between them, in parts that go at their own speeds */
-        static const int looks[3] = {L_BLUE, L_RED, L_GREEN};
-        int gas = i % 3 == 2;
+    for (i = 0; i < 11; i++) {          /* the stars in their 3 colours, and some gas, in parts that go at their own speeds */
+        static const int looks[3] = {L_WHITE, L_BOLT, L_BEAM};
+        int gas = i >= 9;
         memset(l, 0, sizeof l);
-        l[0].look = looks[i % 3]; l[0].heat = as_it_is;
-        if (!make_swirl(&l[0].heap, 2 + i % 2, gas ? 130 : 420, 0.05f, 1, gas ? 0.17f : 0.022f, puff_box)) continue;
+        l[0].look = gas ? L_GREEN : looks[i % 3]; l[0].heat = as_it_is;
+        if (!put_stars(&l[0].heap, star, stars, gas ? -1 : i % 3, gas ? i - 9 : i / 3, gas ? 60 : 3, gas ? 0.2f : 0.0075f, gas ? puff_box : glow_box, towards)) { free(l[0].heap.corner); continue; }
         if (!(p = add_prop(SWARM, l, 1, like, GALAXY_BLAST, GALAXY_BLAST + 45))) continue;
-        p->size = 0.85f; p->speed = 0.22f + 0.13f * i; p->spin = 0.1f - 0.012f * i; p->lean = chance(-0.08f, 0.08f);
+        p->size = 1; p->speed = gas ? 0.4f + 0.4f * (i - 9) : 0.18f + 0.26f * (i / 3) + 0.08f * (i % 3); p->spin = 0.035f - 0.008f * (i / 3); p->lean = chance(-0.12f, 0.12f);
         memcpy(p->base, axes, sizeof axes);
     }
     for (i = 0; i < 2; i++) {           /* the shock wave, and one more across it */
         memset(l, 0, sizeof l);
-        l[0].look = i ? L_DUST : L_DISC; l[0].heat = as_it_is;
-        if (!(i ? make_swirl(&l[0].heap, 40, 400, 0.93f, 1.02f, 0.05f, puff_box) : make_disc(&l[0].heap, 0.72f, 1, 9))) continue;
+        l[0].look = L_DISC; l[0].heat = as_it_is;
+        if (!make_disc(&l[0].heap, i ? 0.9f : 0.72f, 1, 9)) continue;
         if (!(p = add_prop(SHOCK, l, 1, like, GALAXY_BLAST, GALAXY_BLAST + 16))) continue;
-        p->size = 0.15f; p->speed = i ? 1.1f : 1.7f; p->spin = 0.05f; p->lean = i ? 1.1f : 0;
+        p->size = 0.15f; p->speed = i ? 0.9f : 1.7f; p->spin = 0.05f; p->lean = i ? 1.1f : 0;
         memcpy(p->base, axes, sizeof axes);
     }
     memset(l, 0, sizeof l);
-    l[0].look = L_BEAM; l[0].heat = as_it_is;
-    if (make_beams(&l[0].heap) && (p = add_prop(JET, l, 1, like, GALAXY_BLAST, GALAXY_BLAST + 20))) { p->size = 2.4f; p->spin = 0.8f; memcpy(p->base, axes, sizeof axes); }
+    l[0].look = L_GLOW; l[0].heat = as_it_is;
+    if (make_beams(&l[0].heap) && (p = add_prop(JET, l, 1, like, GALAXY_BLAST, GALAXY_BLAST + 14))) { p->size = 1.8f; p->spin = 0.8f; memcpy(p->base, axes, sizeof axes); }
     colour_props(0);
-    mega->log("%d parts made for the galaxy in %lu ms", props.count, GetTickCount() - start);
+    mega->log("%d parts made in %lu ms, for the galaxy", props.count, GetTickCount() - start);
 }
 static void (*do_dress_galaxy)(BYTE *, const float *) = dress_galaxy;
 
