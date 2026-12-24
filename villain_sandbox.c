@@ -4216,16 +4216,21 @@ static void watch_game(BYTE *player, float before)
     DWORD now = GetTickCount();
     if (before <= FULL_HOLD && after > FULL_HOLD) mega->log("megaton fully charged%s", left > 0 ? ", but still reloading" : "");
     static BYTE *earth_before, *planet_before;
+    static int too_far;
     BYTE *planet = *(BYTE **)(player + NEAR_PLANET);
     BYTE *earth = GLOBAL(BYTE *, EARTH);
     if (after > 0) charge = after;
     if (earth_before && !earth) mega->log("the Earth is gone");
     earth_before = earth;
+    if (after <= 0) too_far = 0;
+    if (too_far && planet) { too_far = 0; say("Close enough now. Aim at the planet and let go"); }
     if (planet != planet_before) mega->log("nearest planet: %s", planet_name(planet));
     planet_before = planet;
     if (before <= PLANET_HOLD && after > PLANET_HOLD) {
         mega->log("planet breaker ready");
-        say(outside_galaxies(player) ? "Galaxy breaker ready. Aim at a galaxy and let go" : "Planet breaker ready. Aim at the ground and let go");
+        say(outside_galaxies(player) ? "Galaxy breaker ready. Aim at a galaxy and let go" : !planet ? "Planet breaker ready, but no planet is close enough. Keep holding and fly closer" :
+            planet == earth ? "Planet breaker ready. Aim at the ground and let go" : "Planet breaker ready. Aim at the planet and let go");
+        too_far = !planet && !outside_galaxies(player);
     }
     if (left > reload_before + 0.05f) mega->log("megaton fired, reload %.1f s", left);
     if (reload_before > 0 && left <= 0) mega->log("megaton reloaded");
@@ -5466,7 +5471,91 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     lap(T_REST);
 }
 
+/* ------------------------------------------------------------- settings */
+/* What you pick in the menu is kept in Mods\\villain_sandbox.ini. It's only ever used in Free Mode: everything that
+ * reads these checks for that, and leave_free_mode gives the game its own cooldowns back. The file has the
+ * real numbers, so the lists in the menu can change without mixing them up. */
+static char settings_path[MAX_PATH];
+static int help_seen;
+typedef struct { const char *name; const float *from; const int *whole; int count, *to; } Setting;
+static const Setting settings[] = {
+    {"charge_speed", speeds, NULL, COUNT(speeds), &speed},
+    {"megaton_cooldown", reloads, NULL, COUNT(reloads), &reload[0]},
+    {"heat_vision_cooldown", reloads, NULL, COUNT(reloads), &reload[1]},
+    {"paralyze_cooldown", reloads, NULL, COUNT(reloads), &reload[2]},
+    {"multishot", NULL, shot_counts, COUNT(shot_counts), &shots},
+    {"multishot_spread", spreads, NULL, COUNT(spreads), &spread},
+};
+static float setting_value(const Setting *s, int i) { return s->whole ? s->whole[i] : s->from[i]; }
+
+static void settings_text(char *out, int room)
+{
+    int i, n = snprintf(out, room, "; Villain Sandbox. Only used in Free Mode. Delete this file to go back to normal.\n");
+    for (i = 0; i < COUNT(settings); i++) n += snprintf(out + n, room - n, "%s=%g\n", settings[i].name, setting_value(&settings[i], *settings[i].to));
+    snprintf(out + n, room - n, "enemy=%s\nkeys_shown=%d\n", enemies[enemy].name, help_seen);
+}
+
+/* One line of the file. Anything it doesn't know is left alone, and a number that isn't in the menu becomes the closest one. */
+static void read_setting(char *line)
+{
+    char *value = strchr(line, '='), *end;
+    int i, k;
+    if (*line == ';' || !value) return;
+    *value++ = 0;
+    value[strcspn(value, "\r\n")] = 0;
+    if (!strcmp(line, "keys_shown")) { help_seen = *value == '1'; return; }
+    if (!strcmp(line, "enemy")) { for (i = 0; i < COUNT(enemies); i++) if (!strcmp(value, enemies[i].name)) enemy = i; return; }
+    for (i = 0; i < COUNT(settings); i++) if (!strcmp(line, settings[i].name)) {
+        float wanted = strtof(value, &end);
+        int best = 0;
+        if (end == value || !(wanted >= 0 && wanted < 1e6f)) return;
+        for (k = 1; k < settings[i].count; k++) if (fabsf(setting_value(&settings[i], k) - wanted) < fabsf(setting_value(&settings[i], best) - wanted)) best = k;
+        *settings[i].to = best;
+    }
+}
+
+static char settings_saved[512];
+static void load_settings(void)
+{
+    char line[128];
+    FILE *file = *settings_path ? fopen(settings_path, "r") : NULL;
+    if (file) {
+        while (fgets(line, sizeof line, file)) read_setting(line);
+        fclose(file);
+        mega->log("your settings are back");
+    }
+    settings_text(settings_saved, sizeof settings_saved);
+}
+
+/* Called every frame. Writes the file a second after the last change, not for every step on the way. */
+static void save_settings(int now)
+{
+    static char last[512];
+    static DWORD changed;
+    char text[512];
+    FILE *file;
+    if (!*settings_path) return;
+    settings_text(text, sizeof text);
+    if (strcmp(text, last)) { strcpy(last, text); changed = GetTickCount(); }
+    if (!strcmp(text, settings_saved) || (!now && GetTickCount() - changed < 1000)) return;
+    strcpy(settings_saved, text);           /* also when it fails, so it isn't tried every frame */
+    if (!(file = fopen(settings_path, "w"))) { mega->log("couldn't save your settings"); return; }
+    fputs(text, file);
+    mega->log(fclose(file) ? "couldn't save your settings" : "your settings are saved");
+}
+
+static void find_settings(void)
+{
+    HMODULE me;
+    char *name;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (const char *)find_settings, &me)) return;
+    if (GetModuleFileNameA(me, settings_path, sizeof settings_path) >= sizeof settings_path - 24 || !(name = strrchr(settings_path, '\\'))) { *settings_path = 0; return; }
+    strcpy(name + 1, "villain_sandbox.ini");
+}
+
 /* --------------------------------------------------------- menu and keys */
+#define HELP_TIME 30000                 /* thousandths of a second */
+static DWORD help_since;
 static int menu_open, closing;
 static DWORD held_since[256], last_repeat[256];
 
@@ -5514,6 +5603,14 @@ static void draw(int playing)
 #undef ARROW
         ADD("Up / Down: select     Left / Right: change\n");
         ADD("Keypad 8: spawn 1     Keypad 5: spawn %d     K: remove all\nKeypad 7 / 9: change enemy without the menu\nEnemies here now: %d\n", WAVE, enemy_count);
+    } else if (!help_seen) {
+        ADD("VILLAIN SANDBOX\n\n"
+            "Keypad 0:  menu, for charge speed, cooldowns and multishot\n"
+            "Keypad . :  go to a city, planet or galaxy\n"
+            "Keypad 8:  spawn an enemy  (Keypad 7 / 9 picks which)\n\n"
+            "Break a planet: fly close to it and hold the left mouse button until it says\n\"Planet breaker ready\". Then aim at the planet and let go.\n"
+            "Throw things: hold the right mouse button on a car or a loose piece of a building,\nthen left click. The middle button drops it.\n\n"
+            "This goes away by itself. Keypad 0 shows the menu.\n");
     }
     if (playing && message_until && (int)(message_until - GetTickCount()) > 0) ADD("%s%s\n", n ? "\n" : "", message);
     if (n >= (int)sizeof text) n = sizeof text - 1;
@@ -5659,6 +5756,11 @@ static void frame(void)
         arrows_taken = !arrows_taken;
         for (i = 0; i < COUNT(menu_keys); i++) mega->hide_key(menu_keys[i], arrows_taken);
     }
+    if (playing && !help_seen) {            /* until a key of the mod is used, or it was up long enough */
+        if (!help_since) help_since = GetTickCount() | 1;
+        if (menu_open || typing || (int)(GetTickCount() - help_since) > HELP_TIME) help_seen = 1;
+    } else help_since = 0;
+    save_settings(!playing);
     draw(playing);
 }
 
@@ -6257,6 +6359,8 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
     if (!change_call(GROUND_BREAKS, BREAKS_ROCK, my_break_rock)) mega->log("the Earth explodes the way it always did");
     if (!connect_buttons()) mega->log("galaxies can't be destroyed");
     if (!connect_balls()) mega->log("several megatons will look like one in the air");
+    find_settings();
+    load_settings();
     mega->on_frame(frame);
     return 1;
 }
