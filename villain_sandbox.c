@@ -3994,6 +3994,7 @@ static void pull_pieces(BYTE *player, float seconds)
 #define FULL_CRASH       100.0f         /* m/s; slower than this does less */
 #define THROW_LASTS      29.5f          /* seconds; the game takes a thrown thing away after 30, wherever it is */
 #define DROP_STARTS      0.3f           /* seconds; the way it still moved while it floated doesn't count */
+#define CAR_CRASHES      8              /* a car bounces from building to building */
 #define CAR_CRASH        10.0f          /* a car makes a small hole, at most this far, */
 #define CAR_STRENGTH     0.5f           /* half as strong, and doesn't cut up the building */
 #define HELD_CAR         0x854          /* in the player: what the game's own pull holds */
@@ -4169,7 +4170,7 @@ static void follow_thrown(float seconds)
         if (thrown[i].seconds > THROW_LASTS) { thrown[i].piece = NULL; continue; }
         if (thrown[i].dropped && thrown[i].seconds < DROP_STARTS) {}
         else if (!thrown[i].flying) thrown[i].flying = now > (thrown[i].dropped ? 15 : THROW_SPEED / 3);
-        else if (was > (thrown[i].dropped ? 15 : 40) && now < THROW_SPEED * 3 && left < was * was * STOPPED && thrown[i].quiet <= 0) {
+        else if (was > (thrown[i].dropped ? 15 : thrown[i].car ? 20 : 40) && now < THROW_SPEED * 3 && left < was * was * STOPPED && thrown[i].quiet <= 0) {
             float strength = fminf(was / FULL_CRASH, 1), reach = thrown[i].size / 2, on = gone ? reach + was * thrown[i].since : reach;
             for (k = 0; k < 3; k++) {
                 ball[k] = at[k] + thrown[i].speed[k] / was * on;
@@ -4183,7 +4184,7 @@ static void follow_thrown(float seconds)
             thrown[i].quiet = CRASH_GAP;
             memset(thrown[i].speed, 0, sizeof thrown[i].speed);
         }
-        if (gone || thrown[i].hits >= (thrown[i].car ? 1 : CRASHES)) { thrown[i].piece = NULL; continue; }
+        if (gone || thrown[i].hits >= (thrown[i].car ? CAR_CRASHES : CRASHES)) { thrown[i].piece = NULL; continue; }
         memcpy(thrown[i].older, thrown[i].speed, sizeof speed);
         memcpy(thrown[i].speed, speed, sizeof speed);
         memcpy(thrown[i].at, at, sizeof thrown[i].at);
