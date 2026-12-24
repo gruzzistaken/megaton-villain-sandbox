@@ -3605,8 +3605,8 @@ static void run_trip(BYTE *player)
     }
 }
 
-/* ---- destroying a galaxy. From outside you see it as one of the points in those 2 clouds. Hold the left mouse button while
- * you look at it: its middle flares up, it bursts, and its stars fly apart along the arms. The game has no way to take a
+/* ---- destroying a galaxy. From outside you see it as one of the points in those 2 clouds. Throw a
+ * megaton at it: its middle flares up, it bursts, and its stars fly apart along the arms. The game has no way to take a
  * galaxy away, so its point is moved far off and the clouds are made again. They must keep their number of points: with
  * fewer, the game reads past the end and draws a ghost. */
 #define GALAXY_RADIUS    1.7f
@@ -3615,7 +3615,6 @@ static void run_trip(BYTE *player)
 #define NOT_A_PLACE      0xa0f634
 #define ROUND_MODEL      0xa8c1b8       /* the ball that planets are drawn with */
 #define GALAXY_REACH     14.0f
-#define GALAXY_HOLD      3.0f           /* seconds */
 
 static BYTE *galaxies_object(void)
 {
@@ -3906,15 +3905,6 @@ static void run_ruin(BYTE *player, float seconds)
     if (ruin.time > GALAXY_BLAST + 5) ruin.going = 0;
 }
 
-/* The game doesn't let you charge a megaton out there, so the mod looks at the mouse button itself. */
-static int mouse_held(void)
-{
-    DWORD owner = 0;
-    GetWindowThreadProcessId(GetForegroundWindow(), &owner);
-    return owner == GetCurrentProcessId() && (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000) != 0;
-}
-static int (*is_firing)(void) = mouse_held;
-
 static int middle_held(void)
 {
     DWORD owner = 0;
@@ -3922,31 +3912,98 @@ static int middle_held(void)
     return owner == GetCurrentProcessId() && (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0;
 }
 static int (*is_letting_go)(void) = middle_held;
-static float galaxy_hold;
 static int typing;
+/* The galaxy is destroyed with the game's own megaton, so it charges, looks, sounds and reloads like any other, with the
+ * same settings. The player's code only takes the mouse buttons away outside a galaxy (BUTTONS_OFF). There the mod gives
+ * it the right button as the one that charges. The shot itself is taken away again: it's made for a planet, not for this. */
+#define BUTTONS_OFF      0x5bfc5e       /* mov byte [ebx+0x6b8], 0, the first of the buttons */
+#define BUTTONS_ON       0x5bfc9c       /* after all of them */
+#define HELD             0x6b4          /* CPlayer: fire is held, was let go just now, then right is held, let go, pressed just now */
+#define LET_GO           0x6b5
+#define RIGHT_HELD       0x6b6
+#define RIGHT_PRESSED    0x6b8
+#define STUNNED_UNTIL    0xc4c
+#define FRAME_HELD       0x137          /* on that code's stack: HELD from the frame before */
+#define FRAME_READY      0xcd           /* the megaton can be used */
+#define GALAXY_FLIGHT    1.0f           /* seconds: that's how long the game draws the ball */
+static struct { int going; float left, at[3]; } galaxy_shot;
+
+static int outside_galaxies(BYTE *player)
+{
+    return player && player == GLOBAL(BYTE *, PLAYER) && in_free_mode() && first_scene() && *(BYTE **)(player + PLAYER_SCENE) == first_scene();
+}
+/* Returns 1 when the player's code can go on with these buttons. */
+__attribute__((cdecl, force_align_arg_pointer)) int galaxy_buttons(BYTE *player, BYTE *frame)
+{
+    int right = player[RIGHT_HELD], pressed = player[RIGHT_PRESSED], before = frame[FRAME_HELD];
+    if (!outside_galaxies(player) || typing || trip_next || push.planet[0] || ruin.going || galaxy_shot.going) return 0;
+    if (*(float *)(player + STUNNED_UNTIL) > *(float *)(GLOBAL(BYTE *, GAME) + GAME_TIME)) return 0;
+    memset(player + HELD, 0, 5);
+    player[HELD] = right && (before || pressed);
+    /* without a full charge it would be a simple blast, and there's nothing for that to hit */
+    player[LET_GO] = before && !right && *(float *)(player + HOLD) > FULL_HOLD && *(float *)(player + RELOAD_LEFT) <= 0;
+    frame[FRAME_READY] = 1;
+    return 1;
+}
+void *buttons_go, *buttons_off;
+BYTE **buttons_game;
+__attribute__((naked)) void my_buttons(void)
+{
+    __asm__("pushal\n\t"
+            "leal 32(%esp), %eax\n\t"
+            "pushl %eax\n\t"
+            "pushl %ebx\n\t"
+            "call _galaxy_buttons\n\t"
+            "addl $8, %esp\n\t"
+            "testl %eax, %eax\n\t"
+            "popal\n\t"
+            "jnz 1f\n\t"
+            "movb $0, 0x6b8(%ebx)\n\t"
+            "jmp *_buttons_off\n"
+            "1:\tmovl _buttons_game, %ecx\n\t"
+            "movl (%ecx), %ecx\n\t"
+            "movb $0, 0xa3(%esp)\n\t"          /* the other two powers stay off */
+            "movb $0, 0x3b(%esp)\n\t"
+            "jmp *_buttons_go");
+}
+
+/* Megatons just left the player, outside every galaxy. */
+static void throw_at_galaxy(BYTE *player, float (*ways)[3], int count)
+{
+    float look[3], at[3], *eye = (float *)(player + 0x194);
+    int i, found;
+    memcpy(look, player + LOOKS_AT, sizeof look);
+    found = make_unit(look) && aimed_galaxy(eye, look, at);
+    for (i = 0; i < count && !found; i++) {
+        memcpy(look, ways[i], sizeof look);
+        found = make_unit(look) && aimed_galaxy(eye, look, at);
+    }
+    mega->log("%d megaton(s) thrown outside the galaxies, from %.2f %.2f %.2f, looking %.2f %.2f %.2f: %s", count, eye[0], eye[1], eye[2], look[0], look[1], look[2], found ? "at a galaxy" : "at nothing");
+    if (!found) { say("There's no galaxy there, or it's too far away"); return; }
+    galaxy_shot.going = 1;
+    galaxy_shot.left = GALAXY_FLIGHT;
+    memcpy(galaxy_shot.at, at, sizeof at);
+}
+
 static void watch_galaxies(BYTE *player, float seconds)
 {
     static DWORD told_at;
-    static int spent;
     float look[3], at[3], *eye = (float *)(player + 0x194);
-    int firing = !typing && is_firing();
-    if (!firing) spent = 0;
-    if (ruin.going || trip_next || push.planet[0] || *(BYTE **)(player + PLAYER_SCENE) != first_scene()) { galaxy_hold = 0; return; }
-    memcpy(look, player + LOOKS_AT, sizeof look);
-    if (!make_unit(look) || !aimed_galaxy(eye, look, at)) {
-        if (galaxy_hold > 0) mega->log("no galaxy in front: you are at %.2f %.2f %.2f, looking %.2f %.2f %.2f", eye[0], eye[1], eye[2], look[0], look[1], look[2]);
-        galaxy_hold = 0;
-        if (firing && !spent) { spent = 1; mega->log("firing at no galaxy: you are at %.2f %.2f %.2f, looking %.2f %.2f %.2f", eye[0], eye[1], eye[2], look[0], look[1], look[2]); }
+    if (trip_next || push.planet[0] || *(BYTE **)(player + PLAYER_SCENE) != first_scene()) {
+        if (galaxy_shot.going) mega->log("you left before the megaton got there");
+        galaxy_shot.going = 0;
         return;
     }
-    if (!told_at || GetTickCount() - told_at > 60000) { told_at = GetTickCount() | 1; say("Look at the galaxy and hold the left mouse button to destroy it"); }
-    if (!firing || spent) { galaxy_hold = 0; return; }
-    if (galaxy_hold <= 0) say("Keep holding...");
-    galaxy_hold += seconds;
-    if (galaxy_hold < GALAXY_HOLD) return;
-    galaxy_hold = 0;
-    spent = 1;
-    start_ruin(at);
+    if (galaxy_shot.going) {
+        if ((galaxy_shot.left -= seconds) > 0) return;
+        galaxy_shot.going = 0;
+        start_ruin(galaxy_shot.at);
+        return;
+    }
+    if (ruin.going) return;
+    memcpy(look, player + LOOKS_AT, sizeof look);
+    if (!make_unit(look) || !aimed_galaxy(eye, look, at)) return;
+    if (!told_at || GetTickCount() - told_at > 60000) { told_at = GetTickCount() | 1; say("Hold the right mouse button to charge a megaton, let go to throw it at the galaxy"); }
 }
 
 static int push_then_break(BYTE *planet)
@@ -4102,7 +4159,7 @@ static void watch_game(BYTE *player, float before)
     planet_before = planet;
     if (before <= PLANET_HOLD && after > PLANET_HOLD) {
         mega->log("planet breaker ready");
-        say("Planet breaker ready. Aim at the ground and let go");
+        if (!outside_galaxies(player)) say("Planet breaker ready. Aim at the ground and let go");
     }
     if (left > reload_before + 0.05f) mega->log("megaton fired, reload %.1f s", left);
     if (reload_before > 0 && left <= 0) mega->log("megaton reloaded");
@@ -4150,7 +4207,7 @@ static void leave_free_mode(void)
     }
     effect_left = 0;
     if (rock.going || ruin.going) mega->flash(0);
-    trip_next = ruin.going = 0;
+    trip_next = ruin.going = galaxy_shot.going = 0;
     dusk.going = nova.going = rock.going = chunks.count = props.count = 0;
     breaking_until = 0;
     charge = 0;
@@ -5597,11 +5654,10 @@ static void turn(float *out, const float *way, const float *side, float degrees)
     for (i = 0; i < 3; i++) out[i] = way[i] * cosf(degrees * 0.01745329f) + side[i] * sinf(degrees * 0.01745329f);
 }
 
-static void __attribute__((fastcall, force_align_arg_pointer)) my_set_up(BYTE *shot, void *unused, const float *at, const float *way, void *owner, int kind, float size)
+static void set_up_all(BYTE *shot, const float *at, const float *way, void *owner, int kind, float size)
 {
     float from[3], middle[3], side[3], turned[3], gap = spreads[spread];
     int count = shot_counts[shots], own, i;
-    (void)unused;
     memcpy(from, at, sizeof from);
     memcpy(middle, way, sizeof middle);
     if (kind == 1 && (charge > PLANET_HOLD || (megaton_held && *megaton_held > PLANET_HOLD))) count = 1;
@@ -5631,9 +5687,22 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_set_up(BYTE *s
             memcpy(volley.way[volley.count++], extra + SHOT_WAY, sizeof turned);
             extra[SHOT_BREAKER] = 0;
             extra_megatons[next_extra++ % COUNT(extra_megatons)] = *(int *)(extra + SHOT_NUMBER) + 1;
+            if (outside_galaxies(owner)) extra[0x1c] |= 8;
         }
     }
     if (told < 20) { told++; mega->log("multishot: %d %s, %g degrees apart", count, kind ? "megatons" : "shots", gap); }
+}
+
+static void __attribute__((fastcall, force_align_arg_pointer)) my_set_up(BYTE *shot, void *unused, const float *at, const float *way, void *owner, int kind, float size)
+{
+    float one[1][3];
+    (void)unused;
+    memcpy(one[0], way, sizeof one[0]);
+    set_up_all(shot, at, way, owner, kind, size);
+    if (kind != 1 || !outside_galaxies(owner)) return;
+    shot[0x1c] |= 8;
+    charge = 0;
+    throw_at_galaxy(owner, volley.count ? volley.way : one, volley.count ? volley.count : 1);
 }
 
 /* The megaton's code has that count at edi. */
@@ -6000,6 +6069,15 @@ __attribute__((naked)) void my_ball_out(void)
             "jmp *_ball_go");
 }
 
+static int connect_buttons(void)
+{
+    static const BYTE was[] = {0xc6, 0x83, 0xb8, 0x06, 0, 0, 0};
+    buttons_off = AT(BUTTONS_OFF + sizeof was);
+    buttons_go = AT(BUTTONS_ON);
+    buttons_game = (BYTE **)AT(GAME);
+    return change_code(BUTTONS_OFF, was, sizeof was, my_buttons);
+}
+
 static int connect_balls(void)
 {
     static const BYTE in[] = {0x83, 0xbe, 0xe0, 0, 0, 0, 0}, out[] = {0x0f, 0x57, 0xc0, 0xeb, 0x08};
@@ -6094,6 +6172,7 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
     if (!connect_beams()) mega->log("multishot doesn't work for heat vision");
     if (!change_call(SKIN_PEELS, PEELS_SKIN, my_peel)) mega->log("rocky planets won't break into chunks");
     if (!change_call(GROUND_BREAKS, BREAKS_ROCK, my_break_rock)) mega->log("the Earth explodes the way it always did");
+    if (!connect_buttons()) mega->log("galaxies can't be destroyed");
     if (!connect_balls()) mega->log("several megatons will look like one in the air");
     mega->on_frame(frame);
     return 1;

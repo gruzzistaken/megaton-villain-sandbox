@@ -50,7 +50,7 @@ static void fire(BYTE*s,int n,float held,float y){ float*w=(float*)(s+SHOT_WAY);
 static void ready_shot(BYTE*s,int n,float y){ float*w=(float*)(s+SHOT_WAY); memset(s,0,0x280); *(int*)(s+SHOT_KIND)=1; *(int*)(s+SHOT_NUMBER)=n; *(float*)(s+SHOT_AT+4)=4557; w[0]=.6f; w[1]=y; *(float*)(s+SHOT_SPEED)=25000; *(float*)(s+SHOT_RANGE)=50000; }
 static void __thiscall fake_player(BYTE*p,float d){ (void)p;(void)d; }
 static int shot_sets, shot_news; static BYTE shots3[9][0x280], cam3[0x300]; static float shot_ats[9][3];
-static void t_set_up(BYTE*s,const float*at,const float*way,void*owner,int kind,float size) { CHECK(owner==cam3&&size==.05f&&(kind>=0&&kind<=2)&&shot_sets<9); memcpy(shot_ats[shot_sets],at,12); memcpy(s+SHOT_WAY,way,12); make_unit((float*)(s+SHOT_WAY)); shot_sets++; }
+static void t_set_up(BYTE*s,const float*at,const float*way,void*owner,int kind,float size) { CHECK((owner==cam3||owner==GLOBAL(void*,PLAYER))&&size==.05f&&(kind>=0&&kind<=2)&&shot_sets<9); memcpy(shot_ats[shot_sets],at,12); memcpy(s+SHOT_WAY,way,12); make_unit((float*)(s+SHOT_WAY)); shot_sets++; }
 static BYTE*t_new_shot(void) { return shots3[++shot_news]; }
 static void fire3(int kind,const float*way) { static const float at[3]={1,2,3}; shot_sets=shot_news=0; ((SetUpFn)(void*)(AT(BLAST_FIRES)+5+*(int*)AT(BLAST_FIRES+1)))(shots3[0],at,way,cam3,kind,.05f); }
 static void test_blast(void)
@@ -216,7 +216,18 @@ static void test_trip(void)
 }
 
 /* destroying a galaxy: only from outside, only the one you look at, only after holding, and the clouds keep their number of points */
-static int firing_now,rebuilt,dressed; static int fake_firing(void){ return firing_now; } static void fake_dress_galaxy(BYTE*s,const float*at){ CHECK(s==first_scene()&&steps==1&&at[0]==10); dressed++; props.galaxy=1; props.scene=s; }
+static int rebuilt,dressed;
+/* the buttons outside a galaxy: the real code around them is replaced by these ends */
+static int buttons_end; static BYTE buttons_frame[0x140]; static DWORD buttons_ecx;
+__attribute__((cdecl,force_align_arg_pointer)) void t_buttons(int end,BYTE*frame,DWORD ecx){ buttons_end=end; memcpy(buttons_frame,frame,sizeof buttons_frame); buttons_ecx=ecx; }
+#define BUTTONS_BACK "movl %esp,%eax\n\tpushl %ecx\n\tpushl %eax\n\t"
+__attribute__((naked)) void t_buttons_on(void){ __asm__(BUTTONS_BACK "pushl $1\n\tcall _t_buttons\n\tmovl %ebp,%esp\n\tpopl %ebx\n\tpopl %ebp\n\tret"); }
+__attribute__((naked)) void t_buttons_off(void){ __asm__(BUTTONS_BACK "pushl $2\n\tcall _t_buttons\n\tmovl %ebp,%esp\n\tpopl %ebx\n\tpopl %ebp\n\tret"); }
+__attribute__((naked)) void t_buttons_run(BYTE*player,int before){ __asm__("pushl %ebp\n\tpushl %ebx\n\tmovl %esp,%ebp\n\tmovl 12(%ebp),%ebx\n\tmovl 16(%ebp),%eax\n\tsubl $0x340,%esp\n\tmovb %al,0x137(%esp)\n\tmovb $1,0xa3(%esp)\n\tmovb $1,0x3b(%esp)\n\tmovb $0,0xcd(%esp)\n\tjmp _my_buttons"); }
+/* one frame as the player's code does it: which buttons are down, and what's left of them after the mod */
+static void frame_buttons(BYTE*pl,int left,int right){ static int right_before; int before=pl[HELD]; pl[HELD]=left; pl[LET_GO]=before&&!left; pl[RIGHT_HELD]=right; pl[RIGHT_HELD+1]=right_before&&!right; pl[RIGHT_PRESSED]=right&&!right_before; right_before=right; t_buttons_run(pl,before); if(buttons_end==2) memset(pl+HELD,0,5); }
+static void galaxy_throw(BYTE*pl,float x){ static BYTE shot[0x400]; float at[3]={0},way[3]={x,0,0}; memset(shot,0,sizeof shot); my_set_up(shot,0,at,way,pl,1,.05f); CHECK((shot[0x1c]&8)!=0); }
+static void fake_dress_galaxy(BYTE*s,const float*at){ CHECK(s==first_scene()&&steps==1&&at[0]==10); dressed++; props.galaxy=1; props.scene=s; }
 static void fake_rebuild(BYTE**model,void*list){ struct{float*p;unsigned count,room;}*l=list; CHECK(l->count==*(unsigned*)(*model+0x20)&&steps==1); memcpy(*(float**)(*model+0x1c),l->p,l->count*12); rebuilt++; }
 static void test_galaxy(void)
 {
@@ -225,16 +236,27 @@ static void test_galaxy(void)
     { static Star st[MOST_STARS]; static BYTE gm[0x300]; static float gp[9000*3]; static DWORD gc[9000]; static const DWORD three[3]={0xff0000ff,0xff20ff20,0xffff8000}; float tint[3][3],to[3]={.6f,.8f,0}; int got[3]={0},q; for(k=0;k<9000;k++){ gp[k*3]=5+cosf(k*.7f)*3*(k%100)/100; gp[k*3+1]=1; gp[k*3+2]=sinf(k*.7f)*3*(k%100)/100; gc[k]=three[k<3000?0:k<6000?1:2]; } CHECK(!read_stars(NULL,st,tint)&&!read_stars(gm,st,tint)); *(float**)(gm+0x1c)=gp; *(int*)(gm+0x20)=9000; CHECK(!read_stars(gm,st,tint)); *(DWORD**)(gm+0x40)=gc; *(int*)(gm+0x44)=9000;
       q=read_stars(gm,st,tint); CHECK(q==4500); for(k=0;k<q;k++){ got[st[k].colour]++; CHECK(fabsf(st[k].at[0])<1.2f&&fabsf(st[k].at[1])<1e-3f); } CHECK(got[0]==1500&&got[1]==1500&&got[2]==1500&&fabsf(tint[0][0]-1)<.01f&&fabsf(tint[1][1]-1)<.01f&&fabsf(tint[2][2]-1)<.01f); CHECK(put_stars(&h,st,q,1,2,3,.01f,glow_box,to)&&h.count==500*12); free(h.corner); memset(&h,0,sizeof h); CHECK(make_stars(st,200)==200&&put_stars(&h,st,200,-1,0,1,.01f,glow_box,to)&&h.count==200*12); } for(k=0;k<(int)h.count;k++) CHECK(fabsf(h.corner[k].at[1])<.2f&&dot(h.corner[k].at,h.corner[k].at)<1.3f); free(h.corner);
     CHECK(aimed_galaxy(eye,x,at)&&at[0]==10&&at[1]==0); CHECK(aimed_galaxy(eye,back,at)&&at[0]==0); eye[0]=9; CHECK(!aimed_galaxy(eye,x,at)); eye[0]=-9; CHECK(!aimed_galaxy(eye,back,at)); CHECK(!home_gone()); ((float*)(space+GALAXY_NEAREST))[0]=10;
-    step_in=fake_in; step_out=fake_out; do_play=fake_play; do_rebuild=fake_rebuild; do_dress_galaxy=fake_dress_galaxy; is_firing=fake_firing; trip_next=0; push.planet[0]=0; plays=0; steps=0; *(float*)(pl+0x194)=4; *(float*)(pl+LOOKS_AT)=1; *(BYTE**)(pl+PLAYER_SCENE)=first_scene();
-    watch_galaxies(pl,1/60.f); CHECK(strstr(message,"hold the left mouse")); for(k=0;k<600;k++) watch_galaxies(pl,1/60.f); CHECK(!dressed); firing_now=1; for(k=0;k<170;k++) watch_galaxies(pl,1/60.f); CHECK(!dressed); firing_now=0; watch_galaxies(pl,1/60.f); firing_now=1; for(k=0;k<170;k++) watch_galaxies(pl,1/60.f); CHECK(!dressed); typing=1; watch_galaxies(pl,1/60.f); typing=0;
-    *(BYTE**)(pl+PLAYER_SCENE)=away; for(k=0;k<300;k++) watch_galaxies(pl,1/60.f); CHECK(!dressed); *(BYTE**)(pl+PLAYER_SCENE)=first_scene(); for(k=0;k<190;k++) watch_galaxies(pl,1/60.f); CHECK(dressed==1&&ruin.going&&props_scene()==first_scene());
+    step_in=fake_in; step_out=fake_out; do_play=fake_play; do_rebuild=fake_rebuild; do_dress_galaxy=fake_dress_galaxy; trip_next=0; push.planet[0]=0; plays=0; steps=0; *(float*)(pl+0x194)=4; *(float*)(pl+LOOKS_AT)=1; *(BYTE**)(pl+PLAYER_SCENE)=first_scene();
+    { BYTE*oldp=GLOBAL(BYTE*,PLAYER),mode=GLOBAL(BYTE,FREE_MODE),*cam=GLOBAL(BYTE*,CAMERA); void*go,*off; SetUpFn set=(SetUpFn)do_set_up_shot; int n;
+      CHECK(connect_buttons()&&!connect_buttons()&&*AT(BUTTONS_OFF)==0xe9&&AT(BUTTONS_OFF)+5+*(int*)AT(BUTTONS_OFF+1)==(BYTE*)my_buttons&&buttons_go==AT(BUTTONS_ON)&&buttons_off==AT(0x5bfc65)); go=buttons_go; off=buttons_off; buttons_go=t_buttons_on; buttons_off=t_buttons_off;
+      GLOBAL(BYTE*,PLAYER)=pl; GLOBAL(BYTE,FREE_MODE)=1; GLOBAL(BYTE*,CAMERA)=NULL; do_set_up_shot=t_set_up; do_new_shot=t_new_shot; shots=0; charge=0; memset(&galaxy_shot,0,sizeof galaxy_shot);
+      watch_galaxies(pl,1/60.f); CHECK(strstr(message,"right mouse"));
+      frame_buttons(pl,1,0); CHECK(buttons_end==1&&!pl[HELD]&&!pl[LET_GO]&&buttons_ecx==GLOBAL(DWORD,GAME)&&!buttons_frame[0xa3]&&!buttons_frame[0x3b]&&buttons_frame[0xcd]);      /* the left button does nothing out there */
+      frame_buttons(pl,0,1); CHECK(pl[HELD]&&!pl[LET_GO]&&!pl[RIGHT_HELD]&&!pl[RIGHT_PRESSED]); for(k=0;k<9;k++) frame_buttons(pl,0,1); CHECK(pl[HELD]&&!pl[LET_GO]); *(float*)(pl+HOLD)=.5f; frame_buttons(pl,0,0); CHECK(!pl[HELD]&&!pl[LET_GO]);   /* too short */
+      frame_buttons(pl,0,1); *(float*)(pl+HOLD)=1.6f; *(float*)(pl+RELOAD_LEFT)=3; frame_buttons(pl,0,0); CHECK(!pl[LET_GO]); *(float*)(pl+RELOAD_LEFT)=0; frame_buttons(pl,0,1); frame_buttons(pl,0,0); CHECK(!pl[HELD]&&pl[LET_GO]); frame_buttons(pl,0,0); CHECK(!pl[LET_GO]);
+      frame_buttons(pl,0,1); typing=1; frame_buttons(pl,0,1); CHECK(buttons_end==2&&!pl[HELD]&&buttons_frame[0xa3]); typing=0; frame_buttons(pl,0,1); CHECK(buttons_end==1&&!pl[HELD]); frame_buttons(pl,0,0);     /* it has to be pressed again */
+      *(BYTE**)(pl+PLAYER_SCENE)=away; frame_buttons(pl,0,1); CHECK(buttons_end==2); frame_buttons(pl,0,0); *(BYTE**)(pl+PLAYER_SCENE)=first_scene(); GLOBAL(BYTE,FREE_MODE)=0; frame_buttons(pl,0,1); CHECK(buttons_end==2); frame_buttons(pl,0,0); GLOBAL(BYTE,FREE_MODE)=1;
+      *(float*)(pl+LOOKS_AT+4)=9; galaxy_throw(pl,0); CHECK(!galaxy_shot.going&&strstr(message,"no galaxy there")); *(float*)(pl+LOOKS_AT+4)=0; charge=40; galaxy_throw(pl,1); CHECK(galaxy_shot.going&&galaxy_shot.at[0]==10&&charge==0); frame_buttons(pl,0,1); CHECK(buttons_end==2); frame_buttons(pl,0,0);
+      *(BYTE**)(pl+PLAYER_SCENE)=away; watch_galaxies(pl,1/60.f); CHECK(!galaxy_shot.going&&!dressed); *(BYTE**)(pl+PLAYER_SCENE)=first_scene();
+      shots=2; memset(shots3,0,sizeof shots3); shot_sets=shot_news=0; galaxy_throw(pl,1); CHECK(galaxy_shot.going&&volley.count==3); shots=0; volley.count=0; for(n=0;n<50;n++) watch_galaxies(pl,1/60.f); CHECK(!dressed); for(;n<62;n++) watch_galaxies(pl,1/60.f); CHECK(dressed==1&&ruin.going&&!galaxy_shot.going&&props_scene()==first_scene());
+      buttons_go=go; buttons_off=off; do_set_up_shot=(void*)set; do_new_shot=new_shot; GLOBAL(BYTE*,PLAYER)=oldp; GLOBAL(BYTE,FREE_MODE)=mode; GLOBAL(BYTE*,CAMERA)=cam; memset(extra_megatons,0,sizeof extra_megatons); }
     for(k=0;k<280;k++){ run_ruin(pl,1/60.f); watch_galaxies(pl,1/60.f); } CHECK(!rebuilt&&near_ones[3]==10&&near_ones[4]==0&&plays>3); for(;k<310;k++) run_ruin(pl,1/60.f); CHECK(rebuilt==1&&ruin.gone&&near_ones[3]==10&&near_ones[4]==100000&&near_ones[1]==0&&!memcmp(space+0x220,nowhere_at,12)&&flashed>.8f&&!steps&&!home_gone()&&strstr(message,"galaxy is gone"));
     CHECK(!space[0x275]&&((float*)(space+GALAXY_NEAREST))[1]==100000); for(;k<700;k++) run_ruin(pl,1/60.f); CHECK(!ruin.going&&flashed==0&&plays<20); for(k=0;k<400;k++) watch_galaxies(pl,1/60.f); CHECK(dressed==1); eye[0]=4; CHECK(!aimed_galaxy(eye,x,at)); CHECK(!remove_galaxy(ruin.at));
     /* going in, or travelling away, before it bursts saves it */
     near_ones[4]=0; memset(&ruin,0,sizeof ruin); start_ruin(near_ones+3); run_ruin(pl,1); *(BYTE**)(pl+PLAYER_SCENE)=away; run_ruin(pl,1); CHECK(!ruin.going&&near_ones[4]==0&&!steps); *(BYTE**)(pl+PLAYER_SCENE)=first_scene(); start_ruin(near_ones+3); run_ruin(pl,4.9f); CHECK(flashed>.5f); stop_breaking(); CHECK(!ruin.going&&flashed==0); run_ruin(pl,1); CHECK(near_ones[4]==0);
     /* the Milky Way takes every place with a name with it */
     near_ones[1]=100000; CHECK(home_gone()); strcpy(want_city,"earth"); runs=0; run_commands=fake_run; do_jobs(); CHECK(!runs&&!want_city[0]&&strstr(message,"any more")); near_ones[1]=0; CHECK(!home_gone());
-    firing_now=0; is_firing=mouse_held; run_commands=run; order[0]=0; message[0]=0; message_until=0; memset(&props,0,sizeof props); memset(&ruin,0,sizeof ruin); do_play=play_effect; do_rebuild=rebuild_points; do_dress_galaxy=dress_galaxy; lists_o[13]=oldl; GLOBAL(int,TYPE_GALAXIES)=oldt; plays=runs=0;
+    run_commands=run; order[0]=0; message[0]=0; message_until=0; memset(&props,0,sizeof props); memset(&ruin,0,sizeof ruin); do_play=play_effect; do_rebuild=rebuild_points; do_dress_galaxy=dress_galaxy; lists_o[13]=oldl; GLOBAL(int,TYPE_GALAXIES)=oldt; plays=runs=0;
 }
 
 /* travelling away from scenes that aren't on the map, and a trip that never ends */
