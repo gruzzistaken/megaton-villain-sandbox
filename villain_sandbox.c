@@ -3758,9 +3758,12 @@ static void lift_pieces(void)
 {
     BYTE *scene = GLOBAL(BYTE *, CURRENT_SCENE);
     List *spots = scene ? objects(scene, TYPE_LIFT_SPOT) : NULL, *pieces = scene ? objects(scene, TYPE_PIECE) : NULL;
-    unsigned i, j;
+    static struct { BYTE *piece, *spot; } done[64];      /* a spot lifts a piece once, or it would catch the ones you throw */
+    static unsigned next_done;
+    unsigned i, j, d;
     int k;
-    for (i = 0; spots && pieces && i < spots->count; i++) {
+    if (!spots || !spots->count) { memset(done, 0, sizeof done); return; }
+    for (i = 0; pieces && i < spots->count; i++) {
         float spot[3];
         if (spots->items[i][0x1c] & 8) continue;
         memcpy(spot, place_of(spots->items[i]), sizeof spot);
@@ -3771,10 +3774,14 @@ static void lift_pieces(void)
             if (piece[0x1c] & 8 || !*(BYTE **)(piece + 0x110) || !part_of(piece, PART_LOOSE) || part_of(piece, PART_LIFTED)) continue;
             if (*(int *)(piece + BOX) == -1) ((void (__thiscall *)(BYTE *))AT(0x44b6c0))(piece);
             for (k = 0; k < 3; k++) {
-                float d = spot[k] < box[k] ? box[k] - spot[k] : spot[k] > box[k + 3] ? spot[k] - box[k + 3] : 0;
-                far_off += d * d;
+                float away = spot[k] < box[k] ? box[k] - spot[k] : spot[k] > box[k + 3] ? spot[k] - box[k + 3] : 0;
+                far_off += away * away;
             }
             if (!(far_off <= LIFT_REACH * LIFT_REACH)) continue;
+            for (d = 0; d < COUNT(done) && !(done[d].piece == piece && done[d].spot == spots->items[i]); d++) {}
+            if (d < COUNT(done)) continue;
+            done[next_done % COUNT(done)].piece = piece;
+            done[next_done++ % COUNT(done)].spot = spots->items[i];
             memcpy(to, place_of(piece), sizeof to);
             if (box[1] < spot[1] + LIFT_HEIGHT) to[1] += spot[1] + LIFT_HEIGHT - box[1];
             mega->log("lifting a building piece, %.0f x %.0f x %.0f, %.0f away, up by %.0f", box[3] - box[0], box[4] - box[1], box[5] - box[2], sqrtf(far_off), to[1] - place_of(piece)[1]);
