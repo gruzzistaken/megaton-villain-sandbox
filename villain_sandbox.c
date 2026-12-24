@@ -3927,6 +3927,7 @@ static void bring(BYTE *part, const float *along, float seconds)
 }
 
 static void forget_throw(BYTE *piece);
+static void follow_dropped(BYTE *piece);
 static void pull_pieces(BYTE *player, float seconds)
 {
     DWORD now = GetTickCount();
@@ -3961,6 +3962,7 @@ static void pull_pieces(BYTE *player, float seconds)
     }
     /* it glows until it stops floating */
     if (pull.last && pull.last != pull.piece && (!is_loose_piece(pull.last) || !part_of(pull.last, PART_LIFTED))) {
+        if (is_loose_piece(pull.last)) follow_dropped(pull.last);
         mega->log(is_loose_piece(pull.last) ? "the building piece stopped floating" : "the floating building piece is gone");
         pull.last = NULL;
     }
@@ -3979,10 +3981,11 @@ static void pull_pieces(BYTE *player, float seconds)
 #define SHATTER          0x740630       /* cdecl(place, 1): cuts the building there into pieces, like when he dashes through it */
 #define LOOSE_BREAKS     0x104          /* in the loose part: breaks up when it lands hard. The game marks its own chunks with it */
 #define THROW_SPEED      300.0f
+#define FULL_CRASH       100.0f         /* m/s; slower than this does less */
 #define CRASHES          3              /* one throw can hit this often */
 #define CRASH_GAP        0.3f           /* seconds between them at least */
 #define LOOK_EVERY       0.06f          /* seconds; from one frame to the next the speed jumps about */
-static struct { BYTE *piece; float at[3], speed[3], size, seconds, since, quiet; int flying, hits; } thrown[8];
+static struct { BYTE *piece; float at[3], speed[3], size, seconds, since, quiet; int flying, hits, dropped; } thrown[8];
 static unsigned next_thrown;
 
 static void forget_throw(BYTE *piece)
@@ -3996,14 +3999,14 @@ static BYTE *game_launch(BYTE *object, const float *velocity, const float *spin,
     return ((BYTE *(__cdecl *)(BYTE *, const float *, const float *, float, int, float))AT(LAUNCH))(object, velocity, spin, time, hard, more);
 }
 /* The same as the modding function Explode, and then CutBuildingInPieces for the building it hit. */
-static void game_crash(const float *ball, const float *inside)
+static void game_crash(const float *ball, const float *inside, float strength)
 {
     static const float none[3];
-    ((void (__cdecl *)(const char *, const float *, float, float, int, const float *))AT(DAMAGE))("Villain Sandbox", ball, 1, 1, 0, none);
-    ((void (__cdecl *)(const float *, int))AT(SHATTER))(inside, 1);
+    ((void (__cdecl *)(const char *, const float *, float, float, int, const float *))AT(DAMAGE))("Villain Sandbox", ball, strength, 1, 0, none);
+    if (inside) ((void (__cdecl *)(const float *, int))AT(SHATTER))(inside, 1);
 }
 static BYTE *(*do_launch)(BYTE *, const float *, const float *, float, int, float) = game_launch;
-static void (*do_crash)(const float *, const float *) = game_crash;
+static void (*do_crash)(const float *, const float *, float) = game_crash;
 
 static BYTE *__attribute__((cdecl, force_align_arg_pointer)) my_launch(BYTE *object, const float *velocity, const float *spin, float time, int hard, float more)
 {
@@ -4025,6 +4028,22 @@ static BYTE *__attribute__((cdecl, force_align_arg_pointer)) my_launch(BYTE *obj
     next_thrown++;
     mega->log("threw a building piece, %.0f m big, %.0f m/s (the game's own %.0f)", size, THROW_SPEED, speed);
     return part;
+}
+
+/* A piece that he pulled and let go of does damage where it lands as well. */
+static void follow_dropped(BYTE *piece)
+{
+    unsigned i;
+    const float *box;
+    int k;
+    for (i = 0; i < COUNT(thrown); i++) if (thrown[i].piece == piece) return;       /* he threw it */
+    i = next_thrown++ % COUNT(thrown);
+    memset(&thrown[i], 0, sizeof thrown[i]);
+    box = box_of(piece);
+    for (k = 0; k < 3; k++) thrown[i].size = fmaxf(thrown[i].size, box[k + 3] - box[k]);
+    memcpy(thrown[i].at, place_of(piece), sizeof thrown[i].at);
+    thrown[i].piece = piece;
+    thrown[i].dropped = 1;
 }
 
 static void follow_thrown(float seconds)
@@ -4049,16 +4068,16 @@ static void follow_thrown(float seconds)
             change += (speed[k] - thrown[i].speed[k]) * (speed[k] - thrown[i].speed[k]);
         }
         was = sqrtf(was); now = sqrtf(now); change = sqrtf(change);
-        if (!thrown[i].flying) thrown[i].flying = now > THROW_SPEED / 3;
-        else if (was > 40 && now < THROW_SPEED * 3 && change > was / 2 && thrown[i].quiet <= 0) {
-            float reach = thrown[i].size / 2, on = gone ? reach + was * thrown[i].since : reach;
+        if (!thrown[i].flying) thrown[i].flying = now > (thrown[i].dropped ? 15 : THROW_SPEED / 3);
+        else if (was > (thrown[i].dropped ? 15 : 40) && now < THROW_SPEED * 3 && change > was / 2 && thrown[i].quiet <= 0) {
+            float strength = fminf(was / FULL_CRASH, 1), reach = thrown[i].size / 2, on = gone ? reach + was * thrown[i].since : reach;
             for (k = 0; k < 3; k++) {
                 ball[k] = at[k] + thrown[i].speed[k] / was * on;
                 inside[k] = ball[k] + thrown[i].speed[k] / was * 5;     /* a little past the wall */
             }
-            ball[3] = fminf(fmaxf(reach + 10, 25), 60);
-            mega->log("the thrown piece %s after %.1f s, from %.0f to %.0f m/s: a crash %.0f m wide", gone ? "broke" : "hit something", thrown[i].seconds, was, now, ball[3] * 2);
-            do_crash(ball, inside);
+            ball[3] = fminf(fmaxf((reach + 10) * (0.5f + strength / 2), thrown[i].dropped ? 10 : 25), 60);
+            mega->log("the %s piece %s after %.1f s, from %.0f to %.0f m/s: a crash %.0f m wide, strength %.2f", thrown[i].dropped ? "dropped" : "thrown", gone ? "broke" : "hit something", thrown[i].seconds, was, now, ball[3] * 2, strength);
+            do_crash(ball, was > 30 ? inside : NULL, strength);
             thrown[i].hits++;
             thrown[i].quiet = CRASH_GAP;
         }

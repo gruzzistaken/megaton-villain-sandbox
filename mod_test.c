@@ -216,7 +216,7 @@ static void test_galaxy(void)
 
 /* travelling away from scenes that aren't on the map, and a trip that never ends */
 static int lifts; static BYTE*lifted_piece; static float lifted_to[3]; static void fake_lift(BYTE*p,const float*to){ lifts++; lifted_piece=p; memcpy(lifted_to,to,12); }
-static int crashes,launches; static float ball_was[4],launched[3]; static void fake_crash(const float*b,const float*n){ CHECK(fabsf(sqrtf((n[0]-b[0])*(n[0]-b[0])+(n[1]-b[1])*(n[1]-b[1])+(n[2]-b[2])*(n[2]-b[2]))-5)<.1f); memcpy(ball_was,b,16); crashes++; }
+static int crashes,launches; static float ball_was[4],launched[3]; static float strong; static int cut_too; static void fake_crash(const float*b,const float*n,float g){ strong=g; cut_too=n!=NULL; if(n) CHECK(fabsf(sqrtf((n[0]-b[0])*(n[0]-b[0])+(n[1]-b[1])*(n[1]-b[1])+(n[2]-b[2])*(n[2]-b[2]))-5)<.1f); memcpy(ball_was,b,16); crashes++; }
 static int hards; static BYTE*fake_launch(BYTE*o,const float*v,const float*s,float t,int h,float m){ (void)s;(void)m; CHECK(t==30); memcpy(launched,v,12); launches++; hards+=h; return part_of(o,PART_LOOSE); }
 static int finds,glows; static float drawn[8]; static void __thiscall fake_arrow(BYTE*p,void*c,const float*a,const float*b,const float*w,float x,float y,const float*z){ (void)p;(void)c;(void)w;(void)z; memcpy(drawn,a,12); memcpy(drawn+3,b,12); drawn[6]=x; drawn[7]=y; }
 static void fake_glow(BYTE*a,int z){ CHECK(a!=NULL); (void)z; glows++; }
@@ -258,6 +258,10 @@ static void test_lift(void)
       my_launch(o,v,z,30,0,0); for(f=0;f<20;f++){ at[0]+=5; follow_thrown(1/60.f); } o[0x1c]=8; follow_thrown(1/60.f); CHECK(crashes==2); o[0x1c]=0; follow_thrown(1/60.f); CHECK(crashes==2);    /* it broke */
       my_launch(o,v,z,30,0,0); for(f=0;f<20;f++){ at[0]+=5; follow_thrown(1/60.f); } at[0]+=9000; for(f=0;f<5;f++){ at[0]+=5; follow_thrown(1/60.f); } CHECK(crashes==2);    /* the world moved */
       my_launch(o,v,z,30,0,0); for(f=0;f<200;f++){ at[0]+=5*powf(-1,f/24); follow_thrown(1/60.f); } CHECK(crashes==2+CRASHES);    /* never more than that */
+      { int c=crashes; float y=at[1],v=0; forget_throw(o); follow_dropped(o); for(f=0;f<120;f++){ v+=9.8f/60; at[1]-=v/60; follow_thrown(1/60.f); } CHECK(crashes==c);
+        for(f=0;f<9;f++) follow_thrown(1/60.f); CHECK(crashes==c+1&&strong>.1f&&strong<.25f&&!cut_too&&ball_was[1]<at[1]&&ball_was[3]>=10);          /* fell for 2 s */
+        my_launch(o,v?((const float[3]){50,0,0}):z,z,30,0,0); follow_dropped(o); for(f=0;f<20;f++){ at[0]+=5; follow_thrown(1/60.f); } for(f=0;f<9;f++) follow_thrown(1/60.f); CHECK(crashes==c+2&&strong==1&&cut_too);
+        forget_throw(o); at[1]=y; }
       at[0]=x; CHECK(AT(THROWS)[0]==0xe8&&AT(LAUNCH)[0]==0xa1&&AT(DAMAGE)[0]==0x83&&AT(SHATTER)[0]==0x55); do_launch=game_launch; do_crash=game_crash; }
     CHECK(AT(FINDS_CARS)[0]==0xe8); stop_pulling(); CHECK(!pull.last); do_glow=game_glow; GLOBAL(BYTE*,PLAYER)=op; GLOBAL(BYTE*,CAMERA)=oc; GLOBAL(BYTE,FREE_MODE)=of; *(BYTE***)(pc[0]+0x20)=with; }
   do_lift=game_lift; GLOBAL(BYTE*,CURRENT_SCENE)=was; GLOBAL(int,TYPE_LIFT_SPOT)=a; GLOBAL(int,TYPE_PIECE)=b; GLOBAL(int,PART_LOOSE)=c; GLOBAL(int,PART_LIFTED)=d;
