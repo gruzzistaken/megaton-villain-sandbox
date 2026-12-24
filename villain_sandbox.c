@@ -4499,7 +4499,7 @@ static Smoke smokes[SMOKES];
 #define SLICE_EDGE       10.0f
 #define SLICE_REACH      25.0f
 #define SLICE_SMOKE      15.0f          /* as much smoke as from a hole with this radius */
-static struct { float ball[4], hole, wait; } hits[32];
+static struct { float ball[4], hole, wait; unsigned building; } hits[32];       /* a building's number, or 0 for any */
 static float smoke_delay = 0.3f;        /* seconds: right after a cut the game is still changing the building, and lists nothing there */
 static int hit_count, next_smoke, look_smoke;
 static float smoke_wait;
@@ -4709,7 +4709,7 @@ static float smoke_chance = 0.5f;       /* not every damaged spot smokes */
 
 static int has_building(const float *middle, float radius, unsigned building)
 {
-    unsigned found[32];
+    unsigned found[64];
     float ball[4];
     int i, n;
     memcpy(ball, middle, 12);
@@ -4724,7 +4724,7 @@ static void close_in(float *ball, unsigned building)
 {
     static const float ways[][3] = {{0, -.5f, 0}, {0, 0, 0}, {.6f, 0, 0}, {-.6f, 0, 0}, {0, 0, .6f}, {0, 0, -.6f}, {0, .6f, 0}};
     int round, i, k;
-    for (round = 0; round < 3 && ball[3] > 2.5f; round++) {
+    for (round = 0; round < 5 && ball[3] > 2.5f; round++) {
         for (i = 0; i < COUNT(ways); i++) {
             float at[3];
             for (k = 0; k < 3; k++) at[k] = ball[k] + ways[i][k] * ball[3];
@@ -4772,6 +4772,20 @@ static int smoke_from(const float *ball, float hole)
     return made;
 }
 
+/* He flew through this building. A house is gone then, but from a bigger one the nearest part smokes. */
+static void smoke_from_tunnel(const float *at, unsigned building, float hole)
+{
+    static const float wide[] = {1.4f, 2, 3, 4.5f};
+    float ball[4];
+    int i;
+    memcpy(ball, at, 12);
+    for (i = 0; i < COUNT(wide); i++) if (has_building(at, ball[3] = hole * wide[i], building)) break;
+    if (i == COUNT(wide)) { mega->log("nothing is left of building %u after he flew through", building); return; }
+    if (luck(0, 1) >= smoke_chance) { mega->log("no smoke from building %u this time", building); return; }
+    close_in(ball, building);
+    if (add_smoke(ball, ball[3] * 1.3f + 1, building, hole)) mega->log("smoke from building %u, at %.0f %.0f %.0f, %.0f m from where he flew through", building, ball[0], ball[1], ball[2], apart(ball, at));
+}
+
 static void run_smoke(const float *player_at, float seconds)
 {
     unsigned found[32];
@@ -4781,10 +4795,12 @@ static void run_smoke(const float *player_at, float seconds)
     for (i = 0; i < hit_count; i++) hits[i].wait -= seconds;
     if (hit_count && hits[0].wait <= 0) {
         float hole = hits[0].hole;
+        unsigned building = hits[0].building;
         memcpy(ball, hits[0].ball, sizeof ball);
         hit_count--;
         memmove(hits, hits + 1, hit_count * sizeof hits[0]);
-        if (!smoke_from(ball, hole) && ball[3] == SLICE_EDGE) { ball[3] = SLICE_REACH; smoke_from(ball, hole); }
+        if (building) smoke_from_tunnel(ball, building, hole);
+        else if (!smoke_from(ball, hole) && ball[3] == SLICE_EDGE) { ball[3] = SLICE_REACH; smoke_from(ball, hole); }
     }
     smoke_wait += seconds;
     if (smoke_wait < SMOKE_LOOKS) return;
@@ -4811,17 +4827,22 @@ static void forget_smoke(void)
     stop_wind();
 }
 
-static void note_hit(const float *at, float radius, float hole)
+static void note_hit_on(const float *at, float radius, float hole, unsigned building)
 {
     int i;
     if (!was_playing) return;
-    for (i = 0; i < hit_count; i++) if (hits[i].ball[3] == radius && apart(hits[i].ball, at) < radius) return;
+    for (i = 0; i < hit_count; i++) {
+        if (hits[i].building != building) continue;
+        if (building || (hits[i].ball[3] == radius && apart(hits[i].ball, at) < radius)) return;
+    }
     if (hit_count == COUNT(hits)) { hit_count--; memmove(hits, hits + 1, hit_count * sizeof hits[0]); }
     memcpy(hits[hit_count].ball, at, 12);
     hits[hit_count].ball[3] = radius;
+    hits[hit_count].building = building;
     hits[hit_count].wait = smoke_delay;
     hits[hit_count++].hole = hole;
 }
+static void note_hit(const float *at, float radius, float hole) { note_hit_on(at, radius, hole, 0); }
 
 static char (__cdecl *real_cut)(const float *, float *, int);
 static char __cdecl my_cut(const float *ball, float *strength, int flags)
@@ -4884,26 +4905,35 @@ static void (*do_break_line)(const float *) = game_break_line;
 #define TOUCHES_SCENE    0x4c9130       /* cdecl, 12 values: place *, way *, ... */
 #define TOUCHES_MESH     0x4beee0       /* the same */
 #define TOUCHES_OBJECT   0x4bf730       /* the same, and [10] is in the object at 0x144 */
-#define THROUGH_FOR      0.6f           /* seconds after the last hole */
+#define THROUGH_FOR      0.6f           /* seconds after the last hole, or as long as a building is near */
 static int change_call(DWORD where, DWORD from, void *to);
 typedef struct { DWORD v[12]; } Touch;
 typedef int (__cdecl *TouchFn)(Touch);
 static TouchFn real_touch[3];
-static int bumps;
+static int bumps, touches, turns;
 
 static int touch(int which, Touch t)
 {
-    float *at = (float *)t.v[0], *way = (float *)t.v[1], before[6], push[3], size;
+    float *at = (float *)t.v[0], *way = (float *)t.v[1], before[6], push[3], ball[4], size;
+    const char *why = NULL;
+    unsigned found[8];
     int i, hit;
     memcpy(before, at, 12);
     memcpy(before + 3, way, 12);
     hit = real_touch[which](t) & 0xff;
-    if (!hit || !tunnels || flight.known < 2 || flight.since > THROUGH_FOR || !was_playing) return hit;
+    if (!hit || flight.known < 2 || !was_playing) return hit;
     if (sqrtf(dot(flight.speed, flight.speed)) < FAST * 0.7f) return hit;
-    if (which == 2 && *(int *)(t.v[10] - 0x144 + 0x14) == GLOBAL(int, TYPE_UFO)) return hit;
     for (i = 0; i < 3; i++) push[i] = at[i] - before[i] + way[i] - before[3 + i];
     size = sqrtf(dot(push, push));
-    if (push[1] > size * 0.7f) return hit;
+    memcpy(ball, before, 12);
+    ball[3] = TUNNEL;
+    if (which == 2 && *(int *)(t.v[10] - 0x144 + 0x14) == GLOBAL(int, TYPE_UFO)) why = "an enemy";
+    else if (push[1] > size * 0.7f) why = "the ground";
+    else if ((!tunnels || flight.since > THROUGH_FOR) && !do_buildings(ball, found, COUNT(found))) why = "no building near";
+    if (why) {
+        if (touches++ < 100) mega->log("he touched something (%s), it pushed %.2f %.2f %.2f", why, push[0], push[1], push[2]);
+        return hit;
+    }
     memcpy(at, before, 12);
     memcpy(way, before + 3, 12);
     if (bumps++ < 100) mega->log("no bump against %s, it pushed %.2f %.2f %.2f", which == 2 ? "an object" : which ? "a model" : "a building", push[0], push[1], push[2]);
@@ -4924,9 +4954,11 @@ static void connect_touch(void)
 
 static void fly_through(const float *at, float seconds)
 {
+    static float before[3];
     float way[3], step[3], line[7], ahead, fast, along, first = -1, last = 0;
-    unsigned found[8];
-    int i;
+    float spots[8][3];
+    unsigned found[8], numbers[8];
+    int i, k, n, hit = 0;
     if (!(seconds > 0)) return;
     if (!was_playing) { flight.known = 0; return; }
     for (i = 0; i < 3; i++) {
@@ -4941,6 +4973,9 @@ static void fly_through(const float *at, float seconds)
     flight.wait -= seconds;
     flight.since += seconds;
     if (tunnels && flight.since < 1 && fast > FAST && sqrtf(dot(step, step)) < fast * 0.3f && flight.stops++ < 50) mega->log("the building stopped him, from %.0f to %.0f m/s", fast * 2, sqrtf(dot(step, step)));
+    if (sqrtf(dot(before, before)) > FAST && sqrtf(dot(step, step)) > FAST / 2 && dot(before, step) < 0.8f * sqrtf(dot(before, before) * dot(step, step)) && turns++ < 100)
+        mega->log("a sharp turn at %.0f %.0f %.0f, from %.0f %.0f %.0f to %.0f %.0f %.0f m/s", at[0], at[1], at[2], before[0], before[1], before[2], step[0], step[1], step[2]);
+    memcpy(before, step, sizeof before);
     if (fast < FAST || flight.wait > 0 || !make_unit(way)) return;
     flight.wait = TUNNEL_WAIT;
     ahead = fmaxf(fast * 0.12f, 3 * fast * seconds) + TUNNEL;
@@ -4949,7 +4984,13 @@ static void fly_through(const float *at, float seconds)
         float ball[4];
         for (i = 0; i < 3; i++) ball[i] = at[i] + way[i] * along;
         ball[3] = TUNNEL_LOOK;
-        if (!do_buildings(ball, found, COUNT(found))) continue;
+        if (!(n = do_buildings(ball, found, COUNT(found)))) continue;
+        while (n-- > 0) {
+            for (k = 0; k < hit && numbers[k] != found[n]; k++) {}
+            if (k < hit || hit == COUNT(numbers)) continue;
+            numbers[hit] = found[n];
+            memcpy(spots[hit++], ball, sizeof spots[0]);
+        }
         if (first < 0) first = along;
         last = along;
     }
@@ -4967,8 +5008,7 @@ static void fly_through(const float *at, float seconds)
     } else do_break_line(line);
     memcpy(flight.broke, line, sizeof flight.broke);
     flight.since = 0;
-    note_hit(line, TUNNEL, TUNNEL);
-    if (last > first) note_hit(line + 3, TUNNEL, TUNNEL);
+    for (i = 0; i < hit; i++) note_hit_on(spots[i], TUNNEL, TUNNEL, numbers[i]);
 }
 
 static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *player, void *unused, float seconds)
