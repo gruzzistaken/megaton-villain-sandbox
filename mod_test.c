@@ -267,10 +267,10 @@ static void test_lift(void)
         CHECK(is_there(car,177,1)&&!is_there(car,-1,1)&&!is_there(pl,177,1));
         my_launch(car,fast,z,30,0,0); CHECK(launches==l+1&&launched[0]==300&&hards==hh);                       /* as fast as a piece */
         { int ty=GLOBAL(int,TYPE_BOMB); GLOBAL(int,TYPE_BOMB)=177; forget_throw(car); my_launch(car,fast,z,30,0,0); CHECK(launched[0]==50); for(f=0;f<8;f++) CHECK(thrown[f].piece!=car); GLOBAL(int,TYPE_BOMB)=ty; my_launch(car,fast,z,30,0,0); }
-        for(f=0;f<20;f++){ spot[0]+=5; follow_thrown(1/60.f); } CHECK(crashes==c); one.count=0; follow_thrown(1/60.f); CHECK(crashes==c+1&&strong==1&&cut_too&&ball_was[3]==25); one.count=1;     /* it blew up */
+        for(f=0;f<20;f++){ spot[0]+=5; follow_thrown(1/60.f); } CHECK(crashes==c); one.count=0; follow_thrown(1/60.f); CHECK(crashes==c+1&&strong==.5f&&!cut_too&&ball_was[3]==10); one.count=1;     /* it blew up */
         my_launch(car,fast,z,30,0,0); for(f=0;f<200;f++){ spot[0]+=5*powf(-1,f/24); follow_thrown(1/60.f); } CHECK(crashes==c+2);           /* one crash a car */
         *(BYTE**)(pl+HELD_CAR)=car; watch_held_car(pl); for(f=0;f<30;f++) follow_thrown(1/60.f); *(BYTE**)(pl+HELD_CAR)=NULL; watch_held_car(pl);
-        for(f=0;f<60;f++){ spot[1]-=.8f; follow_thrown(1/60.f); } CHECK(crashes==c+2); for(f=0;f<9;f++) follow_thrown(1/60.f); CHECK(crashes==c+3&&strong>.4f&&strong<.55f);      /* let go of */
+        for(f=0;f<60;f++){ spot[1]-=.8f; follow_thrown(1/60.f); } CHECK(crashes==c+2); for(f=0;f<9;f++) follow_thrown(1/60.f); CHECK(crashes==c+3&&strong>.2f&&strong<.28f&&!cut_too);      /* let go of */
         *(BYTE**)(pl+HELD_CAR)=car; watch_held_car(pl); one.count=0; *(BYTE**)(pl+HELD_CAR)=NULL; watch_held_car(pl); for(f=0;f<30;f++) follow_thrown(1/60.f); CHECK(crashes==c+3); one.count=1;
         forget_throw(car); my_launch(car,fast,z,30,0,0); for(f=0;f<1790;f++){ spot[0]+=1.5f; if(f<60) spot[0]+=3; follow_thrown(1/60.f); } one.count=0; c=crashes; for(f=0;f<9;f++) follow_thrown(1/60.f); CHECK(crashes==c); one.count=1;     /* its time was up */
         forget_throw(car); follow_dropped(car,1); for(f=0;f<8;f++){ spot[0]+=.7f; follow_thrown(1/60.f); } for(f=0;f<60;f++) follow_thrown(1/60.f); CHECK(crashes==c);          /* only stopped floating */

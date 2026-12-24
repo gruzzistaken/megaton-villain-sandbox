@@ -3994,6 +3994,8 @@ static void pull_pieces(BYTE *player, float seconds)
 #define FULL_CRASH       100.0f         /* m/s; slower than this does less */
 #define THROW_LASTS      29.5f          /* seconds; the game takes a thrown thing away after 30, wherever it is */
 #define DROP_STARTS      0.3f           /* seconds; the way it still moved while it floated doesn't count */
+#define CAR_CRASH        10.0f          /* a car makes a small hole, at most this far, */
+#define CAR_STRENGTH     0.5f           /* half as strong, and doesn't cut up the building */
 #define HELD_CAR         0x854          /* in the player: what the game's own pull holds */
 #define OBJECT_TYPE      0x14
 #define TYPE_FAST_THROW  0xa88d10       /* always thrown at 300, like some of TYPE_BOMB. The mod leaves both alone */
@@ -4166,8 +4168,9 @@ static void follow_thrown(float seconds)
                 inside[k] = ball[k] + thrown[i].speed[k] / was * 5;     /* a little past the wall */
             }
             ball[3] = fminf(fmaxf((reach + 10) * (0.5f + strength / 2), thrown[i].dropped ? 10 : 25), 60);
+            if (thrown[i].car) { ball[3] = CAR_CRASH * (0.5f + strength / 2); strength *= CAR_STRENGTH; }
             mega->log("the %s %s %s after %.1f s, from %.0f to %.0f m/s: a crash %.0f m wide, strength %.2f", thrown[i].dropped ? "dropped" : "thrown", thrown[i].car ? "car" : "piece", gone ? "broke" : "hit something", thrown[i].seconds, was, now, ball[3] * 2, strength);
-            do_crash(ball, was > 30 ? inside : NULL, strength);
+            do_crash(ball, was > 30 && !thrown[i].car ? inside : NULL, strength);
             thrown[i].hits++;
             thrown[i].quiet = CRASH_GAP;
         }
