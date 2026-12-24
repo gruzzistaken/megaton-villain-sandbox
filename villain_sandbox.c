@@ -1696,7 +1696,7 @@ static void wave(const float *q, float times_over, float strength, float *add)
 {
     int cell[3], i, x, y, z;
     float in[3];
-    for (i = 0; i < 3; i++) { float v = q[i] * times_over; cell[i] = (int)floorf(v); v -= cell[i]; in[i] = v * v * (3 - 2 * v); }
+    for (i = 0; i < 3; i++) { float v = q[i] * times_over; cell[i] = (int)v; if (v < cell[i]) cell[i]--; v -= cell[i]; in[i] = v * v * (3 - 2 * v); }
     for (x = 0; x < 2; x++) for (y = 0; y < 2; y++) for (z = 0; z < 2; z++) {
         float part = strength * (x ? in[0] : 1 - in[0]) * (y ? in[1] : 1 - in[1]) * (z ? in[2] : 1 - in[2]);
         for (i = 0; i < 3; i++) add[i] += part * grain(cell[0] + x, cell[1] + y, cell[2] + z, i);
@@ -1706,8 +1706,8 @@ static void bend_by(const float *q, float *add)
 {
     add[0] = add[1] = add[2] = 0;
     wave(q, 2.6f, 0.075f, add);
-    wave(q, 7, 0.026f, add);
-    wave(q, 17, 0.009f, add);
+    wave(q, 7, 0.030f, add);
+    wave(q, 17, 0.013f, add);
 }
 /* From the bent copy to the real planet. The ground stays exactly where it is. */
 static void bend(const float *q, float *at)
@@ -1798,6 +1798,30 @@ static int clip_to_chunk(Corner *shape, int sides, const Plan *plan, int a, int 
     for (k = 0; sides && k < plan->chunks; k++) if (k != a && k != b) sides = clip(shape, sides, plan->centre[a], plan->centre[k]);
     return sides;
 }
+/* The sides of chunk a, and 0 when a small triangle is surely outside one of them. Most are, and this is quicker than cutting them. */
+typedef struct { int count; float way[CHUNKS][3], limit[CHUNKS]; } Sides;
+static void sides_of(const Plan *plan, int a, int b, Sides *to)
+{
+    const float *mine = plan->centre[a];
+    int i, k;
+    for (to->count = k = 0; k < plan->chunks; k++) {
+        const float *other = plan->centre[k];
+        if (k == a || k == b) continue;
+        for (i = 0; i < 3; i++) to->way[to->count][i] = other[i] - mine[i];
+        to->limit[to->count++] = (dot(other, other) - dot(mine, mine)) / 2;
+    }
+}
+static int near_chunk(const Corner *t, const Sides *s)
+{
+    int k;
+    for (k = 0; k < s->count; k++) {
+        const float *w = s->way[k];
+        float limit = s->limit[k];
+        if (t[0].q[0] * w[0] + t[0].q[1] * w[1] + t[0].q[2] * w[2] > limit && t[1].q[0] * w[0] + t[1].q[1] * w[1] + t[1].q[2] * w[2] > limit &&
+            t[2].q[0] * w[0] + t[2].q[1] * w[1] + t[2].q[2] * w[2] > limit) return 0;
+    }
+    return 1;
+}
 static int clip_to_piece(Corner *shape, int sides, const Plan *plan, int chunk, int a, int b)
 {
     int k;
@@ -1810,7 +1834,46 @@ static int nearest_piece(const float *q, const Plan *plan)
     return first + nearest_centre(q, &plan->part[first], plan->first[chunk + 1] - first);
 }
 
+/* Rock doesn't break with sharp edges. Near an edge of the piece (where two of its sides meet) this moves
+ * a point inwards, in some places more than in others. It depends on the place only, so the sides still meet. */
+#define CHIP_WIDE        0.10f
+#define CHIP_DEEP        0.06f
+static void side_gap(const float *q, const float *mine, const float *other, float *gap)
+{
+    float way[3] = {other[0] - mine[0], other[1] - mine[1], other[2] - mine[2]};
+    float d = ((dot(other, other) - dot(mine, mine)) / 2 - dot(q, way)) / sqrtf(dot(way, way));
+    if (d < gap[0]) { gap[1] = gap[0]; gap[0] = d; }
+    else if (d < gap[1]) gap[1] = d;
+}
+static void chip(const float *q, const Plan *plan, int piece, float *at)
+{
+    float gap[2] = {1 - sqrtf(dot(q, q)), 9}, add[3] = {0}, in[3], much, edge;       /* the two nearest sides */
+    int chunk = 0, k;
+    while (plan->first[chunk + 1] <= piece) chunk++;
+    for (k = 0; k < plan->chunks; k++) if (k != chunk) side_gap(q, plan->centre[chunk], plan->centre[k], gap);
+    for (k = plan->first[chunk]; k < plan->first[chunk + 1]; k++) if (k != piece) side_gap(q, plan->part[piece], plan->part[k], gap);
+    if (gap[1] >= CHIP_WIDE) return;
+    edge = gap[1] > 0 ? 1 - gap[1] / CHIP_WIDE : 1;
+    wave(q, 9, 0.6f, add);
+    wave(q, 23, 0.5f, add);
+    much = 0.4f + add[0];
+    much = CHIP_DEEP * edge * edge * (much < 0.08f ? 0.08f : much > 1 ? 1 : much);
+    for (k = 0; k < 3; k++) in[k] = plan->part[piece][k] - q[k];
+    if (make_unit(in)) for (k = 0; k < 3; k++) at[k] += in[k] * much;
+}
+
 /* The ground: whole triangles go to the piece they're in, the ones on a crack get cut. */
+static int put_ground(Chunkful *into, int piece, unsigned part, float size, const Plan *plan, const Corner *a, const Corner *b, const Corner *c)
+{
+    Corner three[3] = {*a, *b, *c};
+    int i, k;
+    for (i = 0; i < 3; i++) {
+        float move[3] = {0};
+        chip(three[i].q, plan, piece, move);
+        for (k = 0; k < 3; k++) three[i].at[k] += move[k] * size;
+    }
+    return put_triangle(&into[piece].ground[part], &three[0], &three[1], &three[2]);
+}
 static int share_ground(const Ball *ball, float size, const Plan *plan, Chunkful *into)
 {
     float (*q)[3] = malloc(ball->count * sizeof *q);
@@ -1836,14 +1899,14 @@ static int share_ground(const Ball *ball, float size, const Plan *plan, Chunkful
         }
         if (!ok) break;
         n = in[whole[0].from];
-        if (in[whole[1].from] == n && in[whole[2].from] == n) { ok = put_triangle(&into[n].ground[part], &whole[0], &whole[1], &whole[2]); continue; }
+        if (in[whole[1].from] == n && in[whole[2].from] == n) { ok = put_ground(into, n, part, size, plan, &whole[0], &whole[1], &whole[2]); continue; }
         for (a = 0; ok && a < plan->chunks; a++) {
             memcpy(most_of, whole, sizeof whole);
             if (!(most = clip_to_chunk(most_of, 3, plan, a, a))) continue;
             for (n = plan->first[a]; ok && n < plan->first[a + 1]; n++) {
                 memcpy(shape, most_of, most * sizeof *shape);
                 sides = clip_to_piece(shape, most, plan, a, n, n);
-                for (k = 2; ok && k < sides; k++) ok = put_triangle(&into[n].ground[part], &shape[0], &shape[k - 1], &shape[k]);
+                for (k = 2; ok && k < sides; k++) ok = put_ground(into, n, part, size, plan, &shape[0], &shape[k - 1], &shape[k]);
             }
         }
     }
@@ -1853,7 +1916,7 @@ static int share_ground(const Ball *ball, float size, const Plan *plan, Chunkful
 }
 
 /* A corner of a broken face: where it really is, which way the rock faces there, and its spot on the rock picture. */
-static void finish_corner(Corner *c, float size, const float *right, const float *up, const float *way)
+static void work_out_corner(Corner *c, float size, const Plan *plan, int piece, const float *right, const float *up, const float *way)
 {
     float beside[3], above[3], a[3], b[3];
     int i;
@@ -1861,6 +1924,9 @@ static void finish_corner(Corner *c, float size, const float *right, const float
     for (i = 0; i < 3; i++) { beside[i] = c->q[i] + right[i] * 0.012f; above[i] = c->q[i] + up[i] * 0.012f; }
     bend(beside, a);
     bend(above, b);
+    chip(c->q, plan, piece, c->at);
+    chip(beside, plan, piece, a);
+    chip(above, plan, piece, b);
     for (i = 0; i < 3; i++) { a[i] -= c->at[i]; b[i] -= c->at[i]; }
     for (i = 0; i < 3; i++) c->face[i] = a[(i + 1) % 3] * b[(i + 2) % 3] - a[(i + 2) % 3] * b[(i + 1) % 3];
     if (!make_unit(c->face)) memcpy(c->face, way, sizeof c->face);
@@ -1872,6 +1938,23 @@ static void finish_corner(Corner *c, float size, const float *right, const float
     c->from = 0;
     for (i = 0; i < 3; i++) c->at[i] *= size;
 }
+/* Triangles next to each other share their corners, so most have been worked out already. */
+static struct Known { float q[3], way[3]; int piece; Corner corner; } known[4096];
+static void finish_corner(Corner *c, float size, const Plan *plan, int piece, const float *right, const float *up, const float *way)
+{
+    DWORD bits[3], h;
+    struct Known *k;
+    memcpy(bits, c->q, sizeof bits);
+    h = (bits[0] * 374761393u ^ bits[1] * 668265263u ^ bits[2] * 1274126177u) + piece * 2654435761u;
+    k = &known[(h ^ h >> 15) & 4095];
+    if (k->piece != piece + 1 || memcmp(k->q, c->q, sizeof k->q) || memcmp(k->way, way, sizeof k->way)) {
+        memcpy(k->q, c->q, sizeof k->q);
+        memcpy(k->way, way, sizeof k->way);
+        k->piece = piece + 1;
+        work_out_corner(c, size, plan, piece, right, up, way);
+        k->corner = *c;
+    } else *c = k->corner;
+}
 
 /* How hot the rock is, from how far out it is: glowing veins nearly up to the ground, and hot all over near the middle. */
 static float vein_heat(float deep) { float heat = (0.93f - deep) / 0.55f; return heat < 0 ? 0 : heat > 1 ? 1 : heat; }
@@ -1879,11 +1962,12 @@ static float ember_heat(float deep) { float heat = (0.66f - deep) / 0.5f; return
 
 typedef struct { float size, way[3], right[3], up[3]; } Sheet;
 /* One flat shape of a broken face, for the piece in front of it or the one behind it. */
-static int put_face(const Sheet *sheet, Corner *shape, int sides, int behind, Chunkful *into)
+static int put_face(const Sheet *sheet, Corner *shape, int sides, int behind, const Plan *plan, int piece, Chunkful *all)
 {
+    Chunkful *into = &all[piece];
     int i, j, k, ok = 1;
     for (i = 0; i < sides; i++) {
-        finish_corner(&shape[i], sheet->size, sheet->right, sheet->up, sheet->way);
+        finish_corner(&shape[i], sheet->size, plan, piece, sheet->right, sheet->up, sheet->way);
         if (behind) for (j = 0; j < 3; j++) shape[i].face[j] *= -1;
     }
     for (k = 2; ok && k < sides; k++) {
@@ -1898,12 +1982,14 @@ static int put_face(const Sheet *sheet, Corner *shape, int sides, int behind, Ch
 
 /* The broken faces between chunks a and b: a round sheet through the planet, cut down to where both of them meet.
  * Or, when a and b are the same, between the pieces pa and pb of that chunk. */
-#define RINGS            14
-#define SPOKES           44
+#define RINGS            25
+#define SPOKES           120
 static int share_face(float size, const Plan *plan, int a, int b, int pa, int pb, Chunkful *into)
 {
     const float *front = a == b ? plan->part[pa] : plan->centre[a], *back = a == b ? plan->part[pb] : plan->centre[b];
     Sheet sheet;
+    Sides limits;
+    float round[SPOKES][2];
     float *way = sheet.way, *right = sheet.right, *up = sheet.up, out, wide, len = 0;
     int i, j, k, ring, spoke, half, sides, ok = 1;
     sheet.size = size;
@@ -1917,25 +2003,27 @@ static int share_face(float size, const Plan *plan, int a, int b, int pa, int pb
     for (i = 0; i < 3; i++) up[i] = (i == k) - way[i] * way[k];
     make_unit(up);
     for (i = 0; i < 3; i++) right[i] = up[(i + 1) % 3] * way[(i + 2) % 3] - up[(i + 2) % 3] * way[(i + 1) % 3];
+    sides_of(plan, a, b, &limits);
+    for (spoke = 0; spoke < SPOKES; spoke++) { round[spoke][0] = cosf(6.2831853f * spoke / SPOKES); round[spoke][1] = sinf(6.2831853f * spoke / SPOKES); }
     for (ring = 0; ok && ring < RINGS; ring++) for (spoke = 0; ok && spoke < SPOKES; spoke++) for (half = 0; ok && half < 2; half++) {
         static const char ring_of[2][3] = {{0, 1, 1}, {0, 1, 0}}, spoke_of[2][3] = {{0, 0, 1}, {0, 1, 1}};
         Corner shape[MAX_SIDES], part[MAX_SIDES];
         if (!ring && half) continue;
         memset(shape, 0, 3 * sizeof *shape);
         for (i = 0; i < 3; i++) {
-            float r = wide * (ring + ring_of[half][i]) / RINGS, turn = 6.2831853f * ((spoke + spoke_of[half][i]) % SPOKES) / SPOKES;
-            for (j = 0; j < 3; j++) shape[i].q[j] = way[j] * out + (right[j] * cosf(turn) + up[j] * sinf(turn)) * r;
+            float r = wide * (ring + ring_of[half][i]) / RINGS, *turn = round[(spoke + spoke_of[half][i]) % SPOKES];
+            for (j = 0; j < 3; j++) shape[i].q[j] = way[j] * out + (right[j] * turn[0] + up[j] * turn[1]) * r;
         }
-        if (!(sides = clip_to_chunk(shape, 3, plan, a, b))) continue;
+        if (!near_chunk(shape, &limits) || !(sides = clip_to_chunk(shape, 3, plan, a, b))) continue;
         if (a == b) {
             if (!(sides = clip_to_piece(shape, sides, plan, a, pa, pb))) continue;
             memcpy(part, shape, sides * sizeof *part);
-            ok = put_face(&sheet, part, sides, 0, &into[pa]) && put_face(&sheet, shape, sides, 1, &into[pb]);
+            ok = put_face(&sheet, part, sides, 0, plan, pa, into) && put_face(&sheet, shape, sides, 1, plan, pb, into);
             continue;
         }
         for (j = 0; j < 2; j++) for (k = plan->first[j ? b : a]; ok && k < plan->first[(j ? b : a) + 1]; k++) {
             memcpy(part, shape, sides * sizeof *part);
-            ok = put_face(&sheet, part, clip_to_piece(part, sides, plan, j ? b : a, k, k), j, &into[k]);
+            ok = put_face(&sheet, part, clip_to_piece(part, sides, plan, j ? b : a, k, k), j, plan, k, into);
         }
     }
     return ok;
@@ -2010,6 +2098,7 @@ static int cut_ball(const Ball *ball, float size, Plan *plan, Chunkful *into)
 {
     int i, j, ok, count;
     bend_seed = rand() * 32768u + rand();
+    memset(known, 0, sizeof known);
     make_plan(plan);
     count = plan->first[CHUNKS];
     memset(into, 0, count * sizeof *into);
