@@ -1702,12 +1702,19 @@ static void wave(const float *q, float times_over, float strength, float *add)
         for (i = 0; i < 3; i++) add[i] += part * grain(cell[0] + x, cell[1] + y, cell[2] + z, i);
     }
 }
+/* 0 at the ground, where the breaks are clean, and 1 from a bit below it, where they're rough. */
+static float roughness(const float *q)
+{
+    float down = (0.97f - sqrtf(dot(q, q))) / 0.12f;
+    return down < 0 ? 0 : down > 1 ? 1 : down * down * (3 - 2 * down);
+}
 static void bend_by(const float *q, float *add)
 {
+    float rough = roughness(q);
     add[0] = add[1] = add[2] = 0;
     wave(q, 2.6f, 0.075f, add);
-    wave(q, 7, 0.030f, add);
-    wave(q, 17, 0.013f, add);
+    wave(q, 7, 0.026f + 0.004f * rough, add);
+    wave(q, 17, 0.009f + 0.004f * rough, add);
 }
 /* From the bent copy to the real planet. The ground stays exactly where it is. */
 static void bend(const float *q, float *at)
@@ -1834,7 +1841,7 @@ static int nearest_piece(const float *q, const Plan *plan)
     return first + nearest_centre(q, &plan->part[first], plan->first[chunk + 1] - first);
 }
 
-/* Rock doesn't break with sharp edges. Near an edge of the piece (where two of its sides meet) this moves
+/* Rock doesn't break with sharp edges. Below the ground, near an edge of the piece (where two of its sides meet), this moves
  * a point inwards, in some places more than in others. It depends on the place only, so the sides still meet. */
 #define CHIP_WIDE        0.10f
 #define CHIP_DEEP        0.06f
@@ -1847,8 +1854,9 @@ static void side_gap(const float *q, const float *mine, const float *other, floa
 }
 static void chip(const float *q, const Plan *plan, int piece, float *at)
 {
-    float gap[2] = {1 - sqrtf(dot(q, q)), 9}, add[3] = {0}, in[3], much, edge;       /* the two nearest sides */
+    float gap[2] = {1 - sqrtf(dot(q, q)), 9}, add[3] = {0}, in[3], much, edge, rough = roughness(q);       /* the two nearest sides */
     int chunk = 0, k;
+    if (rough <= 0) return;
     while (plan->first[chunk + 1] <= piece) chunk++;
     for (k = 0; k < plan->chunks; k++) if (k != chunk) side_gap(q, plan->centre[chunk], plan->centre[k], gap);
     for (k = plan->first[chunk]; k < plan->first[chunk + 1]; k++) if (k != piece) side_gap(q, plan->part[piece], plan->part[k], gap);
@@ -1857,23 +1865,12 @@ static void chip(const float *q, const Plan *plan, int piece, float *at)
     wave(q, 9, 0.6f, add);
     wave(q, 23, 0.5f, add);
     much = 0.4f + add[0];
-    much = CHIP_DEEP * edge * edge * (much < 0.08f ? 0.08f : much > 1 ? 1 : much);
+    much = CHIP_DEEP * rough * edge * edge * (much < 0.08f ? 0.08f : much > 1 ? 1 : much);
     for (k = 0; k < 3; k++) in[k] = plan->part[piece][k] - q[k];
     if (make_unit(in)) for (k = 0; k < 3; k++) at[k] += in[k] * much;
 }
 
 /* The ground: whole triangles go to the piece they're in, the ones on a crack get cut. */
-static int put_ground(Chunkful *into, int piece, unsigned part, float size, const Plan *plan, const Corner *a, const Corner *b, const Corner *c)
-{
-    Corner three[3] = {*a, *b, *c};
-    int i, k;
-    for (i = 0; i < 3; i++) {
-        float move[3] = {0};
-        chip(three[i].q, plan, piece, move);
-        for (k = 0; k < 3; k++) three[i].at[k] += move[k] * size;
-    }
-    return put_triangle(&into[piece].ground[part], &three[0], &three[1], &three[2]);
-}
 static int share_ground(const Ball *ball, float size, const Plan *plan, Chunkful *into)
 {
     float (*q)[3] = malloc(ball->count * sizeof *q);
@@ -1899,14 +1896,14 @@ static int share_ground(const Ball *ball, float size, const Plan *plan, Chunkful
         }
         if (!ok) break;
         n = in[whole[0].from];
-        if (in[whole[1].from] == n && in[whole[2].from] == n) { ok = put_ground(into, n, part, size, plan, &whole[0], &whole[1], &whole[2]); continue; }
+        if (in[whole[1].from] == n && in[whole[2].from] == n) { ok = put_triangle(&into[n].ground[part], &whole[0], &whole[1], &whole[2]); continue; }
         for (a = 0; ok && a < plan->chunks; a++) {
             memcpy(most_of, whole, sizeof whole);
             if (!(most = clip_to_chunk(most_of, 3, plan, a, a))) continue;
             for (n = plan->first[a]; ok && n < plan->first[a + 1]; n++) {
                 memcpy(shape, most_of, most * sizeof *shape);
                 sides = clip_to_piece(shape, most, plan, a, n, n);
-                for (k = 2; ok && k < sides; k++) ok = put_ground(into, n, part, size, plan, &shape[0], &shape[k - 1], &shape[k]);
+                for (k = 2; ok && k < sides; k++) ok = put_triangle(&into[n].ground[part], &shape[0], &shape[k - 1], &shape[k]);
             }
         }
     }
