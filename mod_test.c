@@ -192,6 +192,33 @@ static void test_props(void)
 static int refreshed; static void fake_refresh(BYTE*p){ (void)p; refreshed++; }
 /* the map moves and turns: what's out there keeps its place next to the planets */
 static void set_planet(BYTE*p,const float*turn,const float*at,float size){ int i,j; for(i=0;i<3;i++){ for(j=0;j<3;j++) ((float*)(p+0x70))[i*4+j]=turn[i*4+j]*size; ((float*)(p+0xa0))[i]=at[i]; } }
+/* cutting a planet in half: the two halves are closed and fill the planet, and the line decides where */
+static int splits; static float split_cut[3],split_off; static BYTE*split_planet;
+static int fake_split(BYTE*scene,BYTE*p,const float*cut,float off,const float*seen,const float*ring){ (void)seen; (void)ring; CHECK(scene&&steps==1); split_planet=p; splits++; memcpy(split_cut,cut,12); split_off=off; return 1; }
+static void test_cut(void)
+{
+    enum{R=40,S=80}; static float at[(R+1)*(S+1)*3]; static DWORD uv[(R+1)*(S+1)]; static unsigned index[R*S*6]; Ball b={0}; int r,q,k,i,kind,side; unsigned n; float t,was,off,way[3]={.48f,.6f,.64f};
+    b.at=at; b.uv=uv; b.index=index; b.count=(R+1)*(S+1); b.parts=2; for(r=0;r<=R;r++) for(q=0;q<=S;q++){ float a=3.14159265f*r/R,z=6.2831853f*(q%S)/S; n=r*(S+1)+q; at[n*3]=(r==0||r==R)?0:sinf(a)*cosf(z)*2; at[n*3+1]=cosf(a)*2; at[n*3+2]=(r==0||r==R)?0:-sinf(a)*sinf(z)*2; }
+    for(r=0;r<R;r++) for(q=0;q<S;q++){ unsigned a=r*(S+1)+q,z[6]={a,a+S+1,a+S+2,a,a+S+2,a+1}; memcpy(index+b.corners,z,sizeof z); b.corners+=6; } b.end[0]=b.corners/6*3; b.end[1]=b.corners; bend_seed=3; make_unit(way);
+    for(off=-.6f;off<.7f;off+=.3f) for(kind=0;kind<3;kind++){ double all=0; for(side=-1;side<=1;side+=2){ Heap in={0},hot={0},shell[MAX_PARTS]={{0}}; double room=0,open[3]={0},h=1+side*-off,want=3.14159265*h*h*(3-h)/3*8;
+        CHECK(make_inside(&in,&hot,2,way,off,side,kind)&&hot.count>0&&hot.count<=in.count); for(n=0;n<in.count;n++){ const Corner*z=&in.corner[n]; CHECK(z->deep>=0&&z->deep<=1&&fabsf(dot(z->at,way)-off*2)<1e-3f&&dot(z->at,z->at)<4.01f&&dot(z->face,way)*side<-.99f); }
+        if(kind==2) CHECK(cut_star(2,way,off,side,&shell[0])); else CHECK(cut_shell(&b,way,off*2,side,shell)&&shell[0].count&&shell[1].count);
+        for(k=0;k<2;k++){ for(n=0;n<shell[k].count;n++){ CHECK(side*(dot(shell[k].corner[n].at,way)-off*2)>-1e-3f&&dot(shell[k].corner[n].face,shell[k].corner[n].at)>1.9f); } heap_sum(&shell[k],&room,open); } heap_sum(&in,&room,open);
+        CHECK(fabs(room-want)<.03*want+.05); CHECK(fabs(open[0])+fabs(open[1])+fabs(open[2])<.15); all+=room; free(in.corner); free(hot.corner); free(shell[0].corner); free(shell[1].corner); } CHECK(all>33&&all<33.6); }
+    /* the halves: together at first, then smoothly apart, and the cut sides turn to the player */
+    { Prop p[2]; float m[16],one[2][3],mid[3]={5,6,7},eye[3]={5,6,30},before[2][3],faces=0; memset(p,0,sizeof p); memset(&props,0,sizeof props); memcpy(props.middle,mid,12); props.radius=3; props.split=1; for(i=0;i<16;i+=5) props.matrix[i]=3; props.matrix[15]=1; memcpy(props.matrix+12,mid,12);
+      for(i=0;i<2;i++){ float to[3]; p[i].kind=HALF; p[i].end=FOREVER; p[i].size=.375f; p[i].way[0]=i?1:-1; for(k=0;k<3;k++) to[k]=eye[k]-mid[k];
+        for(k=0;k<3;k++) p[i].base[k]=p[i].way[(k+2)%3]*to[(k+1)%3]-p[i].way[(k+1)%3]*to[(k+2)%3]; make_unit(p[i].base); }
+      was=0; for(t=0;t<200;t+=1/30.f){ float gap; for(i=0;i<2;i++){ float c[3]={p[i].way[0]*.375f,0,0}; prop_matrix(&p[i],i,t,eye,m); for(k=0;k<3;k++) one[i][k]=c[0]*m[k]+c[1]*m[4+k]+c[2]*m[8+k]+m[12+k]; if(t>0) CHECK(apart(one[i],before[i])<.05f); memcpy(before[i],one[i],12); faces=-p[i].way[0]*m[2]/3; if(t>10) CHECK(faces>.3f); if(t<.5f) CHECK(fabsf(faces)<.01f); }
+        gap=apart(one[0],one[1]); CHECK(gap>=was&&(t>.5f||gap<2.4f)); was=gap; } CHECK(was>6&&was<30); memset(&props,0,sizeof props); }
+    /* the line: across cuts, short doesn't, near and dead ones don't, a star keeps its light, the Earth restarts the game */
+    { static BYTE pl[0x1000],one[2][0x400]; static BYTE*all[2]={one[0],one[1]}; BYTE*oldp=GLOBAL(BYTE*,PLAYER),*oe=GLOBAL(BYTE*,EARTH); int oldt=GLOBAL(int,TYPE_PLANET),oldr=GLOBAL(int,TYPE_RING),oldn; List ol=lists_o[11],orl=lists_o[12]; float*eye,olde[3]; static const float turn[12]={1,0,0,0,0,1,0,0,0,0,1,0},a0[3]={0,0,0},a1[3]={0,0,400}; float*w=(float*)(pl+BEAM_WAY),*on=(float*)(pl+BEAM_ON); int round; 
+      GLOBAL(BYTE*,PLAYER)=pl; GLOBAL(int,TYPE_PLANET)=11; GLOBAL(int,TYPE_RING)=12; lists_o[12].count=0; lists_o[11].items=all; lists_o[11].count=2; eye=(float*)(planet_scene()+0x2e0); memcpy(olde,eye,12); step_in=fake_in; step_out=fake_out; do_play=fake_play; do_split=fake_split; oldn=steps; steps=0; *(BYTE**)(pl+PLAYER_SCENE)=planet_scene(); pl[IN_SPACE]=1; cut_planets=1; breaking_until=0; nova.going=rock.going=ruin.going=0; push.planet[0]=0; dusk.going=0;
+      for(round=0;round<9;round++){ float far_=round==3?4.f:20,from=round==1?-.05f:-.5f,to=round==1?.05f:round==8?.4f:.6f; int want=round==0||round==4||round==5||round==8; float*restart=(float*)(subs+RESTART_IN); memset(one,0,sizeof one); lists_o[11].count=2; *restart=-1; for(i=0;i<2;i++){ *(const char**)(one[i]+8)=i?"behind":"mars"; set_planet(one[i],turn,i?a1:a0,3); *(float*)(one[i]+SIZE)=3; } if(round==2) *(int*)(one[0]+PLANET_KIND)=4; if(round==4) *(int*)(one[0]+PLANET_KIND)=2; if(round==5) GLOBAL(BYTE*,EARTH)=one[0]; if(round==6) cut_planets=0; if(round==7){ cut_planets=1; pl[IN_SPACE]=0; } if(round==8) pl[IN_SPACE]=1;
+        eye[0]=eye[1]=0; eye[2]=-far_; memset(&line,0,sizeof line); splits=0; plays=0; for(t=from;t<=to;t+=.02f){ *on=1; w[0]=t*.3f; w[1]=.02f; w[2]=1; if(round==8) w[0]=(t<-.25f?-.5f:t)*.3f; watch_cut(pl,1/60.f); } *on=0; for(i=0;i<3;i++) watch_cut(pl,.2f);
+        if(splits!=want||steps) printf("cut round %d: %d splits, steps %d\n",round,splits,steps); CHECK(splits==want&&!steps&&!line.planet&&cut_flash<=0); CHECK(!!(one[0][0x1c]&8)==want&&!(one[1][0x1c]&8)); if(want){ CHECK(split_planet==one[0]&&fabsf(split_cut[1])>.99f&&fabsf(split_cut[0])<.02f&&fabsf(fabsf(split_off)-.4f/3)<.02f&&plays>3); } CHECK(dusk.going==(round>=4)); CHECK((*restart>21)==(round==5)); if(round==5){ earth=0; GLOBAL(BYTE*,EARTH)=NULL; } plays=0; }
+      *(float*)(subs+RESTART_IN)=-1; *(int*)(subs+RESTART_IN)=-1; cut_planets=0; dusk.going=0; memcpy(eye,olde,12); steps=oldn; do_split=dress_split; do_play=play_effect; GLOBAL(BYTE*,PLAYER)=oldp; GLOBAL(BYTE*,EARTH)=oe; GLOBAL(int,TYPE_PLANET)=oldt; GLOBAL(int,TYPE_RING)=oldr; lists_o[11]=ol; lists_o[12]=orl; message[0]=0; message_until=0; }
+}
 static void test_map(void)
 {
     static BYTE p[5][0x400]; static BYTE*list[5]; float axis[3]={.6f,0,.8f},one[16],two[16],at[5][3]={{0,0,0},{100,5,0},{0,300,40},{-38000,20,900},{7,7,-900}},move[3]={-400,1200,60},to[3],way[3]={1,0,0}; int i,k,oldk=GLOBAL(int,TYPE_PLANET); List oldl=lists_o[11]; static BYTE pl[0x1000]; BYTE*oldp=GLOBAL(BYTE*,PLAYER);
@@ -498,7 +525,7 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
     run_chunks(1/60.f); CHECK(placed==2&&chunks.count==2); for(n=0;n<60*46;n++) run_chunks(1/60.f); CHECK(!chunks.count&&(obj[1][0x1c]&8)&&(obj[2][0x1c]&8)&&!(obj[0][0x1c]&8)&&!steps); n=placed; run_chunks(1/60.f); CHECK(placed==n);
     chunks.count=2; chunks.time=1; for(i=0;i<2;i++) chunks.chunk[i].object=obj[i+1]; lists_o[14].count=2; run_chunks(1/60.f); CHECK(!chunks.count);      /* the game dropped one */
     lists_o[14]=oldl; GLOBAL(int,TYPE_PIECE)=oldt; do_place=place_chunk; do_cool=cool_glow; lists_o[11]=oldpl; GLOBAL(int,TYPE_PLANET)=oldk; GLOBAL(BYTE*,PLAYER)=oldp; }
-  test_props(); test_map(); test_galaxy(); test_lift();
+  test_props(); test_map(); test_cut(); test_galaxy(); test_lift();
   /* changing the game's effects: every setting goes back exactly, curves and colours included */
   { static BYTE copy[3][0x200],copy2[10][64]; int k,p; get_part=fake_part; for(k=0;k<3;k++)for(p=0;p<0x200;p++)parts_mem[k][p]=(BYTE)(k*7+p*3); for(k=0;k<10;k++)for(p=0;p<64;p++)points_mem[k][p]=(BYTE)(k+p*5);
     p=0; for(k=1;k<3;k++){ static const int at[]={0x28,0x3c,0xd4,0x14c}; int q; for(q=0;q<4;q++){ *(BYTE**)(parts_mem[k]+at[q]+8)=points_mem[p++]; *(int*)(parts_mem[k]+at[q]+12)=1; } *(BYTE**)(parts_mem[k]+0x11c+16)=points_mem[p++]; *(int*)(parts_mem[k]+0x11c+20)=2; }
@@ -607,6 +634,7 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
   tap(DOWN); tap(LEFT); CHECK(strstr(shown,">  Megaton cooldown:  < 20 s >")&&strstr(shown,"    Heat vision cooldown:  < 45 s >  (normal)")); tap(DOWN); tap(LEFT); tap(LEFT); CHECK(strstr(shown,">  Heat vision cooldown:  < 10 s >")&&strstr(shown,"Megaton cooldown:  < 20 s >")); tap(DOWN); tap(RIGHT); CHECK(strstr(shown,">  Paralyze cooldown:  < 90 s >"));
   tap(DOWN); CHECK(strstr(shown,">  Multishot:  < 1 >  (normal)")); tap(LEFT); CHECK(shots==0); tap(RIGHT); CHECK(strstr(shown,">  Multishot:  < 2 >\n")); for(i=0;i<9;i++) tap(RIGHT); CHECK(strstr(shown,"Multishot:  < 9 >"));
   tap(DOWN); CHECK(strstr(shown,">  Multishot spread:  < 5 degrees >")); tap(RIGHT); CHECK(strstr(shown,"spread:  < 10 degrees >")); for(i=0;i<9;i++) tap(LEFT); CHECK(strstr(shown,"spread:  < 1 degree >")); shots=0; spread=3;
+  tap(DOWN); CHECK(strstr(shown,">  Heat vision cuts planets in half:  < off >  (normal)")); tap(RIGHT); tap(RIGHT); CHECK(cut_planets==1&&strstr(shown,"in half:  < on >\n")); tap(LEFT); CHECK(!cut_planets);
   tap(DOWN); tap(RIGHT); CHECK(strstr(shown,">  Enemy:  < ")&&strstr(shown,"(1/19)")); tap(LEFT); CHECK(strstr(shown,"(19/19)")); tap(DOWN); CHECK(row==ROW_SPEED); tap(UP); CHECK(row==ROW_ENEMY); { int s=speed; tap(0x40); tap(0x3D); CHECK(s==speed&&reload[0]==5); }
   puts(shown); tap(PAD0); message_until=0; frame(); CHECK(!shown[0]); CHECK(!hid[UP]&&!hid[LEFT]); { int s=speed,q=row; tap(RIGHT); tap(DOWN); CHECK(s==speed&&q==row); }
   tap(PAD8); CHECK(want_spawn==1); tap(PAD5); CHECK(want_spawn==5); tap(KEY_K); CHECK(want_clear==1); want_spawn=want_clear=0;

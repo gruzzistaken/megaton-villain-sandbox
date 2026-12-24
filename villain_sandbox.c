@@ -177,11 +177,13 @@ enum { PAD0 = 0x52, PAD_DOT = 0x53, PAD7 = 0x47, PAD8 = 0x48, PAD9 = 0x49, PAD5 
        UP = 0xC8, DOWN = 0xD0, LEFT = 0xCB, RIGHT = 0xCD, ENTER = 0x1C, PAD_ENTER = 0x9C, BACKSPACE = 0x0E };
 static const BYTE own_keys[] = {PAD0, PAD_DOT, PAD7, PAD8, PAD9, PAD5, KEY_K, PAD1, PAD3};
 static const BYTE menu_keys[] = {UP, DOWN, LEFT, RIGHT};     /* the mod's only while its menu is open */
-enum { ROW_SPEED, ROW_RELOADS, ROW_SHOTS = ROW_RELOADS + COUNT(powers), ROW_SPREAD, ROW_ENEMY, ROWS };
+enum { ROW_SPEED, ROW_RELOADS, ROW_SHOTS = ROW_RELOADS + COUNT(powers), ROW_SPREAD, ROW_CUT, ROW_ENEMY, ROWS };
 /* The simple blast, megaton and heat vision: how many at once, and the degrees between two of them. */
 static const int shot_counts[] = {1, 2, 3, 4, 5, 7, 9};
 static const float spreads[] = {1, 2, 3, 5, 10, 15, 20, 30};
 static int shots, spread = 3;
+static const int off_on[] = {0, 1};
+static int cut_planets;                 /* heat vision cuts planets and stars in half */
 static int row;
 
 /* ----------------------------------------------------------------- cities */
@@ -949,9 +951,9 @@ static const char *planet_name(BYTE *planet)
  * or the Earth. Only the Earth's restart is let through: with a city gone there's
  * plenty left to play. How long the game waits tells them apart: 21.5 s for the
  * Earth, 20 s or less for anything else. */
+static int earth;                       /* the restart that's coming is for the Earth */
 static void watch_restart(BYTE *player)
 {
-    static int earth;
     BYTE *planet = *(BYTE **)(player + NEAR_PLANET);
     BYTE *scene = first_scene();
     List *managers = scene ? objects(scene, TYPE_SUBSCENE) : NULL;
@@ -2034,6 +2036,7 @@ static void finish_corner(Corner *c, float size, const Plan *plan, int piece, co
 
 /* How hot the rock is, from how far out it is: glowing veins nearly up to the ground, and hot all over near the middle. */
 static float vein_heat(float deep) { float heat = (0.93f - deep) / 0.55f; return heat < 0 ? 0 : heat > 1 ? 1 : heat; }
+static float lava_part(float heat) { return heat < 0.45f ? 0 : heat > 1 ? 1 : (heat - 0.45f) / 0.55f; }
 static float ember_heat(float deep) { float heat = (0.66f - deep) / 0.5f; return heat < 0 ? 0 : heat > 1 ? 1 : heat * heat; }
 
 typedef struct { float size, way[3], right[3], up[3]; } Sheet;
@@ -2690,7 +2693,7 @@ static void run_chunks(float seconds)
  *   a star turns red and throws out flares, and leaves glowing clouds with a neutron star or a black hole in them;
  *   a gas planet is rebuilt from belts that spin at their own speeds, with lightning on them. It blows its gas off in
  *   layers of its own colours, until only a hot core is left, and its rings end as flying ice and rock. */
-enum { SKIN, CLOUD, GLOW, BALL, BEAM, DISC, BELT, CORE, BOLT, ICE, FLARE, SWARM, SHOCK, JET };        /* the last four are for galaxies */
+enum { SKIN, CLOUD, GLOW, BALL, BEAM, DISC, BELT, CORE, BOLT, ICE, FLARE, SWARM, SHOCK, JET, HALF };        /* the last ones are for galaxies, and for a planet cut in half */
 #define GALAXY_BLAST     5.0f
 static struct { int going, gone; float time, next, at[3]; } ruin;          /* the galaxy that is being destroyed */
 enum { L_RED, L_BLUE, L_GREEN, L_GAS, L_GLOW = L_GAS + 4, L_BEAM, L_DISC, L_DUST, L_BOLT, L_SKIN, L_BALL, L_WHITE, L_ROCK, L_LAVA, L_EMBER, L_GLARE, L_ICE, LOOKS };
@@ -2698,7 +2701,7 @@ enum { L_RED, L_BLUE, L_GREEN, L_GAS, L_GLOW = L_GAS + 4, L_BEAM, L_DISC, L_DUST
 #define MAX_PROPS        48
 #define AFTER            (NOVA_BLAST + 0.1f)    /* the real star or planet is gone then */
 typedef struct { BYTE *object; int kind; float born, end, size, speed, way[3], spin, lean, base[9]; } Prop;     /* base: which way its x, y and z point */
-static struct { int count, star, hole, galaxy; float time, radius, now, middle[3], tint[4][3]; BYTE *scene; unsigned dice; float __attribute__((aligned(16))) matrix[16]; Prop prop[MAX_PROPS]; } props;
+static struct { int count, star, hole, galaxy, split; float time, radius, now, middle[3], tint[4][3]; BYTE *scene; unsigned dice; float __attribute__((aligned(16))) matrix[16]; Prop prop[MAX_PROPS]; } props;
 static BYTE *look_of[LOOKS];
 /* A galaxy's explosion is out among the galaxies, everything else is where the planets are. */
 static BYTE *props_scene(void) { return props.galaxy ? first_scene() : planet_scene(); }
@@ -2730,6 +2733,22 @@ static float cloud_size(const Prop *p, float time)
 {
     float age = time - p->born;
     return p->size + p->speed * ((1 - expf(-age * 0.5f)) / 0.5f + age * 0.04f);
+}
+/* The halves of a cut planet: the cut glows for a moment, and then they drift apart, slower and slower, and open up. In planet sizes. */
+#define CUT_WAIT         0.6f
+static float half_gap(float time)
+{
+    float after = time - CUT_WAIT;
+    if (after <= 0) return 0.012f * time / CUT_WAIT;
+    after = after * after / (after + 0.7f);
+    return 0.012f + 0.75f * (1 - expf(-after * 0.3f)) + 0.006f * after;
+}
+static float half_turn(float time)
+{
+    float after = time - CUT_WAIT;
+    if (after <= 0) return 0;
+    after = after * after / (after + 0.7f);
+    return 0.6f * (1 - expf(-after * 0.25f)) + 0.004f * after;
 }
 /* 1 at first, 0 at the end of its life. */
 static float left_of(float time, float born, float end)
@@ -2766,6 +2785,14 @@ static void prop_matrix(const Prop *p, int which, float time, const float *seen,
     float m[16], at[3], size = 0, age = time - p->born;
     int i, j;
     memcpy(at, props.middle, sizeof at);
+    if (p->kind == HALF) {              /* way: away from the cut. base: what it turns around. size: how far along way its own middle is */
+        float move[3];
+        for (i = 0; i < 3; i++) { move[i] = p->way[i] * half_gap(time) * props.radius; at[i] += p->way[i] * p->size * props.radius; }
+        turn_matrix(p->base, half_turn(time), m);
+        around(m, at, move);
+        times(props.matrix, m, out);
+        return;
+    }
     if (age >= 0 && time < p->end) switch (p->kind) {
         case SKIN: size = props.star ? props.now * 1.012f : belts_size(time) * 1.006f; break;
         case CLOUD: size = cloud_size(p, time); break;
@@ -2817,6 +2844,35 @@ static void paint(int which, const float *tint, float light, float alpha)
 {
     if (look_of[which]) colour_look(look_of[which], tint[0] * light, tint[1] * light, tint[2] * light, alpha);
 }
+/* The cut starts white hot and cools down, but the inside keeps glowing. props.tint has the colours of the gas, or first the star's. */
+static void colour_split(float time)
+{
+    static const float white[3] = {1, 0.9f, 0.75f}, orange[3] = {1, 0.5f, 0.16f}, lava[3] = {1, 0.65f, 0.38f}, ember[3] = {1, 0.17f, 0.02f}, ice[3] = {1.05f, 1, 0.92f};
+    float heat = 0.45f + 1.1f * expf(-time / 14);
+    int i, kind = props.split - 1;
+    paint(L_ICE, ice, 1, 1);
+    paint(L_DUST, ice, 0.35f * left_of(time, 0, 14), 1);
+    if (kind == 2) {
+        paint(L_BALL, props.tint[0], 0.9f, 1);
+        paint(L_LAVA, props.tint[0], 7, 1);
+        paint(L_WHITE, white, 3 + 5 * heat, 1);
+        paint(L_GLARE, props.tint[0], 1.6f, 0);
+        paint(L_GLOW, props.tint[0], 0.15f + 1.3f * left_of(time, 0, 40), 1);
+        return;
+    }
+    if (kind == 1) {
+        paint(L_BALL, props.tint[2], 0.22f, 1);
+        paint(L_LAVA, props.tint[0], 7 * heat, 1);
+        paint(L_EMBER, props.tint[1], 4 * heat, 1);
+        paint(L_GLARE, props.tint[0], 1.2f * heat, 0);
+        for (i = 0; i < LAYERS; i++) paint(L_GAS + i, props.tint[i], 0.16f * (time < 2 ? time / 2 : 1) * left_of(time, 2, 45), 1);
+        return;
+    }
+    paint(L_ROCK, ember, 0.4f, 1);
+    paint(L_LAVA, lava, 13 * heat, 1);
+    paint(L_EMBER, ember, 7 * heat, 1);
+    paint(L_GLARE, orange, 1.8f * heat, 0);
+}
 /* The colours of a moment. */
 static void colour_props(float time)
 {
@@ -2834,6 +2890,7 @@ static void colour_props(float time)
         paint(L_DISC, props.tint[0], 2.6f * left_of(time, GALAXY_BLAST, GALAXY_BLAST + 16), 1);
         return;
     }
+    if (props.split) { colour_split(time); return; }
     if (props.star) {
         float fade = left_of(time, NOVA_BLAST + 4, NOVA_BLAST + 75), hot = 1 + 3 * expf(-(time - NOVA_BLAST) * 0.9f);
         if (time < NOVA_BLAST) fade = 0;
@@ -3284,6 +3341,208 @@ static void dress_rock(BYTE *scene, BYTE *planet, const float *ring)
     colour_props(0);
     mega->log("its rings are in %d parts", props.count);
 }
+
+static int read_mark(BYTE *planet, float *m);
+/* ---- a planet cut in half by heat vision. Its own model goes through a flat plane, and each half gets a disc
+ * that shows what's inside. The plane: way (a direction in the model) and how far from the middle, both in planet sizes. */
+/* The part of a triangle on one side of the plane. */
+static int put_side(Heap *heap, const Corner *three, const float *way, float off, float side)
+{
+    Corner out[4];
+    int i, k, n = 0;
+    for (i = 0; i < 3; i++) {
+        const Corner *a = &three[i], *b = &three[(i + 1) % 3];
+        float from = side * (dot(a->at, way) - off), to = side * (dot(b->at, way) - off);
+        if (from >= 0) out[n++] = *a;
+        if ((from >= 0) != (to >= 0)) {
+            float along = from / (from - to);
+            Corner *c = &out[n++];
+            *c = along < 0.5f ? *a : *b;
+            for (k = 0; k < 3; k++) { c->at[k] = a->at[k] + (b->at[k] - a->at[k]) * along; c->face[k] = a->face[k] + (b->face[k] - a->face[k]) * along; }
+            for (k = 0; k < 2; k++) c->uv[k] = a->uv[k] + (b->uv[k] - a->uv[k]) * along;
+            c->deep = a->deep + (b->deep - a->deep) * along;
+            if (!make_unit(c->face)) memcpy(c->face, a->face, sizeof c->face);
+        }
+    }
+    for (k = 2; k < n; k++) if (!put_triangle(heap, &out[0], &out[k - 1], &out[k])) return 0;
+    return 1;
+}
+/* How hot the inside is, this far from the middle. A star is the same everywhere, only brighter in the middle. */
+static float inside_heat(const float *at, int kind)
+{
+    float out = sqrtf(dot(at, at)), rough[3] = {0}, heat, rim;
+    wave(at, 3, 0.5f, rough);
+    wave(at, 9, 0.25f, rough);
+    rim = out > 0.9f ? (out - 0.9f) * 8 : 0;                                    /* where the ray went in */
+    if (kind == 2) heat = 1 - 0.7f * out + 0.15f * rough[0];
+    else if (kind == 1) heat = (out < 0.3f ? 1 : 0.42f - 0.2f * out + 0.2f * sinf(out * 26 + 3 * rough[1])) + 0.12f * rough[0];     /* belts, all the way in */
+    else heat = (out < 0.45f ? 1 : 1 - (out - 0.45f) * 2.1f) + 0.4f * rough[0];
+    if (heat < rim) heat = rim;
+    return heat < 0 ? 0 : heat > 1 ? 1 : heat;
+}
+/* The flat side of a half. bright: only its hottest part, for the glare. */
+static int make_inside(Heap *all, Heap *bright, float size, const float *way, float off, float side, int kind)
+{
+    enum { CIRCLES = 28, STEPS = 96 };
+    static const char row_of[2][3] = {{0, 1, 1}, {0, 1, 0}}, col_of[2][3] = {{0, 0, 1}, {0, 1, 1}};
+    float right[3] = {0}, up[3], wide = sqrtf(1 - off * off);
+    int c, s, half, i, k, flat = fabsf(way[1]) < 0.9f;
+    right[flat] = 1;
+    for (k = 0; k < 3; k++) up[k] = way[(k + 1) % 3] * right[(k + 2) % 3] - way[(k + 2) % 3] * right[(k + 1) % 3];
+    make_unit(up);
+    for (k = 0; k < 3; k++) right[k] = up[(k + 1) % 3] * way[(k + 2) % 3] - up[(k + 2) % 3] * way[(k + 1) % 3];
+    for (c = 0; c < CIRCLES; c++) for (s = 0; s < STEPS; s++) for (half = 0; half < 2; half++) {
+        Corner three[3];
+        float hot = 0;
+        if (!c && half) continue;                       /* the innermost ones have only one */
+        memset(three, 0, sizeof three);
+        for (i = 0; i < 3; i++) {
+            float out = wide * (c + row_of[half][i]) / CIRCLES, turn = 6.2831853f * (s + col_of[half][i]) / STEPS, x = cosf(turn) * out, y = sinf(turn) * out, at[3];
+            Corner *it = &three[side > 0 ? 2 - i : i];   /* it faces away from its half */
+            for (k = 0; k < 3; k++) { at[k] = way[k] * off + right[k] * x + up[k] * y; it->at[k] = at[k] * size; it->face[k] = -side * way[k]; }
+            it->uv[0] = kind == 2 ? 0.35f : x * 0.6f;
+            it->uv[1] = kind == 2 ? 0.35f : y * 0.6f;
+            it->deep = inside_heat(at, kind);
+            hot += it->deep / 3;
+        }
+        if (!put_triangle(all, &three[0], &three[1], &three[2]) || (hot > 0.6f && !put_triangle(bright, &three[0], &three[1], &three[2]))) return 0;
+    }
+    return 1;
+}
+static int copy_heap(Heap *to, const Heap *from)
+{
+    unsigned i;
+    for (i = 0; i + 2 < from->count; i += 3) if (!put_triangle(to, &from->corner[i], &from->corner[i + 1], &from->corner[i + 2])) return 0;
+    return 1;
+}
+/* The outside: the planet's own model, a heap for each of its parts. */
+static int cut_shell(const Ball *ball, const float *way, float off, float side, Heap *parts)
+{
+    unsigned t, part = 0;
+    int k, j;
+    for (t = 0; t + 2 < ball->corners; t += 3) {
+        Corner c[3];
+        while (part + 1 < ball->parts && t >= ball->end[part]) part++;
+        memset(c, 0, sizeof c);
+        for (k = 0; k < 3; k++) {
+            unsigned v = ball->index[t + k];
+            if (v >= ball->count) return 0;
+            memcpy(c[k].at, ball->at + v * 3, 12);
+            if (ball->facing) for (j = 0; j < 3; j++) c[k].face[j] = (signed char)(ball->facing[v] >> j * 8) / 127.0f;
+            else { memcpy(c[k].face, c[k].at, 12); if (!make_unit(c[k].face)) c[k].face[1] = 1; }
+            c[k].uv[0] = half_to_float(ball->uv[v] & 0xffff);
+            c[k].uv[1] = half_to_float(ball->uv[v] >> 16);
+            c[k].from = v;
+        }
+        if (!put_side(&parts[part], c, way, off, side)) return 0;
+    }
+    return 1;
+}
+/* A star's outside is a ball of our own: the game draws a star in a way that only works for a whole one. */
+static int cut_star(float size, const float *way, float off, float side, Heap *to)
+{
+    Heap ball = {0};
+    unsigned i;
+    int ok = make_core(&ball, size);
+    for (i = 0; ok && i + 2 < ball.count; i += 3) ok = put_side(to, &ball.corner[i], way, off * size, side);
+    drop_heap(&ball);
+    return ok;
+}
+
+/* Makes the halves. cut is the plane's direction in the planets' scene, seen is where the player is. Called inside that scene. */
+static int dress_split(BYTE *scene, BYTE *planet, const float *cut, float off, const float *seen, const float *ring)
+{
+    static const float flat[3] = {0}, big_right[3] = {1, 0, 0}, big_up[3] = {0, 1, 0}, full[4] = {1, 1, 1, 1};
+    BYTE *like = *(BYTE **)(planet + 0x110), *parts, *look[MAX_PARTS];
+    float mark[12], local[3], middle[3], size, most;
+    int kind = *(int *)(planet + PLANET_KIND), i, k, n, side, made = 0;
+    Ball ball;
+    Layer l[MAX_PARTS + 4];
+    Prop *p;
+    DWORD start = GetTickCount();
+    if (!like || !read_mark(planet, mark) || !(size = model_size(like, middle) / sqrtf(3))) { mega->log("no model to cut"); return 0; }
+    memset(&props, 0, sizeof props);
+    memcpy(props.middle, mark + 9, sizeof props.middle);
+    memcpy(props.matrix, planet + 0x70, sizeof props.matrix);
+    props.radius = *(float *)(planet + SIZE);
+    props.now = 1;
+    props.scene = scene;
+    props.split = kind + 1;
+    finish_cut();                       /* it needs the seed too */
+    bend_seed = rand() * 32768u + rand();
+    light_above = size * 0.002f;
+    if (!make_prop_looks()) return 0;
+    memset(&ball, 0, sizeof ball);
+    if (kind != 2) {
+        ball.at = *(float **)(like + 0x1c); ball.count = *(unsigned *)(like + 0x20); ball.uv = *(DWORD **)(like + 0x4c);
+        ball.index = *(unsigned **)(like + 0x7c); ball.corners = *(unsigned *)(like + 0x80);
+        if (*(unsigned *)(like + 0x2c) >= ball.count) ball.facing = *(DWORD **)(like + 0x28);
+        parts = *(BYTE **)(like + 0x294); ball.parts = *(unsigned *)(like + 0x298);
+        if (!ball.index || !ball.corners || *(unsigned *)(like + 0x50) < ball.count || !parts || !ball.parts || ball.parts > MAX_PARTS) {
+            mega->log("can't cut this one: %u points, %u corners, %u parts", ball.count, ball.corners, ball.parts);
+            return 0;
+        }
+        for (k = 0; k < (int)ball.parts; k++) {
+            ball.end[k] = *(unsigned *)(parts + k * 20 + 4) + *(unsigned *)(parts + k * 20 + 12);
+            look[k] = *(BYTE **)(parts + k * 20);
+            if (kind == 1 && *(BYTE **)(planet + 0x2a0)) look[k] = *(BYTE **)(planet + 0x2a0);      /* how it looks from space */
+            else if (!kind && MADE_UP(planet_name(planet))) look[k] = own_ground(look[k], k);
+        }
+    }
+    if (kind == 1) gas_colours(planet, props.tint);
+    if (kind == 2) {
+        memcpy(props.tint[0], planet + AIR_COLOR, sizeof props.tint[0]);
+        for (most = 0.001f, k = 0; k < 3; k++) if (props.tint[0][k] > most) most = props.tint[0][k];
+        for (k = 0; k < 3; k++) props.tint[0][k] /= most;
+    }
+    for (i = 0; i < 3; i++) local[i] = dot(cut, mark + i * 3);
+    for (side = -1; side <= 1; side += 2) {
+        Heap inside = {0}, bright = {0}, shell[MAX_PARTS] = {{0}};
+        float toward[3];
+        int ok = make_inside(&inside, &bright, size, local, off, side, kind);
+        memset(l, 0, sizeof l);
+        n = 0;
+        if (kind == 2) {
+            ok = ok && cut_star(size, local, off, side, &shell[0]) && copy_heap(&l[0].heap, &shell[0]) && copy_heap(&l[0].heap, &inside) && copy_heap(&l[1].heap, &shell[0]) && copy_heap(&l[3].heap, &l[0].heap);
+            l[0].look = L_BALL;
+            l[1].look = L_LAVA; l[1].heat = full_light;
+            l[2].heap = inside; l[2].look = L_WHITE; l[2].heat = as_it_is;
+            l[3].look = L_GLARE;
+            drop_heap(&shell[0]);
+            drop_heap(&bright);
+            n = 4;
+        } else {
+            ok = ok && cut_shell(&ball, local, off * size, side, shell);
+            for (k = 0; k < (int)ball.parts; k++) { l[n].heap = shell[k]; l[n++].real = look[k]; }
+            ok = ok && copy_heap(&l[n].heap, &inside) && copy_heap(&l[n + 1].heap, &inside);
+            l[n].look = kind ? L_BALL : L_ROCK;
+            l[n + 1].look = L_EMBER; l[n + 1].heat = as_it_is;
+            l[n + 2].heap = inside; l[n + 2].look = L_LAVA; l[n + 2].heat = lava_part;
+            l[n + 3].heap = bright; l[n + 3].look = L_GLARE;
+            n += 4;
+        }
+        if (!ok) { for (k = 0; k < n; k++) drop_heap(&l[k].heap); break; }
+        if (!(p = add_prop(HALF, l, n, like, 0, FOREVER))) break;
+        for (i = 0; i < 3; i++) { p->way[i] = cut[i] * side; toward[i] = seen[i] - props.middle[i]; }
+        p->size = 0.375f + 0.6f * side * off;
+        for (i = 0; i < 3; i++) p->base[i] = p->way[(i + 2) % 3] * toward[(i + 1) % 3] - p->way[(i + 1) % 3] * toward[(i + 2) % 3];      /* so that the cut sides turn to the player */
+        if (!make_unit(p->base)) p->base[1] = 1;
+        made++;
+    }
+    if (made < 2) { mega->log("cutting it in half failed"); return 0; }
+    memset(l, 0, sizeof l);
+    l[0].look = L_GLOW; l[0].heat = as_it_is;
+    if (kind == 2 && put_picture(&l[0].heap, flat, big_right, big_up, glow_box, full) && (p = add_prop(GLOW, l, 1, like, 0, FOREVER))) p->size = 1.7f;
+    for (i = 0; kind == 1 && i < LAYERS; i++) add_cloud(like, L_GAS + i, 0, 47, 0.1f, 0.85f, 130, 0.16f, 1.2f, 0.55f, 0.1f + 0.04f * i);
+    if (ring) {                         /* the rings lose their hold, a lot slower than in an explosion */
+        k = props.count;
+        shatter_ring(like, ring);
+        for (; k < props.count; k++) { props.prop[k].born -= NOVA_BLAST; props.prop[k].end -= NOVA_BLAST; props.prop[k].speed *= 0.3f; }
+    }
+    colour_props(0);
+    mega->log("cut in half: kind %d, %u points, %u parts, %.2f off its middle, %d parts made in %lu ms", kind, ball.count, ball.parts, off, props.count, GetTickCount() - start);
+    return 1;
+}
 static void (*do_place_prop)(BYTE *, const float *) = place_object;
 
 static void run_props(float seconds)
@@ -3712,6 +3971,141 @@ static void run_push(BYTE *player)
     breaking_until = GetTickCount() + 10000;
     if (planets && i < planets->count && do_break(planets->items[i])) mega->log("it broke");
     else { breaking_until = 0; mega->log("it couldn't be broken after the push"); }
+}
+
+/* ---- cutting planets and stars in half with heat vision. While the ray is on, the mod looks where it meets a planet. A line right
+ * across it, as the player sees it, cuts it there: along the plane through that line and the player's eyes. */
+#define BEAM_ON     0x8ec               /* how long the ray has been on */
+#define BEAM_WAY    0xab4
+#define CUT_NEAR         1.5f           /* from its middle, in planet sizes. Any closer, and he could be in its air */
+#define CUT_FAR          30.0f          /* it's just a dot from there */
+#define CUT_ACROSS       1.1f           /* how long the line has to be. 2 is from edge to edge */
+#define CUT_ENOUGH       0.7f           /* and when he stops or leaves the planet */
+static struct { BYTE *planet; float first[3], last[3], spark[3], most; int points; DWORD seen; } line;      /* the places are in the planet's own directions and sizes */
+static float cut_flash;
+static int (*do_split)(BYTE *, BYTE *, const float *, float, const float *, const float *) = dress_split;    /* tests replace this */
+
+/* Where a ray meets a ball around the middle, or -1. */
+static float meets(const float *from, const float *way, float size)
+{
+    float along = -dot(from, way), miss = dot(from, from) - along * along;
+    return along <= 0 || miss > size * size ? -1 : along - sqrtf(size * size - miss);
+}
+static void out_of_planet(const float *m, float size, const float *v, float *out)
+{
+    int i, k;
+    for (k = 0; k < 3; k++) for (out[k] = m[9 + k], i = 0; i < 3; i++) out[k] += v[i] * m[i * 3 + k] * size;
+}
+
+static void cut_in_half(BYTE *scene, BYTE *planet, unsigned place)
+{
+    static BYTE __attribute__((aligned(16))) step[0x1000];
+    float m[12], a[3], b[3], cut[3], eye[3], ring[13], size = *(float *)(planet + SIZE), color[3], off = 0;
+    int i, ringed, kind = *(int *)(planet + PLANET_KIND), home = planet == GLOBAL(BYTE *, EARTH), done;
+    char name[64];
+    BYTE *world = first_scene();
+    List *managers = world ? objects(world, TYPE_SUBSCENE) : NULL;
+    if (!read_mark(planet, m)) return;
+    memcpy(eye, scene + 0x2e0, sizeof eye);
+    out_of_planet(m, size, line.first, a);
+    out_of_planet(m, size, line.last, b);
+    for (i = 0; i < 3; i++) { a[i] -= eye[i]; b[i] -= eye[i]; }
+    for (i = 0; i < 3; i++) cut[i] = a[(i + 1) % 3] * b[(i + 2) % 3] - a[(i + 2) % 3] * b[(i + 1) % 3];
+    if (!make_unit(cut)) return;
+    for (i = 0; i < 3; i++) off += cut[i] * (eye[i] - m[9 + i]) / size;
+    off = off < -0.8f ? -0.8f : off > 0.8f ? 0.8f : off;
+    snprintf(name, sizeof name, "%s", planet_name(planet));
+    memcpy(color, planet + AIR_COLOR, sizeof color);
+    mega->log("heat vision cuts %s in half: kind %d, size %.2f, from %.2f sizes away, line %.2f long, %d points", name, kind, size, apart(eye, m + 9) / size, line.most, line.points);
+    stop_breaking();
+    ringed = find_ring(scene, name, m + 9, size, ring);
+    step_in(step, scene);
+    done = do_split(scene, planet, cut, off, eye, ringed ? ring : NULL);
+    step_out(step);
+    if (!done) { clear_props(); say("This one can't be cut"); return; }
+    if (kind == 2) keep_light(m + 9, color);
+    if (ringed) remove_rings(scene, name, m + 9, size);
+    remove_object(scene, TYPE_PLANET, place);
+    cut_flash = 0.35f;
+    if (home && managers && managers->count) {          /* the game can't go on without the Earth. It restarts like it does after a megaton */
+        *(float *)(managers->items[0] + RESTART_IN) = 21.5f;
+        earth = 1;
+        say("You cut the Earth in half. The game restarts in 21 s");
+    } else say(kind == 2 ? "You cut the star in half" : "You cut the planet in half");
+}
+
+static void watch_cut(BYTE *player, float seconds)
+{
+    static BYTE __attribute__((aligned(16))) step[0x1000];
+    static DWORD told;
+    BYTE *scene, *hit = NULL;
+    List *planets;
+    float way[3], from[3], m[12], here[3], best = 1e9f, at[3], size = 0;
+    double v[3], length;
+    unsigned n, place = 0;
+    int i, on = *(float *)(player + BEAM_ON) > 0, there = 0;
+    DWORD now = GetTickCount();
+    if (cut_flash > 0) { cut_flash -= seconds; mega->flash(cut_flash > 0 ? cut_flash * 2 : 0); }
+    if (!cut_planets || (!on && !line.planet) || nova.going || rock.going || ruin.going || push.planet[0] || doomed()) { line.planet = NULL; return; }
+    scene = planet_scene();
+    planets = scene ? objects(scene, TYPE_PLANET) : NULL;
+    if (!planets) { line.planet = NULL; return; }
+    if (on && player[IN_SPACE]) {
+        for (i = 0; i < 3; i++) v[i] = ((float *)(player + BEAM_WAY))[i];
+        if (!way_out(*(BYTE **)(player + PLAYER_SCENE), scene, v)) on = 0;
+        length = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);         /* tiny, when his scene is in metres */
+        if (!(length > 0)) on = 0;
+        for (i = 0; on && i < 3; i++) way[i] = (float)(v[i] / length);
+        for (n = 0; on && n < planets->count; n++) {
+            float mark[12], eye[3], far_, big = *(float *)(planets->items[n] + SIZE);
+            if (!(big > 0) || !read_mark(planets->items[n], mark)) continue;
+            for (i = 0; i < 3; i++) eye[i] = ((float *)(scene + 0x2e0))[i] - mark[9 + i];
+            far_ = meets(eye, way, big);
+            if (far_ < 0 || far_ >= best) continue;
+            best = far_; hit = planets->items[n]; place = n; size = big;
+            memcpy(m, mark, sizeof m); memcpy(from, eye, sizeof from);
+        }
+    }
+    if (hit) {
+        float away = sqrtf(dot(from, from)) / size;
+        const char *no = *(int *)(hit + PLANET_KIND) > 2 ? "This one can't be cut" : away < CUT_NEAR ? "Fly a bit further away to cut it in half" : NULL;
+        if (no && now - told > 8000) { told = now; say("%s", no); mega->log("no cut: %s, kind %d, %.2f sizes away", planet_name(hit), *(int *)(hit + PLANET_KIND), away); }
+        if (no || away > CUT_FAR) hit = NULL;
+        else {
+            float a[3], b[3], wide;
+            for (i = 0; i < 3; i++) at[i] = from[i] + way[i] * best;
+            for (i = 0; i < 3; i++) here[i] = dot(at, m + i * 3) / size;
+            if (line.planet != hit) {
+                if (line.planet) mega->log("the line on the last one was only %.2f long", line.most);
+                memset(&line, 0, sizeof line);
+                line.planet = hit;
+                memcpy(line.first, here, sizeof here); memcpy(line.last, here, sizeof here);
+                line.spark[0] = 9;
+                mega->log("heat vision is on %s, %.2f sizes away", planet_name(hit), away);
+            }
+            line.points++;
+            line.seen = now;
+            out_of_planet(m, size, line.first, a);
+            for (i = 0; i < 3; i++) { a[i] -= m[9 + i] + from[i]; b[i] = at[i] - from[i]; at[i] += m[9 + i]; }
+            make_unit(a); make_unit(b);
+            wide = dot(a, b);
+            wide = acosf(wide > 1 ? 1 : wide) / asinf(1 / away);
+            if (wide > line.most) { line.most = wide; memcpy(line.last, here, sizeof here); }
+            if (apart(here, line.spark) > 0.07f) {
+                memcpy(line.spark, here, sizeof here);
+                step_in(step, scene);
+                do_play(ERUPTION, at, size * chance(7, 11), 3, 1 | 4);
+                step_out(step);
+            }
+            if (line.most >= CUT_ACROSS) { cut_in_half(scene, hit, place); line.planet = NULL; }
+            return;
+        }
+    }
+    if (!line.planet || (on && now - line.seen < 300)) return;         /* a shaky hand is fine */
+    for (n = 0; n < planets->count; n++) if (planets->items[n] == line.planet && !(line.planet[0x1c] & 8)) { there = 1; place = n; }
+    if (there && line.most >= CUT_ENOUGH) cut_in_half(scene, line.planet, place);
+    else mega->log("the line was %.2f long, too short to cut", line.most);
+    line.planet = NULL;
 }
 
 /* The trip to a random planet. Those have no name or place to travel to: the game makes a star's planets up when you get close to
@@ -5752,6 +6146,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     lap(T_PLANETS);
     do_jobs();
     run_push(player);
+    watch_cut(player, seconds);
     run_trip(player);
     watch_galaxies(player, seconds);
     lap(T_TRIPS);
@@ -5785,6 +6180,7 @@ static const Setting settings[] = {
     {"paralyze_cooldown", reloads, NULL, COUNT(reloads), &reload[2]},
     {"multishot", NULL, shot_counts, COUNT(shot_counts), &shots},
     {"multishot_spread", spreads, NULL, COUNT(spreads), &spread},
+    {"heat_vision_cuts_planets", NULL, off_on, COUNT(off_on), &cut_planets},
 };
 static float setting_value(const Setting *s, int i) { return s->whole ? s->whole[i] : s->from[i]; }
 
@@ -5928,6 +6324,7 @@ static void draw(int playing)
             ADD("%s%s cooldown:  < %g s >%s\n", ARROW(ROW_RELOADS + i), powers[i], reloads[reload[i]], reloads[reload[i]] == 45 ? "  (normal)" : "");
         ADD("%sMultishot:  < %d >%s\n", ARROW(ROW_SHOTS), shot_counts[shots], shots ? "" : "  (normal)");
         ADD("%sMultishot spread:  < %g degree%s >\n", ARROW(ROW_SPREAD), spreads[spread], spreads[spread] == 1 ? "" : "s");
+        ADD("%sHeat vision cuts planets in half:  < %s >%s\n", ARROW(ROW_CUT), cut_planets ? "on" : "off", cut_planets ? "" : "  (normal)");
         ADD("%sEnemy:  < %s >  (%d/%d)\n\n", ARROW(ROW_ENEMY), enemies[enemy].name, enemy + 1, COUNT(enemies));
 #undef ARROW
         ADD("Up / Down: select     Left / Right: change\n");
@@ -6032,6 +6429,9 @@ static int menu_arrows(void)
     } else if (row == ROW_SPREAD) {
         spread = step(spread, by, COUNT(spreads));
         mega->log("multishot spread %g degrees", spreads[spread]);
+    } else if (row == ROW_CUT) {
+        cut_planets = step(cut_planets, by, COUNT(off_on));
+        mega->log("heat vision cuts planets: %s", cut_planets ? "on" : "off");
     } else {
         int i = row - ROW_RELOADS;
         reload[i] = step(reload[i], by, COUNT(reloads));
@@ -6271,9 +6671,7 @@ static int connect_blast(void)
 #define ADD_GLOW    0x640140            /* cdecl(place, color, size, 0, 1) */
 #define TRAIL_LOOK  0xa80b00
 #define TRAIL_COLOR 0xa8b468
-#define BEAM_ON     0x8ec               /* how long the ray has been on */
 #define BEAM_END    0x8fc               /* where it's drawn to */
-#define BEAM_WAY    0xab4
 #define BEAM_FROM   0x194
 #define TRAIL       0x910               /* the ray's memory: lists of points and what they are on */
 #define TRAIL_SIZE  0x84

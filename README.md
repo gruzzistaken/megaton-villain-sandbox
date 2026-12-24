@@ -40,6 +40,10 @@ The menu sets the megaton's charge speed, the cooldown of each power, how many s
 
 The mod moves you back until you can see all of it. Rocky planets and moons crack open and break into big glowing chunks. Gas planets fill with lightning, lose their layers one by one and leave a cloud behind. Stars throw out flares and go supernova in their own colour, leaving a glowing cloud with a neutron star in it, or a black hole if the star was blue. This works in every star system, not only ours. Black holes and neutron stars can't be broken.
 
+## Cut a planet in half
+
+Turn on "Heat vision cuts planets in half" in the menu. Then fly out until you can see the whole planet, and draw a line right across it with heat vision. It splits along your line, and the halves drift apart with a glowing cut. It works on rocky planets, moons, gas planets and stars, but not on black holes or neutron stars. If you cut the Earth, the game restarts after about 20 seconds, like it does after a megaton.
+
 ## Go anywhere
 
 The picker lists every city in the game, and the planets and moons of our solar system. To reach other star systems, fly there. "Random city" takes you to one of the 1000 biggest cities on Earth. "Random planet" takes you to a planet of some star in another galaxy, and "Random ringed planet" looks for one with rings. "Random galaxy" takes you just outside another galaxy, a different one each time.
