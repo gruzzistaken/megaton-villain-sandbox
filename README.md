@@ -63,7 +63,7 @@ Fly out of the galaxy you're in, or use "Random galaxy", look at a galaxy, hold 
 - **Log:** the loader writes `Mods\loader_log.txt`, to help find problems. It lists the keys and mouse buttons you press while the game is in front, along with what the mod does. It stays on your PC; neither the loader nor the mod goes online.
 - **Antivirus:** the mod changes the running game's memory and uses the name of a Windows file (`dinput8.dll`) so that the game loads it. Some antivirus programs distrust that. The source is all here if you want to check or build it yourself.
 - **Crash at the start:** if the game closes within its first seconds, the loader skips all mods once on the next start.
-- **VR:** Free Mode is in the main menu in VR too. Press both thumbsticks in to open the menu. To pick up a car or a piece of a building, hold the trigger and yank your hand towards you; yank again to drop a piece. Tried on a Quest 3S only.
+- **VR:** Free Mode is in the main menu in VR too. Press both thumbsticks in to open the menu. To charge a megaton, also for breaking planets, hold a trigger with both hands close together, then push them forward. To pick up a car or a piece of a building, hold the trigger and yank your hand towards you; yank again to drop a piece. Tried on a Quest 3S only.
 
 ## Build it
 

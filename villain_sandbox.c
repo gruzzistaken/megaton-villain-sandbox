@@ -4059,6 +4059,13 @@ static void run_ruin(BYTE *player, float seconds)
     if (ruin.time > GALAXY_BLAST + 5) ruin.going = 0;
 }
 
+/* With VR controllers a megaton charges while he holds a trigger with both hands together, and the game counts that somewhere else. */
+#define HAND_PLAY        0x1882         /* a byte in the game */
+static int hand_play(void) { BYTE *game = GLOBAL(BYTE *, GAME); return game && game[HAND_PLAY]; }
+static int (*is_hand_play)(void) = hand_play;       /* the tests change it */
+#define HANDS_TIME       0xf80          /* in the player: seconds */
+static float *charge_of(BYTE *player) { return (float *)(player + (is_hand_play() ? HANDS_TIME : HOLD)); }
+
 static int middle_held(void)
 {
     DWORD owner = 0;
@@ -4300,7 +4307,7 @@ static void watch_game(BYTE *player, float before)
     static DWORD next;
     static int enemies_before = -1;
     static float reload_before;
-    float after = *(float *)(player + HOLD), left = *(float *)(player + RELOAD_LEFT), *at = (float *)(player + 0x194);
+    float after = *charge_of(player), left = *(float *)(player + RELOAD_LEFT), *at = (float *)(player + 0x194);
     DWORD now = GetTickCount();
     if (before <= FULL_HOLD && after > FULL_HOLD) mega->log("megaton fully charged%s", left > 0 ? ", but still reloading" : "");
     static BYTE *earth_before, *planet_before;
@@ -4311,12 +4318,13 @@ static void watch_game(BYTE *player, float before)
     if (earth_before && !earth) mega->log("the Earth is gone");
     earth_before = earth;
     if (after <= 0) too_far = 0;
-    if (too_far && planet) { too_far = 0; say("Close enough now. Aim at the planet and let go"); }
+    if (too_far && planet) { too_far = 0; say(is_hand_play() ? "Close enough now. Push both hands at the planet" : "Close enough now. Aim at the planet and let go"); }
     if (planet != planet_before) mega->log("nearest planet: %s", planet_name(planet));
     planet_before = planet;
     if (before <= PLANET_HOLD && after > PLANET_HOLD) {
         mega->log("planet breaker ready");
         say(outside_galaxies(player) ? "Galaxy breaker ready. Aim at a galaxy and let go" : !planet ? "Planet breaker ready, but no planet is close enough. Keep holding and fly closer" :
+            is_hand_play() ? (planet == earth ? "Planet breaker ready. Push both hands at the ground" : "Planet breaker ready. Push both hands at the planet") :
             planet == earth ? "Planet breaker ready. Aim at the ground and let go" : "Planet breaker ready. Aim at the planet and let go");
         too_far = !planet && !outside_galaxies(player);
     }
@@ -4640,9 +4648,6 @@ static void bring(BYTE *part, const float *along, float seconds)
 
 /* With VR controllers there is no button to hold: he pulls the trigger and yanks a hand towards himself. The game keeps a car
  * from then on until he throws it, so a piece stays as well. One more yank drops it. */
-#define HAND_PLAY        0x1882         /* a byte in the game */
-static int hand_play(void) { BYTE *game = GLOBAL(BYTE *, GAME); return game && game[HAND_PLAY]; }
-static int (*is_hand_play)(void) = hand_play;       /* the tests change it */
 static void fall(BYTE *player, BYTE *object, int car);
 static void forget_throw(BYTE *piece);
 static void follow_dropped(BYTE *piece, int car);
@@ -5585,7 +5590,7 @@ static void next_frame(void)
 static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *player, void *unused, float seconds)
 {
     static float left_before[COUNT(powers)];
-    float before = *(float *)(player + HOLD), after;
+    float *hold = charge_of(player), before = *hold, after;
     int i;
     (void)unused;
     if (!in_free_mode()) leave_free_mode();
@@ -5602,8 +5607,8 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
         memcpy(normal_reloads, &GLOBAL(float, POWER_RELOADS), sizeof normal_reloads);
         reloads_changed = 1;
     }
-    after = *(float *)(player + HOLD);
-    *(float *)(player + HOLD) = charged(before, after, speeds[speed]);
+    after = *hold;
+    *hold = charged(before, after, speeds[speed]);
     for (i = 0; i < COUNT(powers); i++) {
         float *left = (float *)(player + RELOAD_LEFT) + i, most = reloads[reload[i]];
         (&GLOBAL(float, POWER_RELOADS))[i] = most;
@@ -5813,7 +5818,7 @@ static void draw(int playing)
             "Keypad 1 and 3:  hide the hands and text, and slow motion, for videos\n\n"
             "Break a planet: fly close to it and hold the left mouse button until it says\n\"Planet breaker ready\". Then aim at the planet and let go.\n"
             "Throw things: hold the right mouse button on a car or a loose piece of a building,\nthen left click. The middle button drops it.\n\n"
-            "In VR: press both thumbsticks in to open the menu.\n\n"
+            "In VR: press both thumbsticks in to open the menu. To charge, hold a trigger with\nboth hands close together. To fire, push them forward.\n\n"
             "This goes away by itself. Keypad 0 shows the menu.\n");
     }
     if (playing && message_until && (int)(message_until - GetTickCount()) > 0) ADD("%s%s\n", n ? "\n" : "", message);

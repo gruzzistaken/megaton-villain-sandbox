@@ -510,6 +510,8 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
     *tf=21.48f; watch_restart(pl); CHECK(*tf==21.48f&&strstr(message,"breaking up")); *tf=14; watch_restart(pl); CHECK(*tf==14); *tf=.5f; watch_restart(pl); CHECK(*tf==.5f);
     *ti=-1; watch_restart(pl); *tf=15; watch_restart(pl); CHECK(*ti==-1); message[0]=0; message_until=0; }
   /* the game log */
+  /* VR controllers: the time with both hands together is the charge, also for the planet breaker */
+  { static BYTE pl[0x1000]; float*h=(float*)(pl+HANDS_TIME); CHECK((BYTE*)charge_of(pl)==pl+HOLD); is_hand_play=yes_hands; CHECK(charge_of(pl)==h); *(float*)(pl+HOLD)=1.4f; *h=1.6f; charge=0; watch_game(pl,1.4f); CHECK(charge==1.6f); *h=PLANET_HOLD+.1f; message[0]=0; watch_game(pl,PLANET_HOLD-.1f); CHECK(charge>PLANET_HOLD&&strstr(message,"ready")); *h=0; watch_game(pl,PLANET_HOLD+.1f); CHECK(charge>PLANET_HOLD); is_hand_play=hand_play; charge=0; message[0]=0; message_until=0; }
   { static BYTE pl[0x1000]; *(float*)(pl+HOLD)=1.6f; enemy_count=2; watch_game(pl,1.4f); *(float*)(pl+HOLD)=0; *(float*)(pl+RELOAD_LEFT)=5; enemy_count=1; watch_game(pl,1.6f); *(float*)(pl+RELOAD_LEFT)=0; watch_game(pl,0); enemy_count=0; }
   /* Free Mode is unlocked before a menu is built */
   { BYTE *j=AT(0x5af40f); CHECK(show_free_in_vr()); CHECK(j[0]==0x90&&j[1]==0x90&&j[2]==0x68&&j[-7]==0x80); CHECK(!show_free_in_vr()); }
