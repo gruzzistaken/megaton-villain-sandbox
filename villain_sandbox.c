@@ -4493,7 +4493,7 @@ static int was_playing;
 #define SMOKE_FAR        1500.0f        /* the game doesn't keep the details of buildings that are far away */
 typedef struct { BYTE *object; float at[3], reach; unsigned building; int moves; } Smoke;
 static Smoke smokes[SMOKES];
-static struct { float ball[4]; } hits[8];
+static struct { float ball[4], hole; } hits[8];
 static int hit_count, next_smoke, look_smoke;
 static float smoke_wait;
 
@@ -4567,7 +4567,7 @@ static int add_smoke(const float *at, float reach, unsigned building, float hole
 }
 
 /* The edge of the hole: below first, because smoke from there rises through all of it, then around it, then above. */
-static void smoke_from(const float *ball)
+static void smoke_from(const float *ball, float hole)
 {
     static const float ways[][3] = {{0, -1, 0}, {.7f, -.7f, 0}, {-.7f, -.7f, 0}, {0, -.7f, .7f}, {0, -.7f, -.7f}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1},
         {.7f, 0, .7f}, {-.7f, 0, .7f}, {.7f, 0, -.7f}, {-.7f, 0, -.7f}, {.7f, .7f, 0}, {-.7f, .7f, 0}, {0, .7f, .7f}, {0, .7f, -.7f}, {0, 1, 0}};
@@ -4584,8 +4584,9 @@ static void smoke_from(const float *ball)
         }
         if (k == n) continue;
         used[made++] = found[k];
-        if (add_smoke(edge, edge[3] * 1.3f + 1, found[k], ball[3])) mega->log("smoke from building %u, at %.0f %.0f %.0f, the hole is %.0f m wide", found[k], edge[0], edge[1], edge[2], ball[3] * 2);
+        if (add_smoke(edge, edge[3] * 1.3f + 1, found[k], hole)) mega->log("smoke from building %u, at %.0f %.0f %.0f, for %.0f m", found[k], edge[0], edge[1], edge[2], hole * 2);
     }
+    if (!made) mega->log("no building is left around the hit at %.0f %.0f %.0f, %.0f m wide", ball[0], ball[1], ball[2], ball[3] * 2);
 }
 
 static void run_smoke(const float *player_at, float seconds)
@@ -4594,7 +4595,7 @@ static void run_smoke(const float *player_at, float seconds)
     Smoke *smoke = NULL;
     float ball[4];
     int i, n;
-    if (hit_count) { memcpy(ball, hits[0].ball, sizeof ball); hit_count--; memmove(hits, hits + 1, hit_count * sizeof hits[0]); smoke_from(ball); }
+    if (hit_count) { float hole = hits[0].hole; memcpy(ball, hits[0].ball, sizeof ball); hit_count--; memmove(hits, hits + 1, hit_count * sizeof hits[0]); smoke_from(ball, hole); }
     smoke_wait += seconds;
     if (smoke_wait < SMOKE_LOOKS) return;
     smoke_wait = 0;
@@ -4619,6 +4620,15 @@ static void forget_smoke(void)
     hit_count = 0;
 }
 
+static void note_hit(const float *at, float radius, float hole)
+{
+    if (!was_playing) return;
+    if (hit_count == COUNT(hits)) { hit_count--; memmove(hits, hits + 1, hit_count * sizeof hits[0]); }
+    memcpy(hits[hit_count].ball, at, 12);
+    hits[hit_count].ball[3] = radius;
+    hits[hit_count++].hole = hole;
+}
+
 static char (__cdecl *real_cut)(const float *, float *, int);
 static char __cdecl my_cut(const float *ball, float *strength, int flags)
 {
@@ -4626,10 +4636,23 @@ static char __cdecl my_cut(const float *ball, float *strength, int flags)
     char cut;
     memcpy(copy, ball, sizeof copy);
     cut = real_cut(ball, strength, flags);
-    if (cut && was_playing && copy[3] > 0.5f) {
-        if (hit_count == COUNT(hits)) { hit_count--; memmove(hits, hits + 1, hit_count * sizeof hits[0]); }
-        memcpy(hits[hit_count++].ball, copy, sizeof copy);
-    }
+    if (cut && copy[3] > 0.5f) note_hit(copy, copy[3], copy[3]);
+    return cut;
+}
+
+/* Heat vision cuts straight through, at this place. What's left stands right below it. */
+#define SLICE            0x746a90
+#define HEAT_SLICES      0x5c74e1
+#define SLICE_EDGE       6.0f
+#define SLICE_SMOKE      15.0f          /* as much smoke as from a hole with this radius */
+static char (__cdecl *real_slice)(const float *, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD);
+static char __cdecl my_slice(const float *at, DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h)
+{
+    float copy[3];
+    char cut;
+    memcpy(copy, at, sizeof copy);
+    cut = real_slice(at, a, b, c, d, e, f, g, h);
+    if (cut) note_hit(copy, SLICE_EDGE, SLICE_SMOKE);
     return cut;
 }
 
@@ -5359,6 +5382,8 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
     if (!change_call(THROWS, LAUNCH, my_launch)) mega->log("building pieces are thrown slowly");
     real_cut = (char (__cdecl *)(const float *, float *, int))AT(CUT);
     if (!change_call(0x743b5d, CUT, my_cut) || !change_call(0x743919, CUT, my_cut) || !change_call(0x7bec46, CUT, my_cut)) mega->log("damaged buildings don't smoke");
+    real_slice = (void *)AT(SLICE);
+    if (!change_call(HEAT_SLICES, SLICE, my_slice)) mega->log("heat vision cuts don't smoke");
     compare_name = (void *)AT(COMPARE_NAME);
     find_inside = (void *)AT(FIND_INSIDE);
     if (!change_call(COMPARES_NAME, COMPARE_NAME, my_compare_name) || !change_call(FINDS_INSIDE, FIND_INSIDE, my_find_inside)) mega->log("travelling from another galaxy can crash");

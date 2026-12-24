@@ -27,6 +27,7 @@ static int fake_buildings(const float*b,unsigned*f,int most){ (void)b; CHECK(mos
 static BYTE*fake_smoke(const float*at,float size){ BYTE*o=sm_obs+0x200*sm_made++; memcpy(sm_at,at,12); sm_size=size; memcpy(o+0x60,at,12); return o; }
 static void fake_clear(BYTE*o){ CHECK(o!=NULL); sm_cleared++; }
 static char __cdecl fake_cut(const float*b,float*s,int f){ (void)b; (void)s; (void)f; return sm_cuts; }
+static char __cdecl fake_slice(const float*p,DWORD a,DWORD b,DWORD c,DWORD d,DWORD e,DWORD f,DWORD g,DWORD h){ (void)p; CHECK(a==1&&b==2&&c==3&&d==4&&e==5&&f==6&&g==7&&h==8); return sm_cuts; }
 static int home_ok; static BYTE*fake_place(const char*n,const char*p,float*w,float d){ BYTE*q=place_mem[2]; if(!strcmp(n,"go_nowhere")){ CHECK(!strcmp(p,"universe")&&GLOBAL(BYTE*,CURRENT_SCENE)==outer); return NULL; } if(!strcmp(n,"go_home")){ CHECK(!strcmp(p,"universe")&&GLOBAL(BYTE*,CURRENT_SCENE)==outer&&fabs(w[0]+.68)<.001); if(!home_ok) return NULL; } else CHECK(!strcmp(p,!strncmp(n,"go_galaxy_",10)?"universe":strncmp(n,"go_",3)?"earth":n+3)&&d==0); *(const char**)(q+8)=strdup(n); memcpy(put,w,12); seen_scene=GLOBAL(BYTE*,CURRENT_SCENE); kids[1]=q; *(int*)(place_mem[0]+0x78)=2; return q; }
 static int runs,deep=1; static char order[64]; static void fake_run(const char*s){ if(strlen(order)<60)strcat(order,strstr(s,"CloseUfoGroup")?"|":strstr(s,"SpawnObject")?"S":"."); if(++runs<50){ do_jobs(); if(deep)do_jobs_once(); } }
 static int blasts,shot_ends; static float blast_at[3]; static void fake_blast(const float*a,const float*w){ blasts++; memcpy(blast_at,a,12); CHECK(w[1]==-1); }
@@ -311,6 +312,8 @@ static void test_travel(void)
       for(k=0;k<60;k++) run_smoke(me,.1f); CHECK(!sm_cleared&&smokes[0].object); *(float*)(obs[0]+0x60)+=5; for(k=0;k<30;k++) run_smoke(me,.1f); CHECK(fabs(smokes[0].at[0]-105)<.01);
       me[0]=9000; sm_number=8; for(k=0;k<30;k++) run_smoke(me,.1f); CHECK(!sm_cleared); me[0]=0; for(k=0;k<30;k++) run_smoke(me,.1f); CHECK(sm_cleared==1&&!smokes[0].object);
       for(k=0;k<SMOKES+2;k++){ ball[0]=1000+k*100; my_cut(ball,NULL,0); run_smoke(me,0); } CHECK(sm_made==SMOKES+3&&sm_cleared==3); obs[5][0x1c]|=8; me[0]=1500; for(k=0;k<30;k++) run_smoke(me,.1f); CHECK(sm_cleared==3); for(k=0;k<SMOKES;k++) CHECK(smokes[k].object!=obs[5]);
+      stop_pulling(); sm_made=0; me[0]=0; ball[0]=50; real_slice=fake_slice; sm_cuts=0; my_slice(ball,1,2,3,4,5,6,7,8); CHECK(!hit_count); sm_cuts=1; my_slice(ball,1,2,3,4,5,6,7,8); run_smoke(me,0); CHECK(sm_made==1&&sm_size==1&&fabs(sm_at[1]-44)<.01);
+      CHECK(change_call(HEAT_SLICES,SLICE,my_slice)&&change_call(0x743b5d,CUT,my_cut)&&change_call(0x743919,CUT,my_cut)&&change_call(0x7bec46,CUT,my_cut));
       stop_pulling(); for(k=0;k<SMOKES;k++) CHECK(!smokes[k].object);
       CHECK(AT(FINDS_BUILDINGS)[0]==0x83&&AT(CUT)[0]==0x55); do_buildings=game_buildings; do_smoke=game_smoke; do_clear_smoke=game_clear_smoke; GLOBAL(int,TYPE_EFFECT)=olde; GLOBAL(BYTE*,CURRENT_SCENE)=olds; *(List***)(outer+0x1c)=tabs_was; lists_o[14]=oldl; lists_i[14]=oldi; was_playing=oldp; }
     { static BYTE*hold; static BYTE fakep[0x100]; static const char*other[2]; int num=5; const char*same="go_nowhere"; const char*away="zanjan"; BYTE*kept=trip_fake;
