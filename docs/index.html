@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Villain Sandbox for Megaton Rainfall</title>
-<meta name="description" content="A free-roam mod for Megaton Rainfall: travel to any city or planet, change cooldowns, fire up to 9 shots at once, spawn enemies, and blow up planets and stars in any star system.">
+<meta name="description" content="A free-roam mod for Megaton Rainfall: travel to any city or planet, throw buildings, change cooldowns, fire up to 9 shots at once, spawn enemies, and blow up planets, stars and whole galaxies.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Villain Sandbox for Megaton Rainfall">
-<meta property="og:description" content="Travel to any city or planet, change cooldowns, fire up to 9 shots at once, spawn enemies, and blow up planets and stars in any star system.">
+<meta property="og:description" content="Travel to any city or planet, throw buildings, change cooldowns, fire up to 9 shots at once, spawn enemies, and blow up planets, stars and whole galaxies.">
 <meta property="og:url" content="https://gruzzistaken.github.io/megaton-villain-sandbox/">
 <meta property="og:image" content="https://gruzzistaken.github.io/megaton-villain-sandbox/saturn.jpg">
 <meta name="theme-color" content="#0B0A0D">
@@ -46,7 +46,7 @@ footer{border-top:1px solid var(--line);padding:28px 0 48px;color:var(--soft)}
 <body>
 <header><div class="wrap">
   <h1>Villain Sandbox</h1>
-  <p class="lead">A free-roam mod for Megaton Rainfall. Go to any city or planet, spawn enemies, set your own cooldowns, fire up to 9 shots at once, and blow up planets and stars in any star system.</p>
+  <p class="lead">A free-roam mod for Megaton Rainfall. Go to any city or planet, throw pieces of buildings, spawn enemies, set your own cooldowns, fire up to 9 shots at once, and blow up planets, stars and whole galaxies.</p>
   <div class="actions">
     <a class="btn" href="https://github.com/gruzzistaken/megaton-villain-sandbox/releases/latest/download/VillainSandbox.zip">Download for Windows</a>
     <a href="#install">How to install</a>
@@ -71,6 +71,23 @@ footer{border-top:1px solid var(--line);padding:28px 0 48px;color:var(--soft)}
   <p>It works in every star system, not only ours: fly to another star and blow that up too. Black holes and neutron stars can't be broken.</p>
 </div></section>
 <section><div class="wrap">
+  <h2>Destroy a galaxy</h2>
+  <p>Pick "Random galaxy" in the picker, or fly out of the one you're in. Hold the megaton until "Galaxy breaker ready" shows, aim at a galaxy and let go. Its middle flares up, it bursts, and its stars fly apart.</p>
+  <div class="shots">
+    <figure><video controls muted playsinline preload="none" width="1280" height="720" poster="clip-galaxy.jpg" src="clip-galaxy.mp4" aria-label="Clip: the middle of a galaxy glows brighter and brighter, the screen flashes white, and thousands of stars fly outwards."></video><figcaption>A galaxy bursting. This clip also has a bright white flash.</figcaption></figure>
+  </div>
+  <p style="margin-top:24px">If you destroy the Milky Way, the Earth goes with it. Start Free Mode again to get it back.</p>
+</div></section>
+<section><div class="wrap">
+  <h2>Wreck a city</h2>
+  <h3>Throw buildings</h3>
+  <p>Cut a piece off a building, then pull it to you and throw it like a car. Thrown pieces and cars fly much faster than in the normal game and damage what they hit. A car blows up after 4 hard hits.</p>
+  <h3>Fly through them</h3>
+  <p>At 150 m/s or more you go straight through buildings, with an explosion and a hole in each one.</p>
+  <h3>Smoke</h3>
+  <p>About half of the damaged spots smoke until nothing of the building is left there.</p>
+</div></section>
+<section><div class="wrap">
   <h2>Fire several at once</h2>
   <p>Multishot fires 2, 3, 4, 5, 7 or 9 shots side by side instead of 1. It works for the simple blast, the megaton and heat vision, and you choose how far apart they go, from 1 to 30 degrees.</p>
   <p>A megaton charged enough to break a planet is always a single shot.</p>
@@ -88,7 +105,7 @@ footer{border-top:1px solid var(--line);padding:28px 0 48px;color:var(--soft)}
 </div></section>
 <section><div class="wrap">
   <h2>Go anywhere</h2>
-  <p>Type a few letters and press Enter. The picker knows every city in the game, the Sun, and the 8 planets and 18 moons of our solar system.</p>
+  <p>Type a few letters and press Enter. The picker knows every city in the game, the Sun, and the 8 planets and 18 moons of our solar system. It can also take you to a random big city, a random planet of another star, or a random galaxy.</p>
   <div class="shots">
     <figure><video controls muted playsinline preload="none" width="1280" height="720" poster="clip-picker.jpg" src="clip-picker.mp4" aria-label="Clip: typing satur in the picker over a city, then arriving at Saturn."></video><figcaption>Typing a few letters to go to Saturn.</figcaption></figure>
     <figure><img src="jupiter.jpg" loading="lazy" width="582" height="327" alt="All of Jupiter seen from space."><figcaption>Jupiter, just before it collapses.</figcaption></figure>
@@ -110,7 +127,10 @@ footer{border-top:1px solid var(--line);padding:28px 0 48px;color:var(--soft)}
   <h2>Keys</h2>
   <table>
     <tr><th scope="row"><kbd>Keypad 0</kbd></th><td>Open or close the menu. Up and down pick a row, left and right change it.</td></tr>
-    <tr><th scope="row"><kbd>Keypad .</kbd></th><td>Open the city and planet picker.</td></tr>
+    <tr><th scope="row"><kbd>Keypad .</kbd></th><td>Open the picker: cities, planets, moons and galaxies.</td></tr>
+    <tr><th scope="row"><kbd>Right mouse</kbd></th><td>Hold it on a loose building piece or a car to pull it to you.</td></tr>
+    <tr><th scope="row"><kbd>Left mouse</kbd></th><td>Throw what's floating.</td></tr>
+    <tr><th scope="row"><kbd>Middle mouse</kbd></th><td>Let go of what's floating.</td></tr>
     <tr><th scope="row"><kbd>Keypad 7</kbd> <kbd>9</kbd></th><td>Previous or next enemy.</td></tr>
     <tr><th scope="row"><kbd>Keypad 8</kbd> <kbd>5</kbd></th><td>Spawn 1 or 5 of that enemy.</td></tr>
     <tr><th scope="row"><kbd>K</kbd></th><td>Remove all enemies.</td></tr>

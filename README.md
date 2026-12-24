@@ -1,6 +1,6 @@
 # Villain Sandbox for Megaton Rainfall
 
-A free-roam mod for Megaton Rainfall. Travel to any city or planet, change your powers' cooldowns, spawn enemies, and blow up planets and stars in any star system. The download includes [MegaLoader](https://github.com/gruzzistaken/megaloader), the mod loader it runs on.
+A free-roam mod for Megaton Rainfall. Travel to any city or planet, throw pieces of buildings, change your powers' cooldowns, spawn enemies, and blow up planets, stars and whole galaxies. The download includes [MegaLoader](https://github.com/gruzzistaken/megaloader), the mod loader it runs on.
 
 ![Saturn seen from space, right after travelling to it](docs/saturn.jpg)
 
@@ -23,7 +23,7 @@ To uninstall, delete `dinput8.dll` and the `Mods` folder. No game file is change
 | --- | --- |
 | Keypad 0 | Open or close the menu |
 | Arrow keys | In the menu: up and down pick a row, left and right change it |
-| Keypad . | Open the city and planet picker. Type a name, then press Enter |
+| Keypad . | Open the picker: cities, planets, moons and galaxies. Type a name, then press Enter |
 | Keypad 7 / 9 | Previous or next enemy |
 | Keypad 8 / 5 | Spawn 1 or 5 of that enemy |
 | K | Remove all enemies |
@@ -38,7 +38,11 @@ The menu sets the megaton's charge speed, the cooldown of each power, how many s
 
 The mod moves you back until you can see all of it. Rocky planets and moons crack open and break into big glowing chunks. Gas planets fill with lightning, lose their layers one by one and leave a cloud behind. Stars throw out flares and go supernova in their own colour, leaving a glowing cloud with a neutron star in it, or a black hole if the star was blue. This works in every star system, not only ours. Black holes and neutron stars can't be broken.
 
-The picker lists the planets and moons of our solar system. To reach other star systems, fly there. "Random city" takes you to one of the 1000 biggest cities on Earth. "Random planet" takes you to a planet of some star in another galaxy. "Random galaxy" takes you just outside another galaxy, a different one each time.
+## Go anywhere
+
+The picker lists every city in the game, and the planets and moons of our solar system. To reach other star systems, fly there. "Random city" takes you to one of the 1000 biggest cities on Earth. "Random planet" takes you to a planet of some star in another galaxy. "Random galaxy" takes you just outside another galaxy, a different one each time.
+
+## Wreck a city
 
 In Free Mode, telekinesis also works on the pieces of buildings you cut off, with the same buttons as for cars: hold the right mouse button on a loose piece to pull it to you, then left click to throw it. It glows purple while it floats, and the arrow on its roof shows where it will fly. Buildings that still stand stay where they are.
 
@@ -48,7 +52,9 @@ About half of the damaged spots on buildings smoke, at the hole or the heat visi
 
 Fly fast enough (150 m/s or more) and you go straight through buildings, with an explosion and a hole in each one.
 
-You can destroy whole galaxies too. Fly out of the galaxy you're in, or use "Random galaxy", look at a galaxy, hold the left mouse button to charge a megaton and let go to throw it. Only a megaton that is charged enough to break a planet destroys a galaxy: 30 seconds, or less with a higher charge speed. The mod tells you when it's ready. If you destroy the Milky Way, the Earth and everything else with a name is gone until you start Free Mode again.
+## Destroy a galaxy
+
+Fly out of the galaxy you're in, or use "Random galaxy", look at a galaxy, hold the left mouse button to charge a megaton and let go to throw it. Only a megaton that is charged enough to break a planet destroys a galaxy: 30 seconds, or less with a higher charge speed. The mod tells you when it's ready. If you destroy the Milky Way, the Earth and everything else with a name is gone until you start Free Mode again.
 
 ## Good to know
 
