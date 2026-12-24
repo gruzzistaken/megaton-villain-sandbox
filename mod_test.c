@@ -8,7 +8,9 @@ static void t_log(const char*f,...){va_list a;va_start(a,f);printf("  log: ");vp
 static void t_frame(void(*f)(void)){(void)f;} static int t_held(int k){return keys_down[k];} static int t_new(int k){return keys_new[k];}
 static void t_block(int on){blocked=on;} static void t_text(const char*s){snprintf(shown,sizeof shown,"%s",s?s:"");} static void t_hide(int k,int on){hid[k]=on;}
 static float flashed; static void t_flash(float a){ flashed=a; }
-static const MegaApi t_api={3,t_log,t_frame,t_held,t_new,t_block,t_text,t_hide,t_flash};
+static unsigned vr_pad; static int vr_off; static unsigned t_vr(void){return vr_pad;} static void t_vr_block(int on){vr_off=on;}
+static const MegaApi t_api={4,t_log,t_frame,t_held,t_new,t_block,t_text,t_hide,t_flash,t_vr,t_vr_block};
+static void frame(void);
 static void tap(int k){keys_down[k]=keys_new[k]=1;last_update=GetTickCount();frame();keys_new[k]=0;keys_down[k]=0;last_update=GetTickCount();frame();}
 static int map_game(const char*path){ FILE*f=fopen(path,"rb"); static BYTE file[8000000]; size_t n=fread(file,1,sizeof file,f); IMAGE_NT_HEADERS*nt=(void*)(file+((IMAGE_DOS_HEADER*)file)->e_lfanew); IMAGE_SECTION_HEADER*s=IMAGE_FIRST_SECTION(nt); int i;
   BYTE*m=VirtualAlloc(NULL,nt->OptionalHeader.SizeOfImage,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE); IMAGE_IMPORT_DESCRIPTOR*d; fclose(f); if(!n||!m)return 0;
@@ -565,6 +567,11 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
   tap(PAD_DOT); CHECK(strstr(shown,">  Random galaxy")&&strstr(shown,"    Random planet\n    Random city\n")&&!strstr(shown,"galaxy ()")&&strstr(shown,"    Sun (star)")&&strstr(shown,"Neptune (planet)")); { const char*w="gany"; for(;*w;w++){for(i=0;i<(int)sizeof letters-1;i++)if(letters[i]==*w)break; tap(i);} } CHECK(strstr(shown,">  Ganymede (moon)")); tap(ENTER); CHECK(!strcmp(want_city,"@ganimedes")); want_city[0]=0; message_until=0;
   { const char*w; int k,same=0; char before[64]=""; for(k=0;k<30;k++){ tap(PAD_DOT); tap(DOWN); tap(DOWN); CHECK(strstr(shown,">  Random city")); tap(ENTER); CHECK(want_city[0]&&want_city[0]!='@'&&!typing&&!strncmp(message,"Welcome to ",11)); for(w=city_lines();w&&*w&&(strncmp(w,want_city,strlen(want_city))||w[strlen(want_city)]!='|');w=strchr(w,'\n')+1); CHECK(w&&*w); same+=!strcmp(before,want_city); strcpy(before,want_city); want_city[0]=0; } CHECK(!same); message_until=0; }
   tap(PAD_DOT); tap(0x25); CHECK(!want_clear&&!strcmp(typed,"k")); tap(PAD0); CHECK(!typing&&!menu_open&&!blocked);
+  /* the VR controllers: both sticks for the menu, and nothing from them while it's closed */
+  { int s=speed,q=row; 
+    #define VR(b) (vr_pad=(b),last_update=GetTickCount(),frame(),vr_pad=0,last_update=GetTickCount(),frame())
+    row=ROW_SPEED; VR(VR_UP|VR_RIGHT); VR(VR_LOWER|VR_TRIGGER); VR(VR_UPPER); CHECK(speed==s&&row==ROW_SPEED&&!want_spawn&&!typing&&!menu_open&&!vr_off); VR(VR_BOTH_STICKS|VR_OTHER); CHECK(menu_open&&vr_off&&strstr(shown,"VR: sticks")); VR(VR_RIGHT); CHECK(speed==s+1); VR(VR_LEFT); CHECK(speed==s); VR(VR_DOWN); CHECK(row==ROW_SPEED+1); VR(VR_LOWER); CHECK(want_spawn==1); want_spawn=0;
+    VR(VR_UPPER); CHECK(typing&&!menu_open&&vr_off&&strstr(shown,"VR: stick")); VR(VR_DOWN); CHECK(choice==1); VR(VR_UPPER); CHECK(!typing&&!vr_off&&!want_city[0]); VR(VR_BOTH_STICKS); VR(VR_UPPER); VR(VR_DOWN); VR(VR_TRIGGER); CHECK(!strcmp(want_city,ANY_PLANET)&&!typing&&!vr_off); want_city[0]=0; message_until=0; row=q; VR(VR_BOTH_STICKS); VR(VR_BOTH_STICKS); CHECK(!menu_open&&!vr_off); vr_seen=0; frame(); }
   lists_o[10].items=sub_items; lists_o[10].count=1; frame(); CHECK(!hid[PAD8]); CHECK(strstr(shown,"Free Mode")); lists_o[10].count=0;
   printf(fails?"%d FAILED\n":"MOD ALL OK\n",fails); 
   return fails; }

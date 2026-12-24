@@ -5,7 +5,11 @@
  * Return 1 if the mod started, 0 if it can't run. */
 #ifndef MEGALOADER_H
 #define MEGALOADER_H
-#define MEGA_API_VERSION 3
+#define MEGA_API_VERSION 4
+
+enum { VR_UP = 1, VR_DOWN = 2, VR_LEFT = 4, VR_RIGHT = 8,      /* either stick */
+       VR_TRIGGER = 16, VR_UPPER = 32, VR_LOWER = 64,         /* upper is B or Y, lower is A or X */
+       VR_BOTH_STICKS = 128, VR_OTHER = 256 };                /* both sticks pressed in at once */
 
 typedef struct MegaApi {
     int version;
@@ -24,5 +28,9 @@ typedef struct MegaApi {
     void (*hide_key)(int key, int on);
     /* Version 3. Whites out the whole screen: 0 is not at all, 1 is completely. Stays until changed. */
     void (*flash)(float amount);
+    /* Version 4. The buttons held on the VR controllers, left and right together: VR_... below. 0 without a headset. */
+    unsigned (*vr_buttons)(void);
+    /* While on, the game sees no buttons or sticks on the VR controllers. Text always shows in the headset too. */
+    void (*block_vr)(int on);
 } MegaApi;
 #endif

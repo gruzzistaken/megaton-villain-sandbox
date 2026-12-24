@@ -5633,12 +5633,40 @@ static DWORD help_since;
 static int menu_open, closing;
 static DWORD held_since[256], last_repeat[256];
 
+/* In VR the controllers stand in for a few of the keys: which ones depends on what's open. Both sticks pressed in is the menu. */
+static unsigned vr_now, vr_new;
+static int vr_seen;                     /* there are controllers, so it's worth telling about them */
+static void read_vr(int playing)
+{
+    unsigned now = mega->version >= 4 && playing ? mega->vr_buttons() : 0;
+    vr_new = now & ~vr_now;
+    vr_now = now;
+    if (now) vr_seen = 1;
+}
+static unsigned vr_button(int key)
+{
+    int open = menu_open || typing;
+    switch (key) {
+        case PAD0: return VR_BOTH_STICKS | (typing ? VR_UPPER : 0);
+        case PAD_DOT: return menu_open ? VR_UPPER : 0;
+        case PAD8: return menu_open ? VR_LOWER : 0;
+        case ENTER: return typing ? VR_TRIGGER : 0;
+        case UP: return open ? VR_UP : 0;
+        case DOWN: return open ? VR_DOWN : 0;
+        case LEFT: return menu_open ? VR_LEFT : 0;
+        case RIGHT: return menu_open ? VR_RIGHT : 0;
+    }
+    return 0;
+}
+static int pressed(int key) { return mega->key_pressed(key) || (vr_new & vr_button(key)); }
+static int held(int key) { return mega->key_held(key) || (vr_now & vr_button(key)); }
+
 /* True when a key goes down, and again while it's held. */
 static int repeats(int key)
 {
     DWORD now = GetTickCount();
-    if (mega->key_pressed(key)) { held_since[key] = last_repeat[key] = now; return 1; }
-    if (mega->key_held(key) && held_since[key] && now - held_since[key] > 400 && now - last_repeat[key] > 60) {
+    if (pressed(key)) { held_since[key] = last_repeat[key] = now; return 1; }
+    if (held(key) && held_since[key] && now - held_since[key] > 400 && now - last_repeat[key] > 60) {
         last_repeat[key] = now;
         return 1;
     }
@@ -5665,6 +5693,7 @@ static void draw(int playing)
             }
         if (!found_count) ADD("Nothing found\n");
         ADD("\nUp / Down or Keypad 7 / 9: choose     Enter: go     Keypad 0: close\n");
+        if (vr_seen) ADD("VR: stick up / down, trigger: go, B or Y: close\n");
     } else if (menu_open) {
         ADD("VILLAIN SANDBOX\nKeypad 0: open or close this menu\nKeypad . : go to a city, planet, moon or galaxy\n\n");
 #define ARROW(n) ((n) == row ? ">  " : "    ")
@@ -5677,6 +5706,7 @@ static void draw(int playing)
 #undef ARROW
         ADD("Up / Down: select     Left / Right: change\n");
         ADD("Keypad 8: spawn 1     Keypad 5: spawn %d     K: remove all\nKeypad 7 / 9: change enemy without the menu\nEnemies here now: %d\n", WAVE, enemy_count);
+        if (vr_seen) ADD("VR: sticks to select and change, B or Y: go somewhere, A or X: spawn 1, both sticks in: close\n");
     } else if (!help_seen) {
         ADD("VILLAIN SANDBOX\n\n"
             "Keypad 0:  menu, for charge speed, cooldowns and multishot\n"
@@ -5684,6 +5714,7 @@ static void draw(int playing)
             "Keypad 8:  spawn an enemy  (Keypad 7 / 9 picks which)\n\n"
             "Break a planet: fly close to it and hold the left mouse button until it says\n\"Planet breaker ready\". Then aim at the planet and let go.\n"
             "Throw things: hold the right mouse button on a car or a loose piece of a building,\nthen left click. The middle button drops it.\n\n"
+            "In VR: press both thumbsticks in to open the menu.\n\n"
             "This goes away by itself. Keypad 0 shows the menu.\n");
     }
     if (playing && message_until && (int)(message_until - GetTickCount()) > 0) ADD("%s%s\n", n ? "\n" : "", message);
@@ -5730,7 +5761,7 @@ static void type_keys(void)
         int up = repeats(UP), pad_up = repeats(PAD7), down = repeats(DOWN), pad_down = repeats(PAD9);
         if (up || pad_up) choice = (choice + found_count - 1) % found_count;
         if (down || pad_down) choice = (choice + 1) % found_count;
-        if (mega->key_pressed(ENTER) || mega->key_pressed(PAD_ENTER)) {
+        if (pressed(ENTER) || mega->key_pressed(PAD_ENTER)) {
             char name[128], country[16];
             const char *line = found[choice];
             if (!strncmp(line, ANY_CITY "|", sizeof ANY_CITY) && !(line = random_city())) {
@@ -5781,7 +5812,7 @@ static int menu_arrows(void)
 
 static void frame(void)
 {
-    static int arrows_taken;
+    static int arrows_taken, vr_taken;
     int playing, i;
     GLOBAL(BYTE, FREE_UNLOCKED) = 1;
     playing = last_update && GetTickCount() - last_update < 300 && in_free_mode();
@@ -5796,17 +5827,18 @@ static void frame(void)
         for (i = 0; i < COUNT(own_keys); i++) mega->hide_key(own_keys[i], playing);
         if (!playing) { stop_typing(); want_spawn = want_clear = 0; want_city[0] = go_on.city[0] = 0; }
     }
+    read_vr(playing);
     if (closing && !typing) {               /* the keys come back once all are up */
         for (i = 0; i < 256 && !mega->key_held(i); i++) {}
         if (i == 256 || !playing) { closing = 0; mega->block_game_keys(0); }
     }
     if (playing && !closing) {
-        if (mega->key_pressed(PAD0)) {
+        if (pressed(PAD0)) {
             if (typing) stop_typing();
             else { menu_open = !menu_open; mega->log(menu_open ? "menu opened" : "menu closed"); }
         } else if (typing) {
             type_keys();
-        } else if (mega->key_pressed(PAD_DOT)) {
+        } else if (pressed(PAD_DOT)) {
             typing = 1;
             mega->log("city picker opened");
             menu_open = 0;
@@ -5821,7 +5853,7 @@ static void frame(void)
                 mega->log("enemy chosen: %s", enemies[enemy].name);
                 if (!menu_open) say("Enemy: %s (%d/%d). Keypad 8 spawns it", enemies[enemy].name, enemy + 1, COUNT(enemies));
             }
-            if (mega->key_pressed(PAD8)) { want_spawn = 1; say("Spawned %s", enemies[enemy].name); }
+            if (pressed(PAD8)) { want_spawn = 1; say("Spawned %s", enemies[enemy].name); }
             if (mega->key_pressed(PAD5)) { want_spawn = WAVE; say("Spawned %d x %s", WAVE, enemies[enemy].name); }
             if (mega->key_pressed(KEY_K)) want_clear = 1;
         }
@@ -5834,6 +5866,10 @@ static void frame(void)
         if (!help_since) help_since = GetTickCount() | 1;
         if (menu_open || typing || (int)(GetTickCount() - help_since) > HELP_TIME) help_seen = 1;
     } else help_since = 0;
+    if (mega->version >= 4 && vr_taken != (playing && (menu_open || typing))) {
+        vr_taken = !vr_taken;
+        mega->block_vr(vr_taken);
+    }
     save_settings(!playing);
     draw(playing);
 }
