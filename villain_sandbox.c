@@ -1352,31 +1352,58 @@ static void gas_colours(BYTE *planet, float tint[4][3])
     for (i = 0; i < 4; i++) for (k = 0; k < 3; k++) tint[i][k] = light[i] * powf(colour[k], deep[i]);
 }
 
-/* Which way a planet's rings lie: 3 directions, the second one straight up from them. 0 when it has none. */
-static int find_ring(BYTE *scene, const char *planet, float *out)
+/* A planet's rings, or -1 when it has none. Saturn's are called saturn_ring. Planets the game makes up have
+ * other names for theirs, so what counts is where they are: around the planet's middle, where nothing else is. */
+static void refresh_planet(BYTE *planet) { ((void (__thiscall *)(BYTE *))AT(0x80a030))(planet); }
+static void (*do_refresh)(BYTE *) = refresh_planet;
+static int ring_place(BYTE *scene, const char *planet, const float *middle, float radius)
 {
     List *rings = objects(scene, TYPE_RING);
-    char name[64];
+    char name[72];
     unsigned i;
-    int k;
+    int k, found = -1;
+    float best = radius * 0.5f;
     snprintf(name, sizeof name, "%s_ring", planet);
     for (i = 0; rings && i < rings->count; i++) {
         BYTE *ring = rings->items[i];
-        if (ring[0x1c] & 8 || strcmp(planet_name(ring), name)) continue;
-        if (*(int *)(ring + 0x70) == -1) ((void (__thiscall *)(BYTE *))AT(0x80a030))(ring);
-        memcpy(out, ring + 0x70, 12 * sizeof *out);
-        for (k = 0; k < 3; k++) if (!make_unit(out + k * 4)) return 0;
-        return 1;
+        const float *at = (float *)(ring + 0x60);
+        float gap = 0;
+        if (ring[0x1c] & 8) continue;
+        if (!strcmp(planet_name(ring), name)) return i;
+        if (*(void **)(ring + 0xe0)) {          /* it hangs on something, so its own place isn't the real one */
+            if (*(int *)(ring + 0x70) == -1) do_refresh(ring);
+            at = (float *)(ring + 0xa0);
+        }
+        for (k = 0; k < 3; k++) gap += (at[k] - middle[k]) * (at[k] - middle[k]);
+        if ((gap = sqrtf(gap)) < best) { best = gap; found = i; }
     }
-    return 0;
+    return found;
 }
+/* Which way the rings lie: 3 directions, the second one straight up from them, and then how big they are next to Saturn's. */
+#define RING_EDGE        2.27f          /* Saturn's outer edge, in planet sizes */
+static int find_ring(BYTE *scene, const char *planet, const float *middle, float radius, float *out)
+{
+    int k, i = ring_place(scene, planet, middle, radius);
+    BYTE *ring;
+    float edge;
+    if (i < 0) return 0;
+    ring = objects(scene, TYPE_RING)->items[i];
+    if (*(int *)(ring + 0x70) == -1) do_refresh(ring);
+    memcpy(out, ring + 0x70, 12 * sizeof *out);
+    for (k = 0; k < 3; k++) if (!make_unit(out + k * 4)) return 0;
+    edge = *(float *)(ring + 0x1e0) / radius;
+    out[12] = edge > 1.3f && edge < 6 ? edge / RING_EDGE : 1;
+    mega->log("its ring is called \"%s\" and is %.2f planets big", planet_name(ring), edge);
+    return 1;
+}
+static void remove_rings(BYTE *scene, const char *planet, const float *middle, float radius);
 
 static int dress(BYTE *scene, BYTE *planet, const float *ring);
 static void clear_props(void);
 static int start_nova(BYTE *scene, BYTE *star)
 {
     static BYTE __attribute__((aligned(16))) step[0x1000];
-    float middle[3], radius, ring[12];
+    float middle[3], radius, ring[13];
     int ringed;
     if (nova.going) return 0;
     clear_props();
@@ -1398,7 +1425,7 @@ static int start_nova(BYTE *scene, BYTE *star)
         nova.look = &star_looks[star_kind(nova.color)];
         mega->log("a %s star", nova.look == &star_looks[RED] ? "red" : nova.look == &star_looks[BLUE] ? "blue" : "yellow");
     }
-    ringed = nova.kind == 1 && find_ring(scene, planet_name(star), ring);
+    ringed = nova.kind == 1 && find_ring(scene, planet_name(star), middle, radius, ring);
     step_in(step, scene);
     nova.belts = dress(scene, star, ringed ? ring : NULL);
     put_effects_back();
@@ -1425,7 +1452,8 @@ static int start_nova(BYTE *scene, BYTE *star)
 static int chunks_going(void);
 #define ERUPTION         "planetary_explosion_pre"      /* 3 parts: sound, fire, smoke. Made for a city seen from space */
 #define ROCK_END         13.5f
-static struct { int going, count; char planet[64]; float time, next, middle[3], seen_from[3], radius; } rock;
+static struct { int going, count, ringed; char planet[64]; float time, next, middle[3], seen_from[3], radius; } rock;
+static void dress_rock(BYTE *scene, BYTE *planet, const float *ring);
 static void (*do_play)(const char *, const float *, float, unsigned, unsigned) = play_effect;
 
 static float dot(const float *a, const float *b);
@@ -1481,6 +1509,8 @@ static void rock_settings(float radius)
 
 static void start_rock(BYTE *planet, const float *from)
 {
+    BYTE *scene = planet_scene();
+    float ring[13];
     memset(&rock, 0, sizeof rock);
     memcpy(rock.middle, ((float *(__thiscall *)(void *))AT(0x44b430))(planet), sizeof rock.middle);
     memcpy(rock.seen_from, from, sizeof rock.seen_from);
@@ -1488,6 +1518,10 @@ static void start_rock(BYTE *planet, const float *from)
     if (!(rock.radius > 0)) return;
     snprintf(rock.planet, sizeof rock.planet, "%s", planet_name(planet));
     mega->log("rocky planet: %s, radius %.2f", planet_name(planet), rock.radius);
+    if (scene && find_ring(scene, rock.planet, rock.middle, rock.radius, ring)) {
+        rock.ringed = 1;
+        dress_rock(scene, planet, ring);
+    }
     rock_settings(rock.radius);
     do_play(COMMON, rock.middle, rock.radius / 6.37f * 1.8f, 11, ONLY_SPARKS);      /* these wait for the burst by themselves */
     rock.going = 1;
@@ -1501,6 +1535,14 @@ static int rock_is_back(BYTE *scene)
     for (i = 0; planets && i < planets->count; i++)
         if (!(planets->items[i][0x1c] & 8) && !strcmp(planet_name(planets->items[i]), rock.planet)) return 1;
     return 0;
+}
+
+/* The planet is gone by then, so its rings go too. */
+static void lose_ring(void)
+{
+    BYTE *scene = rock.ringed ? planet_scene() : NULL;
+    rock.ringed = 0;
+    if (scene) remove_rings(scene, rock.planet, rock.middle, rock.radius);
 }
 
 static void run_rock(float seconds)
@@ -1528,6 +1570,7 @@ static void run_rock(float seconds)
         if (made == 3 || rock.time >= ROCK_END - 0.5f) rock.next = rock.time + 0.05f;       /* a slow frame: don't catch up */
         step_out(step);
     }
+    if (rock.time >= NOVA_BLAST + 0.1f) lose_ring();          /* the flash hides it, and the pieces take over */
     white = rock.time < NOVA_BLAST ? 0 : 1.1f - (rock.time - NOVA_BLAST) / 0.45f;
     if (rock.time < NOVA_BLAST + 2) mega->flash(white > 1 ? 1 : white > 0 ? white : 0);
     if (rock.time >= ROCK_END) { mega->log("%d extra blasts", rock.count); rock.going = 0; }
@@ -2656,7 +2699,7 @@ static void prop_matrix(const Prop *p, int which, float time, const float *seen,
         case CORE: size = core_size(time); break;
         case BOLT: size = bolt_is_on(which, time) ? belts_size(time) * 1.025f : 0; break;
         case BELT: size = belts_size(time); break;
-        case ICE: size = age > p->end - p->born - 3 ? (p->end - time) / 3 : 1; break;
+        case ICE: size = p->size * (age > p->end - p->born - 3 ? (p->end - time) / 3 : 1); break;
         case GLOW: size = p->size * (1 + 0.06f * sinf(time * 9)); break;
         case FLARE: size = time < GALAXY_BLAST ? 0.12f + 0.5f * (time / GALAXY_BLAST) * (time / GALAXY_BLAST) * (1 + 0.1f * sinf(time * 14)) : 0.7f + 1.3f * (1 - expf(-(time - GALAXY_BLAST) * 3)); break;
         case SWARM: case SHOCK: size = cloud_size(p, time); break;
@@ -2693,7 +2736,7 @@ static void prop_matrix(const Prop *p, int which, float time, const float *seen,
         times(lean, turn, m);
         times(m, base, out);
     }
-    for (i = 0; i < 3; i++) out[12 + i] = at[i] + (p->kind == ICE ? p->way[i] * (RING_MIDDLE + p->speed * age) * props.radius : 0);
+    for (i = 0; i < 3; i++) out[12 + i] = at[i] + (p->kind == ICE ? p->way[i] * (RING_MIDDLE + p->speed * age) * p->size * props.radius : 0);
 }
 
 static void hide_looks(void) { memset(look_of, 0, sizeof look_of); }
@@ -3037,6 +3080,32 @@ static int make_belts(const Ball *ball, float size, Heap *belt)
     }
     return 1;
 }
+/* The rings break into 12 swarms of ice that fly off when the planet bursts. */
+static void shatter_ring(BYTE *like, const float *ring)
+{
+    Layer l[2];
+    Prop *p;
+    int i, k;
+    for (i = 0; i < 12; i++) {
+        float from = 6.2831853f * i / 12, to = from + 6.2831853f / 12, mid[3] = {cosf((from + to) / 2) * RING_MIDDLE, 0, sinf((from + to) / 2) * RING_MIDDLE}, box[4], light[4];
+        memset(l, 0, sizeof l);
+        l[0].look = L_ICE; l[1].look = L_DUST; l[1].heat = as_it_is;
+        memcpy(box, puff_box, sizeof box);
+        make_ice(&l[0].heap, from, to, 1.25f, 2.27f, 90, mid);
+        for (k = 0; k < 10; k++) {
+            float turn = chance(from, to), out = chance(1.25f, 2.27f), at[3] = {cosf(turn) * out - mid[0], 0, sinf(turn) * out - mid[2]}, r[3] = {0.2f, 0, 0}, u[3] = {0, 0, 0.2f};
+            light[0] = light[1] = light[2] = light[3] = chance(0.3f, 1);
+            put_picture(&l[1].heap, at, r, u, box, light);
+        }
+        if (!(p = add_prop(ICE, l, 2, like, NOVA_BLAST, NOVA_BLAST + 40))) continue;
+        for (k = 0; k < 3; k++) p->way[k] = (mid[0] * ring[k] + mid[2] * ring[8 + k]) / RING_MIDDLE + chance(-0.12f, 0.12f);
+        p->speed = chance(0.16f, 0.3f);
+        p->spin = chance(-0.12f, 0.12f);
+        p->lean = chance(-0.1f, 0.1f);
+        p->size = ring[12];
+        for (k = 0; k < 9; k++) p->base[k] = ring[k / 3 * 4 + k % 3];
+    }
+}
 static int dress_gas(BYTE *planet, BYTE *like, const float *ring)
 {
     static const float flat[3] = {0}, big_right[3] = {1, 0, 0}, big_up[3] = {0, 1, 0}, full[4] = {1, 1, 1, 1};
@@ -3046,7 +3115,7 @@ static int dress_gas(BYTE *planet, BYTE *like, const float *ring)
     float middle[3], size = model_size(like, middle) / sqrtf(3);
     Layer l[4];
     Prop *p;
-    int i, k;
+    int i;
     ball.at = *(float **)(like + 0x1c); ball.count = *(unsigned *)(like + 0x20); ball.uv = *(DWORD **)(like + 0x4c); ball.index = *(unsigned **)(like + 0x7c); ball.corners = *(unsigned *)(like + 0x80);
     if (!(size > 0) || !ball.index || !ball.corners || *(unsigned *)(like + 0x50) < ball.count || !parts || !*(unsigned *)(like + 0x298)) { mega->log("no belts: %u points, %u corners, %u parts", ball.count, ball.corners, *(unsigned *)(like + 0x298)); return 0; }
     if (!make_belts(&ball, size, belt)) { for (i = 0; i < BELTS; i++) free(belt[i].corner); return 0; }
@@ -3076,24 +3145,7 @@ static int dress_gas(BYTE *planet, BYTE *like, const float *ring)
     }
     for (i = 0; i < LAYERS; i++) add_cloud(like, L_GAS + i, layer_goes[i], layer_goes[i] + 5, 0.78f, 1, 170, 0.17f, 1.3f, 0.95f - 0.2f * i, 0.34f);
     add_cloud(like, L_GAS + 3, NOVA_BLAST, NOVA_BLAST + 30, 0.35f, 1, 170, 0.2f, 1.7f, 0.3f, 0.55f);
-    if (ring) for (i = 0; i < 12; i++) {
-        float from = 6.2831853f * i / 12, to = from + 6.2831853f / 12, mid[3] = {cosf((from + to) / 2) * RING_MIDDLE, 0, sinf((from + to) / 2) * RING_MIDDLE}, box[4], light[4];
-        memset(l, 0, sizeof l);
-        l[0].look = L_ICE; l[1].look = L_DUST; l[1].heat = as_it_is;
-        memcpy(box, puff_box, sizeof box);
-        make_ice(&l[0].heap, from, to, 1.25f, 2.27f, 90, mid);
-        for (k = 0; k < 10; k++) {
-            float turn = chance(from, to), out = chance(1.25f, 2.27f), at[3] = {cosf(turn) * out - mid[0], 0, sinf(turn) * out - mid[2]}, r[3] = {0.2f, 0, 0}, u[3] = {0, 0, 0.2f};
-            light[0] = light[1] = light[2] = light[3] = chance(0.3f, 1);
-            put_picture(&l[1].heap, at, r, u, box, light);
-        }
-        if (!(p = add_prop(ICE, l, 2, like, NOVA_BLAST, NOVA_BLAST + 40))) continue;
-        for (k = 0; k < 3; k++) p->way[k] = (mid[0] * ring[k] + mid[2] * ring[8 + k]) / RING_MIDDLE + chance(-0.12f, 0.12f);
-        p->speed = chance(0.16f, 0.3f);
-        p->spin = chance(-0.12f, 0.12f);
-        p->lean = chance(-0.1f, 0.1f);
-        for (k = 0; k < 9; k++) p->base[k] = ring[k / 3 * 4 + k % 3];
-    }
+    if (ring) shatter_ring(like, ring);
     return 1;
 }
 
@@ -3140,6 +3192,25 @@ static int dress(BYTE *scene, BYTE *planet, const float *ring)
     mega->log("%d parts made in %lu ms%s", props.count, GetTickCount() - start, props.hole ? ", it leaves a black hole" : "");
     return belts;
 }
+/* A rocky planet comes apart by itself, so this is only for its rings. */
+static void dress_rock(BYTE *scene, BYTE *planet, const float *ring)
+{
+    BYTE *like = *(BYTE **)(planet + 0x110);
+    clear_props();
+    memset(&props, 0, sizeof props);
+    memcpy(props.middle, rock.middle, sizeof props.middle);
+    props.radius = rock.radius;
+    props.now = 1;
+    props.dice = rand();
+    props.scene = scene;
+    finish_cut();                       /* it needs the seed too */
+    bend_seed = rand() * 32768u + rand();
+    light_above = 0.002f;
+    if (!like || !make_prop_looks()) return;
+    shatter_ring(like, ring);
+    colour_props(0);
+    mega->log("its rings are in %d parts", props.count);
+}
 static void (*do_place_prop)(BYTE *, const float *) = place_object;
 
 static void run_props(float seconds)
@@ -3182,7 +3253,7 @@ static void run_props(float seconds)
 /* Travelling moves what's left of the last planet along with you. */
 static void stop_breaking(void)
 {
-    if (rock.going) { rock.going = 0; mega->flash(0); }
+    if (rock.going) { rock.going = 0; lose_ring(); mega->flash(0); }
     if (ruin.going) { ruin.going = 0; mega->flash(0); if (!ruin.gone) mega->log("the galaxy stays, something else came first"); }
     clear_chunks();
     clear_props();
@@ -3209,8 +3280,12 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_break_rock(BYT
 /* Off the map for good, the way the game does it when a planet explodes. */
 static void remove_object(BYTE *scene, unsigned type, unsigned place)
 {
+    List *all = objects(scene, type);
+    unsigned i;
     static BYTE __attribute__((aligned(16))) step[0x1000];
-    BYTE *star = objects(scene, type)->items[place], *root = GLOBAL(BYTE *, 0xa8b7cc), *entry;
+    BYTE *star = all->items[place], *root = GLOBAL(BYTE *, 0xa8b7cc), *entry;
+    if (!*(char **)(star + 8) || !**(char **)(star + 8)) root = NULL;
+    for (i = 0; i < all->count; i++) if (i != place && !(all->items[i][0x1c] & 8) && !strcmp(planet_name(all->items[i]), planet_name(star))) root = NULL;     /* the map goes by name, and that could be another one */
     if (root) {
         entry = ((BYTE *(__thiscall *)(void *, void *))AT(0x45a790))(root, *(void **)(star + 8));
         if (entry) ((void (__cdecl *)(void *, const char *))AT(0x55e590))(entry + 8, (const char *)AT(0xa0a2d4));
@@ -3222,19 +3297,13 @@ static void remove_object(BYTE *scene, unsigned type, unsigned place)
 }
 
 /* A planet's rings go with it. */
-static void remove_rings(BYTE *scene, const char *planet)
+static void remove_rings(BYTE *scene, const char *planet, const float *middle, float radius)
 {
+    int i = ring_place(scene, planet, middle, radius);
     List *rings = objects(scene, TYPE_RING);
-    char name[64];
-    unsigned i;
-    snprintf(name, sizeof name, "%s_ring", planet);
-    for (i = 0; rings && i < rings->count; i++) {
-        if (rings->items[i][0x1c] & 8 || strcmp(planet_name(rings->items[i]), name)) continue;
-        remove_object(scene, TYPE_RING, i);
-        mega->log("%s is gone too", name);
-        return;
-    }
-    mega->log("no %s here, %u rings in all", name, rings ? rings->count : 0);
+    if (i < 0) { mega->log("%s has no ring, %u in all", planet, rings ? rings->count : 0); return; }
+    mega->log("its ring \"%s\" is gone too", planet_name(rings->items[i]));
+    remove_object(scene, TYPE_RING, i);
 }
 
 /* A burst of fire from the star's edge or the side you see, bigger and more often as it goes on. */
@@ -3278,7 +3347,7 @@ static void run_nova(float seconds)
         if (nova.time >= NOVA_BLAST + 0.1f) {
             mega->log("it is gone");
             if (nova.kind == 2) keep_light(nova.middle, nova.color);
-            remove_rings(scene, planet_name(nova.star));
+            remove_rings(scene, planet_name(nova.star), nova.middle, nova.radius);
             remove_object(scene, TYPE_PLANET, i);
             nova.star = NULL;
         } else {
@@ -3301,8 +3370,6 @@ static void run_nova(float seconds)
  * and when they all jump the same way, so does everything here. */
 typedef struct { BYTE *planet; float m[12]; } Mark;             /* 3 directions and a place */
 static Mark marks[4];
-static void refresh_planet(BYTE *planet) { ((void (__thiscall *)(BYTE *))AT(0x80a030))(planet); }
-static void (*do_refresh)(BYTE *) = refresh_planet;
 
 static int read_mark(BYTE *planet, float *m)
 {
