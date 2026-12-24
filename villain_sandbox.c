@@ -3899,7 +3899,7 @@ static void __attribute__((thiscall, force_align_arg_pointer)) my_draw_arrow(BYT
         const float *box = box_of(piece);
         for (k = 0; k < 3; k++) length = fmaxf(length, box[k + 3] - box[k]);
         bigger = fmaxf(length / ARROW_LONG, 1);
-        for (k = 0; k < 3; k++) start[k] = k == 1 ? box[4] + 2 * thick * bigger : (box[k] + box[k + 3]) / 2;
+        for (k = 0; k < 3; k++) start[k] = k == 1 ? box[4] + thick * bigger : (box[k] + box[k + 3]) / 2;
         for (k = 0; k < 3; k++) end[k] = start[k] + (to[k] - from[k]) * bigger;
         draw_arrow(player, with, start, end, way, thin * bigger, thick * bigger, color);
         return;
@@ -3937,7 +3937,10 @@ static void pull_pieces(BYTE *player)
         pull.last = pull.piece;
     }
     /* it glows until it stops floating */
-    if (pull.last && (!is_loose_piece(pull.last) || !part_of(pull.last, PART_LIFTED)) && pull.last != pull.piece) pull.last = NULL;
+    if (pull.last && pull.last != pull.piece && (!is_loose_piece(pull.last) || !part_of(pull.last, PART_LIFTED))) {
+        mega->log(is_loose_piece(pull.last) ? "the building piece stopped floating" : "the floating building piece is gone");
+        pull.last = NULL;
+    }
     if (pull.last && now - pull.glow > GLOW_EVERY) {
         do_glow(pull.last, 0);
         pull.glow = now;
