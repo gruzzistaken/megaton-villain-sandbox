@@ -5183,6 +5183,20 @@ typedef int (__cdecl *TouchFn)(Touch);
 static TouchFn real_touch[3];
 static int bumps, touches, turns;
 
+/* The check tests every triangle of every piece of a broken planet, which took 40 to 200 ms a frame: he doesn't need that, so
+ * he flies through them. [10] is the list of the types he can bump into, and this gives a copy without the pieces. */
+static List *without_pieces(List *types)
+{
+    static void *kept[64];
+    static List fewer;
+    unsigned i, n = 0;
+    if (!chunks_going() || GLOBAL(BYTE *, 0xa97f04) != chunks.scene || !types || types->count > COUNT(kept)) return types;
+    for (i = 0; i < types->count; i++) if ((int)(size_t)types->items[i] != GLOBAL(int, TYPE_PIECE)) kept[n++] = types->items[i];
+    fewer.items = (void *)kept;
+    fewer.count = n;
+    return &fewer;
+}
+
 static int touch(int which, Touch t)
 {
     float *at = (float *)t.v[0], *way = (float *)t.v[1], before[6], push[3], ball[4], size;
@@ -5191,6 +5205,7 @@ static int touch(int which, Touch t)
     int i, hit;
     memcpy(before, at, 12);
     memcpy(before + 3, way, 12);
+    if (!which) t.v[10] = (DWORD)(size_t)without_pieces((List *)(size_t)t.v[10]);
     hit = real_touch[which](t) & 0xff;
     if (!hit || flight.known < 2 || !was_playing) return hit;
     if (sqrtf(dot(flight.speed, flight.speed)) < FAST * 0.7f) return hit;

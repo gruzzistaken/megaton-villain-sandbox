@@ -363,6 +363,10 @@ static void test_travel(void)
         flight.known=2; flight.since=.1f; flight.speed[0]=300; flight.speed[1]=flight.speed[2]=0; was_playing=1; tunnels=5;
         tc_hit=0; CHECK(!touch_scene(x)&&p[0]==1); tc_hit=1; tc_up=0; CHECK(!touch_scene(x)&&p[0]==1&&w[0]==10&&w[2]==0); CHECK(!touch_mesh(x)&&!touch_object(x)&&w[0]==10);
         *(int*)(thing+0x14)=GLOBAL(int,TYPE_UFO); CHECK(touch_object(x)==1&&w[0]==-5); w[0]=10; w[2]=0; tc_up=9; CHECK(touch_scene(x)==1&&w[1]==9); w[0]=10; w[1]=w[2]=0; tc_up=0;
+        { static int kinds[3]; static BYTE place[16]; List all; BYTE *was=GLOBAL(BYTE*,0xa97f04); kinds[0]=901; kinds[1]=GLOBAL(int,TYPE_PIECE); kinds[2]=902; all.items=(BYTE**)kinds; all.count=3;      /* pieces of a broken planet don't stop him */
+          chunks.count=0; CHECK(without_pieces(&all)==&all); chunks.count=1; chunks.scene=place; CHECK(without_pieces(&all)==&all); GLOBAL(BYTE*,0xa97f04)=place;
+          CHECK(without_pieces(NULL)==NULL); { List *f=without_pieces(&all); CHECK(f!=&all&&f->count==2&&(int)f->items[0]==901&&(int)f->items[1]==902&&all.count==3); }
+          all.count=65; CHECK(without_pieces(&all)==&all); chunks.count=0; chunks.scene=NULL; GLOBAL(BYTE*,0xa97f04)=was; }
         flight.since=2; CHECK(touch_scene(x)==1); w[0]=10; w[2]=0; sm_number=5; CHECK(!touch_scene(x)&&w[0]==10); sm_number=0; flight.since=.1f; flight.speed[0]=50; CHECK(touch_scene(x)==1); flight.known=0; }
       /* the part of the building that's left smokes, and nothing when it's gone */
       forget_smoke(); sm_made=0; do_buildings=thin_building; { float in[3]={100,40,91}; note_hit_on(in,TUNNEL,TUNNEL,12); note_hit_on(in,TUNNEL,TUNNEL,12); CHECK(hit_count==1); run_smoke(me,0); CHECK(sm_made==1&&smokes[0].building==12&&fabs(sm_at[0]-88)<4); forget_smoke(); sm_made=0; note_hit_on(in,TUNNEL,TUNNEL,13); run_smoke(me,0); CHECK(!sm_made&&!hit_count); }
