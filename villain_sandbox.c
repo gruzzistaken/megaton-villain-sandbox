@@ -778,14 +778,58 @@ static void end_watch(HANDLE watcher)
 
 static void stop_breaking(void);
 static int home_gone(void);
+/* The Earth and the planets only appear when the game loads the Milky Way in the normal way. Straight from a star in another
+ * galaxy it doesn't, and the trip never arrives. So from a scene that isn't on the map, the trip first goes to where the game
+ * itself starts when you begin: just outside the Milky Way. A moment later it goes on from there. */
+#define HOME_FIRST    "go_home"
+#define HOME_WAIT     1000
+static struct { char city[sizeof want_city]; DWORD since; int second; } go_on;
+static int make_home_place(void)
+{
+    static float where[3] = {-0.68f, -0.55f, 0.15f};
+    BYTE *scene, *last;
+    if (find_place(HOME_FIRST)) return 1;
+    if (!first_scene() || !find_place("universe")) return 0;
+    scene = GLOBAL(BYTE *, CURRENT_SCENE);
+    last = GLOBAL(BYTE *, LAST_PLACE);
+    GLOBAL(BYTE *, CURRENT_SCENE) = first_scene();
+    add_place(HOME_FIRST, "universe", where, 0.0f);
+    GLOBAL(BYTE *, CURRENT_SCENE) = scene;
+    GLOBAL(BYTE *, LAST_PLACE) = last;
+    return find_place(HOME_FIRST) != NULL;
+}
+
+/* How many of the scenes here aren't on the map. Also logs them all, from the outside in. */
+static int count_unmapped(void)
+{
+    BYTE *player = GLOBAL(BYTE *, PLAYER), *scene;
+    char line[300] = "";
+    int depth = 0, length = 0, n = 0;
+    for (scene = first_scene(); scene && depth < 16 && length < 230; scene = inner_scene(scene), depth++) {
+        List *list = objects(scene, TYPE_SUBSCENE);
+        BYTE *place = list && list->count ? *(BYTE **)(list->items[0] + SCENE_PLACE) : NULL;
+        if (list && list->count && !place) n++;
+        length += snprintf(line + length, sizeof line - length, " %.24s%s", place ? *(const char **)(place + PLACE_NAME) : "-", player && scene == *(BYTE **)(player + 0x610) ? " (you)" : "");
+    }
+    mega->log("scenes:%s", line);
+    return n;
+}
+
 static int trip_next;                   /* what the trip to a random planet waits for, see run_trip */
 static void do_jobs_once(void)
 {
     DWORD now = GetTickCount();
+    if (want_city[0]) go_on.city[0] = go_on.second = 0;         /* another trip was picked meanwhile */
+    else if (go_on.city[0] && now - go_on.since >= HOME_WAIT) {
+        strcpy(want_city, go_on.city);
+        go_on.city[0] = 0;
+        go_on.second = 1;
+    }
     if (want_city[0]) {
-        char text[256], city[sizeof want_city + 4];
+        char text[256], city[sizeof want_city + 4], picked[sizeof want_city];
         int planet = want_city[0] == '@', ready;
         strcpy(city, want_city);
+        strcpy(picked, want_city);
         trip_next = 0;
         want_city[0] = 0;       /* first, because travelling updates the player again */
         check_map();
@@ -805,6 +849,14 @@ static void do_jobs_once(void)
             ready = !home_gone() && !is_destroyed("earth") && make_place(city);
             snprintf(text, sizeof text, "CScriptTeleportPlayer { pos { \"%s\" { 0.0 500.0 0.0 } } }", city);
         }
+        if (ready && strncmp(city, "go_galaxy", 9) && count_unmapped() && !go_on.second && make_home_place()) {
+            mega->log("going to the Milky Way first, %s comes after that", city);
+            strcpy(go_on.city, picked);
+            go_on.since = now;
+            strcpy(city, HOME_FIRST);
+            snprintf(text, sizeof text, "CScriptTeleportPlayer { pos { \"%s\" { 0.0 0.0 0.0 } } }", city);
+        }
+        go_on.second = 0;
         if (ready) {
             mega->log("going to %s", city);
             stop_breaking();
@@ -822,7 +874,7 @@ static void do_jobs_once(void)
                 if (fake) fill_places(fake, NULL);
             }
             mega->log("travel done");
-            if (travel.gave_up) { trip_next = 0; say("Couldn't get there. Try again"); }
+            if (travel.gave_up) { trip_next = go_on.city[0] = 0; say("Couldn't get there. Try again"); }
         } else {
             mega->log("could not find %s on the map", city);
             say(!strncmp(city, "go_galaxy", 9) ? "Couldn't find a galaxy" : planet || home_gone() || is_destroyed("earth") ? "It isn't there any more" : "The game can't find that city");
@@ -4617,7 +4669,7 @@ static void frame(void)
         if (!playing) mega->flash(0);       /* a supernova carries on after a pause */
         mega->log(playing ? "playing Free Mode" : "not playing (menu, loading or another mode)");
         for (i = 0; i < COUNT(own_keys); i++) mega->hide_key(own_keys[i], playing);
-        if (!playing) { stop_typing(); want_spawn = want_clear = 0; want_city[0] = 0; }
+        if (!playing) { stop_typing(); want_spawn = want_clear = 0; want_city[0] = go_on.city[0] = 0; }
     }
     if (closing && !typing) {               /* the keys come back once all are up */
         for (i = 0; i < 256 && !mega->key_held(i); i++) {}
