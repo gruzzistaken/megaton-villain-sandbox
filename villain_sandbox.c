@@ -3983,8 +3983,8 @@ static void pull_pieces(BYTE *player, float seconds)
     }
 }
 
-/* The game throws cars at 300 m a second and everything else at 50. A piece only breaks what it hits above 150, so it's
- * thrown like a car, and where it's stopped the mod does the damage of a crash, as big as the piece. */
+/* The game throws an enemy's bomb at 150 or 300 m a second and everything else, cars too, at 50. A piece only breaks what it
+ * hits above 150, so pieces and cars are thrown at 300, and where it's stopped the mod does the damage of a crash, as big as the piece. */
 #define LAUNCH           0x617d70       /* cdecl(object, velocity, spin, seconds, int, float) */
 #define THROWS           0x5c090c       /* the place in the player's update that calls it */
 #define DAMAGE           0x743930       /* cdecl(note, middle and radius, float, float, flags, vector) */
@@ -3996,7 +3996,7 @@ static void pull_pieces(BYTE *player, float seconds)
 #define DROP_STARTS      0.3f           /* seconds; the way it still moved while it floated doesn't count */
 #define HELD_CAR         0x854          /* in the player: what the game's own pull holds */
 #define OBJECT_TYPE      0x14
-#define CAR_SPEED        100.0f         /* the game throws cars at 150 or 300 */
+#define TYPE_FAST_THROW  0xa88d10       /* always thrown at 300, like some of TYPE_BOMB. The mod leaves both alone */
 #define CRASHES          3              /* one throw can hit this often */
 #define CRASH_GAP        0.3f           /* seconds between them at least */
 #define LOOK_EVERY       0.06f          /* seconds; from one frame to the next the speed jumps about */
@@ -4034,6 +4034,12 @@ static int is_there(BYTE *object, int type, int car)
     return 0;
 }
 
+static int is_bomb(BYTE *object)
+{
+    int type = *(int *)(object + OBJECT_TYPE);
+    return type == GLOBAL(int, TYPE_BOMB) || type == GLOBAL(int, TYPE_FAST_THROW);
+}
+
 static float size_of(BYTE *object)
 {
     const float *box = box_of(object);
@@ -4056,24 +4062,19 @@ static BYTE *__attribute__((cdecl, force_align_arg_pointer)) my_launch(BYTE *obj
 {
     float fast[3], speed = sqrtf(velocity[0] * velocity[0] + velocity[1] * velocity[1] + velocity[2] * velocity[2]);
     BYTE *part;
-    int k, car = speed > CAR_SPEED;
-    if (!in_free_mode() || !(speed > 1)) return do_launch(object, velocity, spin, time, hard, more);
-    if (car && is_there(object, *(int *)(object + OBJECT_TYPE), 1)) {
-        forget_throw(object);
-        follow(object, 1, 0);
-        mega->log("threw a car, %.0f m big, %.0f m/s", size_of(object), speed);
-        return do_launch(object, velocity, spin, time, hard, more);
-    }
-    if (car || !is_loose_piece(object)) {
+    int k, car;
+    if (!in_free_mode() || !(speed > 1) || is_bomb(object)) return do_launch(object, velocity, spin, time, hard, more);
+    car = !is_loose_piece(object);
+    if (car && !is_there(object, *(int *)(object + OBJECT_TYPE), 1)) {
         mega->log("threw something else, %.0f m/s", speed);
         return do_launch(object, velocity, spin, time, hard, more);
     }
     for (k = 0; k < 3; k++) fast[k] = velocity[k] / speed * THROW_SPEED;
-    part = do_launch(object, fast, spin, time, 1, more);
-    if (part && part == part_of(object, PART_LOOSE)) part[LOOSE_BREAKS] = 1;
+    part = do_launch(object, fast, spin, time, car ? hard : 1, more);
+    if (!car && part && part == part_of(object, PART_LOOSE)) part[LOOSE_BREAKS] = 1;
     forget_throw(object);
-    follow(object, 0, 0);
-    mega->log("threw a building piece, %.0f m big, %.0f m/s (the game's own %.0f)", size_of(object), THROW_SPEED, speed);
+    follow(object, car, 0);
+    mega->log("threw a %s, %.0f m big, %.0f m/s (the game's own %.0f)", car ? "car" : "building piece", size_of(object), THROW_SPEED, speed);
     return part;
 }
 
@@ -4085,16 +4086,19 @@ static void follow_dropped(BYTE *piece, int car)
     follow(piece, car, 1);
 }
 
-/* So does a car. */
-static struct { BYTE *car; int type; BYTE *last; int last_type; } held_car;
+/* So does a car, once it stops floating. */
+static struct { BYTE *car; int type; } held_car;
 static void watch_held_car(BYTE *player)
 {
     BYTE *car = *(BYTE **)(player + HELD_CAR);
-    if (car == held_car.car) return;
-    if (held_car.car && is_there(held_car.car, held_car.type, 1)) follow_dropped(held_car.car, 1);
-    held_car.car = car;
-    held_car.type = car ? *(int *)(car + OBJECT_TYPE) : -1;
-    if (car) { forget_throw(car); held_car.last = car; held_car.last_type = held_car.type; }
+    if (car && car != held_car.car && !is_bomb(car)) {
+        forget_throw(car);
+        held_car.car = car;
+        held_car.type = *(int *)(car + OBJECT_TYPE);
+    }
+    if (!held_car.car || held_car.car == car) return;
+    if (!is_there(held_car.car, held_car.type, 1)) held_car.car = NULL;
+    else if (!part_of(held_car.car, PART_LIFTED)) { follow_dropped(held_car.car, 1); held_car.car = NULL; }
 }
 
 /* The middle button lets go of what floats at once, like a throw without a push. Letting go of the right button leaves it
@@ -4123,9 +4127,9 @@ static void let_go(BYTE *player)
         pull.piece = pull.last = NULL;
         pull.coming = 0;
         pull.wait = 1;
-    } else if (held_car.last && is_there(held_car.last, held_car.last_type, 1) && part_of(held_car.last, PART_LIFTED)) {
-        fall(player, held_car.last, 1);
-        held_car.last = NULL;
+    } else if (held_car.car && is_there(held_car.car, held_car.type, 1) && part_of(held_car.car, PART_LIFTED)) {
+        fall(player, held_car.car, 1);
+        held_car.car = NULL;
         pull.wait = 1;
     }
 }
