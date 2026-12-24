@@ -40,6 +40,8 @@ The mod moves you back until you can see all of it. Rocky planets and moons crac
 
 The picker lists the planets and moons of our solar system. To reach other star systems, fly there. "Random city" takes you to one of the 1000 biggest cities on Earth. "Random planet" takes you to a planet of some star in another galaxy. "Random galaxy" takes you just outside another galaxy, a different one each time.
 
+In Free Mode, telekinesis also lifts the pieces of buildings you cut off. Aim it at a loose piece, or close to one, the way you do with cars. Buildings that still stand stay where they are.
+
 You can destroy whole galaxies too. Fly out of the galaxy you're in, or use "Random galaxy", look at a galaxy and hold the left mouse button for 3 seconds. If you destroy the Milky Way, the Earth and everything else with a name is gone until you start Free Mode again.
 
 ## Good to know

@@ -215,6 +215,20 @@ static void test_galaxy(void)
 }
 
 /* travelling away from scenes that aren't on the map, and a trip that never ends */
+static int lifts; static BYTE*lifted_piece; static float lifted_to[3]; static void fake_lift(BYTE*p,const float*to){ lifts++; lifted_piece=p; memcpy(lifted_to,to,12); }
+static void test_lift(void)
+{
+  static BYTE scene[0x40],spot[0x200],pc[5][0x300],loose[0x10],held[0x10],still[0x10]; static List li[200],*tab[200]; static BYTE*sp[1]={spot},*ps[5],*with[2]={still,loose},*both[2]={loose,held},*none[1]={still}; int i; BYTE*was=GLOBAL(BYTE*,CURRENT_SCENE); int a=GLOBAL(int,TYPE_LIFT_SPOT),b=GLOBAL(int,TYPE_PIECE),c=GLOBAL(int,PART_LOOSE),d=GLOBAL(int,PART_LIFTED);
+  for(i=0;i<200;i++) tab[i]=&li[i]; *(List***)(scene+0x1c)=tab; GLOBAL(BYTE*,CURRENT_SCENE)=scene; GLOBAL(int,TYPE_LIFT_SPOT)=21; GLOBAL(int,TYPE_PIECE)=14; GLOBAL(int,PART_LOOSE)=31; GLOBAL(int,PART_LIFTED)=32; *(int*)(loose+8)=31; *(int*)(held+8)=32; *(int*)(still+8)=33; do_lift=fake_lift;
+  *(float*)(spot+0x60)=100; *(float*)(spot+0x64)=10; *(float*)(spot+0x68)=-50;
+  for(i=0;i<5;i++){ float*x=(float*)(pc[i]+BOX); ps[i]=pc[i]; *(BYTE**)(pc[i]+0x110)=pc[i]; *(BYTE***)(pc[i]+0x20)=with; *(int*)(pc[i]+0x24)=2; *(float*)(pc[i]+0x60)=120; *(float*)(pc[i]+0x64)=3; *(float*)(pc[i]+0x68)=-60; x[0]=110; x[1]=5; x[2]=-70; x[3]=130; x[4]=45; x[5]=-50; }
+  *(BYTE***)(pc[1]+0x20)=none; *(int*)(pc[1]+0x24)=1; *(BYTE***)(pc[2]+0x20)=both; pc[3][0x1c]=8; ((float*)(pc[4]+BOX))[0]=151; ((float*)(pc[4]+BOX))[3]=170;
+  li[14].items=ps; li[14].count=5; lift_pieces(); CHECK(!lifts); li[21].items=sp; li[21].count=1; lift_pieces(); CHECK(lifts==1&&lifted_piece==pc[0]&&lifted_to[0]==120&&lifted_to[1]==33&&lifted_to[2]==-60);   /* not a standing one, one that's lifted already, one that's going away or one too far off */
+  ((float*)(pc[4]+BOX))[0]=149; ((float*)(pc[4]+BOX))[1]=60; ((float*)(pc[4]+BOX))[4]=80; ((float*)(pc[4]+BOX))[2]=-51; *(BYTE***)(pc[0]+0x20)=both; lift_pieces(); CHECK(lifts==1); ((float*)(pc[4]+BOX))[1]=12; lift_pieces(); CHECK(lifts==2&&lifted_piece==pc[4]&&lifted_to[1]==26); ((float*)(pc[4]+BOX))[1]=38; lift_pieces(); CHECK(lifts==2||lifted_to[1]==3);
+  spot[0x1c]=8; i=lifts; lift_pieces(); CHECK(lifts==i); GLOBAL(BYTE*,CURRENT_SCENE)=NULL; lift_pieces(); CHECK(lifts==i);
+  CHECK(AT(0x80d740)[0]==0x53&&AT(0x5e2440)[0]==0x8b&&AT(0x44b6c0)[0]!=0xcc);
+  do_lift=game_lift; GLOBAL(BYTE*,CURRENT_SCENE)=was; GLOBAL(int,TYPE_LIFT_SPOT)=a; GLOBAL(int,TYPE_PIECE)=b; GLOBAL(int,PART_LOOSE)=c; GLOBAL(int,PART_LIFTED)=d;
+}
 static int went; static void __thiscall fake_step(BYTE*a,float t){ (void)a; CHECK(t==.5f); went++; }
 static BYTE*seen_place[2]; static void look_run(const char*t){ (void)t; seen_place[0]=*(BYTE**)(((BYTE*)lists_o[GLOBAL(int,TYPE_SUBSCENE)].items[0])+SCENE_PLACE); went++; }
 static void test_travel(void)
@@ -304,7 +318,7 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
     run_chunks(1/60.f); CHECK(placed==2&&chunks.count==2); for(n=0;n<60*46;n++) run_chunks(1/60.f); CHECK(!chunks.count&&(obj[1][0x1c]&8)&&(obj[2][0x1c]&8)&&!(obj[0][0x1c]&8)&&!steps); n=placed; run_chunks(1/60.f); CHECK(placed==n);
     chunks.count=2; chunks.time=1; for(i=0;i<2;i++) chunks.chunk[i].object=obj[i+1]; lists_o[14].count=2; run_chunks(1/60.f); CHECK(!chunks.count);      /* the game dropped one */
     lists_o[14]=oldl; GLOBAL(int,TYPE_PIECE)=oldt; do_place=place_chunk; do_cool=cool_glow; lists_o[11]=oldpl; GLOBAL(int,TYPE_PLANET)=oldk; GLOBAL(BYTE*,PLAYER)=oldp; }
-  test_props(); test_map(); test_galaxy();
+  test_props(); test_map(); test_galaxy(); test_lift();
   /* changing the game's effects: every setting goes back exactly, curves and colours included */
   { static BYTE copy[3][0x200],copy2[10][64]; int k,p; get_part=fake_part; for(k=0;k<3;k++)for(p=0;p<0x200;p++)parts_mem[k][p]=(BYTE)(k*7+p*3); for(k=0;k<10;k++)for(p=0;p<64;p++)points_mem[k][p]=(BYTE)(k+p*5);
     p=0; for(k=1;k<3;k++){ static const int at[]={0x28,0x3c,0xd4,0x14c}; int q; for(q=0;q<4;q++){ *(BYTE**)(parts_mem[k]+at[q]+8)=points_mem[p++]; *(int*)(parts_mem[k]+at[q]+12)=1; } *(BYTE**)(parts_mem[k]+0x11c+16)=points_mem[p++]; *(int*)(parts_mem[k]+0x11c+20)=2; }

@@ -3717,6 +3717,72 @@ static float charged(float before, float after, float times)
     return result > FULL_HOLD + 0.1f ? FULL_HOLD + 0.1f : result;
 }
 
+/* ------------------------------------------------ lifting building pieces */
+/* Telekinesis puts a lifting spot where you aim, and the game floats the cars around it. The top of a building
+ * that was cut off is a loose object too, but the game leaves those out. This gives them the same "being lifted"
+ * part as a car gets, so they float and can be thrown with the same button. */
+#define TYPE_LIFT_SPOT   0xa73778
+#define PART_LOOSE       0xa7376c       /* it moves and falls by itself. Buildings that still stand don't have it */
+#define PART_LIFTED      0xa73770
+#define LIFT_REACH       50.0f          /* the same as for cars */
+#define LIFT_HEIGHT      25.0f          /* how far above the spot its lowest point goes */
+#define LIFT_TIME        15.0f          /* seconds until it sinks again */
+#define CAN_THROW        0x10000000
+#define BOX              0x12c          /* smallest x, y, z, then the largest */
+
+static BYTE *part_of(BYTE *object, unsigned type)
+{
+    BYTE **parts = *(BYTE ***)(object + 0x20);
+    int i, count = *(int *)(object + 0x24), want = GLOBAL(int, type);
+    for (i = 0; i < count; i++) if (*(int *)(parts[i] + 8) == want) return parts[i];
+    return NULL;
+}
+
+static float *place_of(BYTE *object)
+{
+    if (!*(int *)(object + 0xe0)) return (float *)(object + 0x60);
+    if (*(int *)(object + 0x70) == -1) ((void (__thiscall *)(BYTE *))AT(0x80a030))(object);
+    return (float *)(object + 0xa0);
+}
+
+static void game_lift(BYTE *piece, const float *to)
+{
+    BYTE *part = ((BYTE *(__thiscall *)(BYTE *, int))AT(0x80d740))(piece, GLOBAL(int, PART_LIFTED));
+    ((BYTE *(__thiscall *)(BYTE *, const float *, int, int, float))AT(0x5e2440))(part, to, 0, 0, 0);
+    *(float *)(part + 0x58) = LIFT_TIME;
+    *(DWORD *)(piece + 0x10c) |= CAN_THROW;
+}
+static void (*do_lift)(BYTE *, const float *) = game_lift;
+
+static void lift_pieces(void)
+{
+    BYTE *scene = GLOBAL(BYTE *, CURRENT_SCENE);
+    List *spots = scene ? objects(scene, TYPE_LIFT_SPOT) : NULL, *pieces = scene ? objects(scene, TYPE_PIECE) : NULL;
+    unsigned i, j;
+    int k;
+    for (i = 0; spots && pieces && i < spots->count; i++) {
+        float spot[3];
+        if (spots->items[i][0x1c] & 8) continue;
+        memcpy(spot, place_of(spots->items[i]), sizeof spot);
+        for (j = 0; j < pieces->count; j++) {
+            BYTE *piece = pieces->items[j];
+            const float *box = (float *)(piece + BOX);
+            float to[3], far_off = 0;
+            if (piece[0x1c] & 8 || !*(BYTE **)(piece + 0x110) || !part_of(piece, PART_LOOSE) || part_of(piece, PART_LIFTED)) continue;
+            if (*(int *)(piece + BOX) == -1) ((void (__thiscall *)(BYTE *))AT(0x44b6c0))(piece);
+            for (k = 0; k < 3; k++) {
+                float d = spot[k] < box[k] ? box[k] - spot[k] : spot[k] > box[k + 3] ? spot[k] - box[k + 3] : 0;
+                far_off += d * d;
+            }
+            if (!(far_off <= LIFT_REACH * LIFT_REACH)) continue;
+            memcpy(to, place_of(piece), sizeof to);
+            if (box[1] < spot[1] + LIFT_HEIGHT) to[1] += spot[1] + LIFT_HEIGHT - box[1];
+            mega->log("lifting a building piece, %.0f x %.0f x %.0f, %.0f away, up by %.0f", box[3] - box[0], box[4] - box[1], box[5] - box[2], sqrtf(far_off), to[1] - place_of(piece)[1]);
+            do_lift(piece, to);
+        }
+    }
+}
+
 static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *player, void *unused, float seconds)
 {
     static float left_before[COUNT(powers)];
@@ -3752,6 +3818,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     run_push(player);
     run_trip(player);
     watch_galaxies(player, seconds);
+    lift_pieces();
     watch_game(player, before);
 }
 
