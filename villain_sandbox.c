@@ -3810,7 +3810,7 @@ static void lift_pieces(void)
 #define PULL_GAP         10.0f          /* its middle is its longest side and this far from you, the way the game puts down a car */
 #define PULL_LEAST       30.0f          /* and as far as a car at least */
 #define GLOW_EVERY       70             /* ms */
-static struct { BYTE *piece, *last; int asked, held; DWORD glow; } pull;
+static struct { BYTE *piece, *last; int asked, held, coming; DWORD glow; float far_off, to[3], eyes[3]; } pull;
 
 static int is_loose_piece(BYTE *piece)
 {
@@ -3907,11 +3907,27 @@ static void __attribute__((thiscall, force_align_arg_pointer)) my_draw_arrow(BYT
     draw_arrow(player, with, from, to, way, thin, thick, color);
 }
 
-static void pull_pieces(BYTE *player)
+/* A floating thing swings around its place like on a spring. The one you pull must not: the game moves a held car a tenth of
+ * the way each frame (at 60 a second), and along with you. */
+static void bring(BYTE *part, const float *along, float seconds)
+{
+    float *at = (float *)(part + 0x10), share = 1 - powf(0.9f, seconds * 60), left = 0;
+    int k;
+    for (k = 0; k < 3; k++) {
+        at[k] += along[k];
+        at[k] += (pull.to[k] - at[k]) * share;
+        left += (pull.to[k] - at[k]) * (pull.to[k] - at[k]);
+    }
+    memset(part + 0x1c, 0, 12);                             /* its speed */
+    memcpy(part + 0x28, left < 1 ? pull.to : at, 12);       /* where the spring pulls it */
+    pull.coming = pull.piece || left >= 1;
+}
+
+static void pull_pieces(BYTE *player, float seconds)
 {
     DWORD now = GetTickCount();
     const float *eyes = (float *)(player + EYES), *look = (float *)(player + LOOK), *box;
-    float middle[3];
+    float middle[3], along[3] = {0, 0, 0};
     int k, asked = pull.asked;
     pull.asked = 0;
     if (pull.piece && (!asked || !is_loose_piece(pull.piece))) {
@@ -3920,18 +3936,21 @@ static void pull_pieces(BYTE *player)
     }
     if (pull.piece) {
         BYTE *part;
-        float to[3], far_off = PULL_LEAST;
         box = box_of(pull.piece);
-        for (k = 0; k < 3; k++) { middle[k] = (box[k] + box[k + 3]) / 2; far_off = fmaxf(far_off, box[k + 3] - box[k] + PULL_GAP); }
-        for (k = 0; k < 3; k++) to[k] = place_of(pull.piece)[k] - middle[k] + eyes[k] + look[k] * far_off;
+        if (!pull.held) pull.far_off = PULL_LEAST;
+        for (k = 0; k < 3; k++) {
+            middle[k] = (box[k] + box[k + 3]) / 2;
+            if (!pull.held) pull.far_off = fmaxf(pull.far_off, box[k + 3] - box[k] + PULL_GAP);     /* only once: the box changes while it turns */
+            else if (fabsf(eyes[k] - pull.eyes[k]) < 100) along[k] = eyes[k] - pull.eyes[k];
+        }
+        for (k = 0; k < 3; k++) pull.to[k] = place_of(pull.piece)[k] - middle[k] + eyes[k] + look[k] * pull.far_off;
+        memcpy(pull.eyes, eyes, sizeof pull.eyes);
         if (!pull.held) mega->log("pulling a building piece, %.0f x %.0f x %.0f, from %.0f away", box[3] - box[0], box[4] - box[1], box[5] - box[2],
                                   sqrtf(powf(middle[0] - eyes[0], 2) + powf(middle[1] - eyes[1], 2) + powf(middle[2] - eyes[2], 2)));
         part = part_of(pull.piece, PART_LIFTED);
-        if (!pull.held || !part) do_lift(pull.piece, to);
-        else {
-            memcpy(part + 0x28, to, sizeof to);
-            *(float *)(part + 0x58) = LIFT_TIME;
-        }
+        if (!pull.held || !part) do_lift(pull.piece, pull.to);
+        else *(float *)(part + 0x58) = LIFT_TIME;
+        pull.coming = 1;
         if (!pull.held) { do_glow(pull.piece, 1); pull.glow = now; }
         pull.held = 1;
         pull.last = pull.piece;
@@ -3941,6 +3960,7 @@ static void pull_pieces(BYTE *player)
         mega->log(is_loose_piece(pull.last) ? "the building piece stopped floating" : "the floating building piece is gone");
         pull.last = NULL;
     }
+    if (pull.last && pull.coming && part_of(pull.last, PART_LIFTED)) bring(part_of(pull.last, PART_LIFTED), along, seconds);
     if (pull.last && now - pull.glow > GLOW_EVERY) {
         do_glow(pull.last, 0);
         pull.glow = now;
@@ -3988,7 +4008,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     run_trip(player);
     watch_galaxies(player, seconds);
     lift_pieces();
-    pull_pieces(player);
+    pull_pieces(player, seconds);
     watch_game(player, before);
 }
 
