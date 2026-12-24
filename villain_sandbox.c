@@ -3926,6 +3926,7 @@ static void bring(BYTE *part, const float *along, float seconds)
     pull.coming = pull.piece || left >= 1;
 }
 
+static void forget_throw(BYTE *piece);
 static void pull_pieces(BYTE *player, float seconds)
 {
     DWORD now = GetTickCount();
@@ -3954,7 +3955,7 @@ static void pull_pieces(BYTE *player, float seconds)
         if (!pull.held || !part) do_lift(pull.piece, pull.to);
         else *(float *)(part + 0x58) = LIFT_TIME;
         pull.coming = 1;
-        if (!pull.held) { do_glow(pull.piece, 1); pull.glow = now; }
+        if (!pull.held) { do_glow(pull.piece, 1); pull.glow = now; forget_throw(pull.piece); }
         pull.held = 1;
         pull.last = pull.piece;
     }
@@ -3970,8 +3971,91 @@ static void pull_pieces(BYTE *player, float seconds)
     }
 }
 
+/* The game throws cars at 300 m a second and everything else at 50. A piece only breaks what it hits above 150, so it's
+ * thrown like a car, and where it's stopped the mod does the damage of a crash, as big as the piece. */
+#define LAUNCH           0x617d70       /* cdecl(object, velocity, spin, seconds, int, float) */
+#define THROWS           0x5c090c       /* the place in the player's update that calls it */
+#define DAMAGE           0x743930       /* cdecl(note, middle and radius, float, float, flags, vector) */
+#define THROW_SPEED      300.0f
+#define CRASHES          3              /* one throw can hit this often */
+static struct { BYTE *piece; float at[3], speed[3], size, seconds; int flying, hits; } thrown[8];
+static unsigned next_thrown;
+
+static void forget_throw(BYTE *piece)
+{
+    unsigned i;
+    for (i = 0; i < COUNT(thrown); i++) if (thrown[i].piece == piece) thrown[i].piece = NULL;
+}
+
+static void game_launch(BYTE *object, const float *velocity, const float *spin, float time, int hard, float more)
+{
+    ((void (__cdecl *)(BYTE *, const float *, const float *, float, int, float))AT(LAUNCH))(object, velocity, spin, time, hard, more);
+}
+static void game_crash(const float *ball)
+{
+    static const float none[3];
+    ((void (__cdecl *)(const char *, const float *, float, float, int, const float *))AT(DAMAGE))("Villain Sandbox", ball, 0, 2, 0x11, none);
+}
+static void (*do_launch)(BYTE *, const float *, const float *, float, int, float) = game_launch;
+static void (*do_crash)(const float *) = game_crash;
+
+static void __attribute__((cdecl, force_align_arg_pointer)) my_launch(BYTE *object, const float *velocity, const float *spin, float time, int hard, float more)
+{
+    float fast[3], size = 0, speed = sqrtf(velocity[0] * velocity[0] + velocity[1] * velocity[1] + velocity[2] * velocity[2]);
+    const float *box;
+    unsigned i = next_thrown % COUNT(thrown);
+    int k;
+    if (!in_free_mode() || !(speed > 1) || !is_loose_piece(object)) { do_launch(object, velocity, spin, time, hard, more); return; }
+    box = box_of(object);
+    for (k = 0; k < 3; k++) { fast[k] = velocity[k] / speed * THROW_SPEED; size = fmaxf(size, box[k + 3] - box[k]); }
+    do_launch(object, fast, spin, time, hard, more);
+    forget_throw(object);
+    memset(&thrown[i], 0, sizeof thrown[i]);
+    thrown[i].piece = object;
+    thrown[i].size = size;
+    memcpy(thrown[i].at, place_of(object), sizeof thrown[i].at);
+    next_thrown++;
+    mega->log("threw a building piece, %.0f m big, %.0f m/s (the game's own %.0f)", size, THROW_SPEED, speed);
+}
+
+static void follow_thrown(float seconds)
+{
+    static float before = 1 / 60.0f;            /* the pieces moved in the last frame */
+    unsigned i;
+    int k;
+    for (i = 0; i < COUNT(thrown); i++) {
+        float speed[3], was = 0, now = 0, change = 0, ball[4];
+        int gone;
+        if (!thrown[i].piece) continue;
+        gone = !is_loose_piece(thrown[i].piece);
+        thrown[i].seconds += seconds;
+        for (k = 0; k < 3; k++) {
+            speed[k] = gone || !(before > 0) ? 0 : (place_of(thrown[i].piece)[k] - thrown[i].at[k]) / before;
+            was += thrown[i].speed[k] * thrown[i].speed[k];
+            now += speed[k] * speed[k];
+            change += (speed[k] - thrown[i].speed[k]) * (speed[k] - thrown[i].speed[k]);
+        }
+        was = sqrtf(was); now = sqrtf(now); change = sqrtf(change);
+        if (!gone && !(before > 0)) continue;   /* the game is paused */
+        if (!thrown[i].flying) thrown[i].flying = now > THROW_SPEED / 3;
+        else if (was > 40 && now < THROW_SPEED * 3 && change > was / 2) {
+            float reach = thrown[i].size / 2;
+            for (k = 0; k < 3; k++) ball[k] = thrown[i].at[k] + thrown[i].speed[k] / was * reach;
+            ball[3] = fminf(fmaxf(reach + 10, 25), 60);
+            mega->log("the thrown piece %s after %.1f s, from %.0f to %.0f m/s: a crash %.0f m wide", gone ? "broke" : "hit something", thrown[i].seconds, was, now, ball[3] * 2);
+            do_crash(ball);
+            thrown[i].hits++;
+        }
+        if (gone || thrown[i].hits >= CRASHES || thrown[i].seconds > 30) { thrown[i].piece = NULL; continue; }
+        memcpy(thrown[i].speed, speed, sizeof speed);
+        memcpy(thrown[i].at, place_of(thrown[i].piece), sizeof thrown[i].at);
+    }
+    before = seconds;
+}
+
 static void stop_pulling(void)
 {
+    memset(thrown, 0, sizeof thrown);
     pull.piece = pull.last = NULL;
 }
 
@@ -4012,6 +4096,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     watch_galaxies(player, seconds);
     lift_pieces();
     pull_pieces(player, seconds);
+    follow_thrown(seconds);
     watch_game(player, before);
 }
 
@@ -4693,6 +4778,7 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
     if (!change_call(FINDS_CARS, FIND_CARS, my_find_cars)) mega->log("building pieces can't be pulled");
     draw_arrow = (void (__thiscall *)(BYTE *, void *, const float *, const float *, const float *, float, float, const float *))AT(DRAW_ARROW);
     if (!change_call(DRAWS_ARROW, DRAW_ARROW, my_draw_arrow)) mega->log("building pieces get a small arrow");
+    if (!change_call(THROWS, LAUNCH, my_launch)) mega->log("building pieces are thrown slowly");
     if (!change_call(TRAVEL_STEP, UPDATE_SCENE, my_travel_step)) mega->log("a trip that never ends can still hang the game");
     if (!connect_blast()) mega->log("multishot doesn't work for the blasts");
     if (!connect_beams()) mega->log("multishot doesn't work for heat vision");

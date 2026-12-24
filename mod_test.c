@@ -216,6 +216,8 @@ static void test_galaxy(void)
 
 /* travelling away from scenes that aren't on the map, and a trip that never ends */
 static int lifts; static BYTE*lifted_piece; static float lifted_to[3]; static void fake_lift(BYTE*p,const float*to){ lifts++; lifted_piece=p; memcpy(lifted_to,to,12); }
+static int crashes,launches; static float ball_was[4],launched[3]; static void fake_crash(const float*b){ memcpy(ball_was,b,16); crashes++; }
+static void fake_launch(BYTE*o,const float*v,const float*s,float t,int h,float m){ (void)o;(void)s;(void)h;(void)m; CHECK(t==30); memcpy(launched,v,12); launches++; }
 static int finds,glows; static float drawn[8]; static void __thiscall fake_arrow(BYTE*p,void*c,const float*a,const float*b,const float*w,float x,float y,const float*z){ (void)p;(void)c;(void)w;(void)z; memcpy(drawn,a,12); memcpy(drawn+3,b,12); drawn[6]=x; drawn[7]=y; }
 static void fake_glow(BYTE*a,int z){ CHECK(a!=NULL); (void)z; glows++; }
 static void __thiscall fake_find(BYTE*a,void*b,void*c,void*d,int e,unsigned f,int g){ (void)a;(void)b;(void)c;(void)d;(void)e;(void)f;(void)g; finds++; }
@@ -246,6 +248,15 @@ static void test_lift(void)
     my_find_cars(scene,0,0,0,-1,0,1); CHECK(pull.piece==pc[0]); pc[0][0x1c]=8; pull_pieces(pl,1/60.f); CHECK(!pull.piece); pc[0][0x1c]=0;
     { static float a[3]={120,25,-60},b[3]={160,25,-60},w[3]={1,0,0}; draw_arrow=fake_arrow; *(BYTE**)(pl+CAN_THROW_THIS)=pc[0]; ((float*)(pc[0]+BOX))[4]=85; my_draw_arrow(pl,pl,a,b,w,3,4,w); CHECK(drawn[0]==120&&fabsf(drawn[1]-(85+19.2f))<.01f&&drawn[2]==-60&&drawn[3]==280&&drawn[4]==drawn[1]&&drawn[5]==-60&&drawn[6]==24&&drawn[7]==32);   /* twice as big, on the roof */
       *(BYTE**)(pl+CAN_THROW_THIS)=pl; my_draw_arrow(pl,pl,a,b,w,3,4,w); CHECK(drawn[1]==25&&drawn[3]==160&&drawn[6]==3); CHECK(AT(DRAWS_ARROW)[0]==0xe8&&AT(DRAW_ARROW)[0]==0x83); }
+    { static const float v[3]={50,0,0},z[3]; BYTE*o=pc[0]; float*at=place_of(o),x=at[0],size=0; int f; const float*b=box_of(o); for(f=0;f<3;f++) size=fmaxf(size,b[f+3]-b[f]);
+      do_launch=fake_launch; do_crash=fake_crash; my_launch(pl,v,z,30,0,0); CHECK(launches==1&&launched[0]==50);          /* a car stays as it is */
+      my_launch(o,v,z,30,0,0); CHECK(launches==2&&launched[0]==300&&launched[1]==0);
+      follow_thrown(1/60.f); CHECK(!crashes);
+      for(f=0;f<30;f++){ at[0]+=5; follow_thrown(1/60.f); } CHECK(!crashes); follow_thrown(1/60.f); CHECK(crashes==1&&fabsf(ball_was[0]-(at[0]+size/2))<.1f&&ball_was[3]>=25&&ball_was[3]<=60);
+      follow_thrown(1/60.f); CHECK(crashes==1);
+      my_launch(o,v,z,30,0,0); for(f=0;f<9;f++){ at[0]+=5; follow_thrown(1/60.f); } o[0x1c]=8; follow_thrown(1/60.f); CHECK(crashes==2); o[0x1c]=0; follow_thrown(1/60.f); CHECK(crashes==2);    /* it broke */
+      my_launch(o,v,z,30,0,0); for(f=0;f<9;f++){ at[0]+=5; follow_thrown(1/60.f); } at[0]+=9000; follow_thrown(1/60.f); CHECK(crashes==2);    /* the world moved */
+      at[0]=x; CHECK(AT(THROWS)[0]==0xe8&&AT(LAUNCH)[0]==0xa1&&AT(DAMAGE)[0]==0x83); do_launch=game_launch; do_crash=game_crash; }
     CHECK(AT(FINDS_CARS)[0]==0xe8); stop_pulling(); CHECK(!pull.last); do_glow=game_glow; GLOBAL(BYTE*,PLAYER)=op; GLOBAL(BYTE*,CAMERA)=oc; GLOBAL(BYTE,FREE_MODE)=of; *(BYTE***)(pc[0]+0x20)=with; }
   do_lift=game_lift; GLOBAL(BYTE*,CURRENT_SCENE)=was; GLOBAL(int,TYPE_LIFT_SPOT)=a; GLOBAL(int,TYPE_PIECE)=b; GLOBAL(int,PART_LOOSE)=c; GLOBAL(int,PART_LIFTED)=d;
 }
