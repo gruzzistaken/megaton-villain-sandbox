@@ -336,7 +336,7 @@ static void test_travel(void)
         flight.since=2; CHECK(touch_scene(x)==1); w[0]=10; w[2]=0; sm_number=5; CHECK(!touch_scene(x)&&w[0]==10); sm_number=0; flight.since=.1f; flight.speed[0]=50; CHECK(touch_scene(x)==1); flight.known=0; }
       /* the part of the building that's left smokes, and nothing when it's gone */
       forget_smoke(); sm_made=0; do_buildings=thin_building; { float in[3]={100,40,91}; note_hit_on(in,TUNNEL,TUNNEL,12); note_hit_on(in,TUNNEL,TUNNEL,12); CHECK(hit_count==1); run_smoke(me,0); CHECK(sm_made==1&&smokes[0].building==12&&fabs(sm_at[0]-88)<4); forget_smoke(); sm_made=0; note_hit_on(in,TUNNEL,TUNNEL,13); run_smoke(me,0); CHECK(!sm_made&&!hit_count); }
-      connect_touch(); CHECK(AT(0x5baa86)+5+*(int*)(AT(0x5baa86)+1)==(BYTE*)touch_scene&&AT(0x5bab7a)+5+*(int*)(AT(0x5bab7a)+1)==(BYTE*)touch_mesh&&AT(0x5bb4da)+5+*(int*)(AT(0x5bb4da)+1)==(BYTE*)touch_mesh&&AT(0x5bb466)+5+*(int*)(AT(0x5bb466)+1)==(BYTE*)touch_object);
+      connect_touch(); CHECK(AT(0x5ba854)+5+*(int*)(AT(0x5ba854)+1)==(BYTE*)touch_scene); CHECK(AT(0x5baa86)+5+*(int*)(AT(0x5baa86)+1)==(BYTE*)touch_scene&&AT(0x5bab7a)+5+*(int*)(AT(0x5bab7a)+1)==(BYTE*)touch_mesh&&AT(0x5bb4da)+5+*(int*)(AT(0x5bb4da)+1)==(BYTE*)touch_mesh&&AT(0x5bb466)+5+*(int*)(AT(0x5bb466)+1)==(BYTE*)touch_object);
       do_break_line=game_break_line; do_buildings=fake_buildings; CHECK(AT(BREAK_LINE)[0]==0x83);
       for(k=0;k<COUNT(slices);k++) CHECK(change_call(slices[k],SLICE,my_slice)); CHECK(change_call(0x743b5d,CUT,my_cut)&&change_call(0x743919,CUT,my_cut)&&change_call(0x7bec46,CUT,my_cut));
       stop_pulling(); for(k=0;k<SMOKES;k++) CHECK(!smokes[k].object);

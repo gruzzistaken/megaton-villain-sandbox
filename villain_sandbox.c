@@ -4925,7 +4925,7 @@ static int touch(int which, Touch t)
     if (sqrtf(dot(flight.speed, flight.speed)) < FAST * 0.7f) return hit;
     for (i = 0; i < 3; i++) push[i] = at[i] - before[i] + way[i] - before[3 + i];
     size = sqrtf(dot(push, push));
-    memcpy(ball, before, 12);
+    memcpy(ball, flight.at, 12);
     ball[3] = TUNNEL;
     if (which == 2 && *(int *)(t.v[10] - 0x144 + 0x14) == GLOBAL(int, TYPE_UFO)) why = "an enemy";
     else if (push[1] > size * 0.7f) why = "the ground";
@@ -4948,7 +4948,7 @@ static void connect_touch(void)
     real_touch[0] = (TouchFn)AT(TOUCHES_SCENE);
     real_touch[1] = (TouchFn)AT(TOUCHES_MESH);
     real_touch[2] = (TouchFn)AT(TOUCHES_OBJECT);
-    if (!change_call(0x5baa86, TOUCHES_SCENE, touch_scene) || !change_call(0x5bab7a, TOUCHES_MESH, touch_mesh)
+    if (!change_call(0x5ba854, TOUCHES_SCENE, touch_scene) || !change_call(0x5baa86, TOUCHES_SCENE, touch_scene) || !change_call(0x5bab7a, TOUCHES_MESH, touch_mesh)
         || !change_call(0x5bb4da, TOUCHES_MESH, touch_mesh) || !change_call(0x5bb466, TOUCHES_OBJECT, touch_object)) mega->log("buildings can bump him while he flies through");
 }
 
