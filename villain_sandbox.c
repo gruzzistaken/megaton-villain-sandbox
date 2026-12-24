@@ -4827,13 +4827,14 @@ static void forget_smoke(void)
     stop_wind();
 }
 
-static void note_hit_on(const float *at, float radius, float hole, unsigned building)
+/* Gives back 1 when it's new. */
+static int note_hit_on(const float *at, float radius, float hole, unsigned building)
 {
     int i;
-    if (!was_playing) return;
+    if (!was_playing) return 0;
     for (i = 0; i < hit_count; i++) {
         if (hits[i].building != building) continue;
-        if (building || (hits[i].ball[3] == radius && apart(hits[i].ball, at) < radius)) return;
+        if (building || (hits[i].ball[3] == radius && apart(hits[i].ball, at) < radius)) return 0;
     }
     if (hit_count == COUNT(hits)) { hit_count--; memmove(hits, hits + 1, hit_count * sizeof hits[0]); }
     memcpy(hits[hit_count].ball, at, 12);
@@ -4841,6 +4842,7 @@ static void note_hit_on(const float *at, float radius, float hole, unsigned buil
     hits[hit_count].building = building;
     hits[hit_count].wait = smoke_delay;
     hits[hit_count++].hole = hole;
+    return 1;
 }
 static void note_hit(const float *at, float radius, float hole) { note_hit_on(at, radius, hole, 0); }
 
@@ -4890,8 +4892,11 @@ static int __cdecl my_slice(const float *ball, BYTE **piece, void *matrix, BYTE 
 #define TUNNEL_STEP      8.0f
 #define TUNNEL_MOST      160.0f
 #define TUNNEL_WAIT      0.03f
+#define BUILDING_BLAST   "model_explosion_test"     /* what the game plays, with sound, where a blast hits a building */
+#define BLAST_SIZE       2.0f
+#define BLASTS_AT_ONCE   3
 static struct { float at[3], speed[3], wait, broke[3], since; int known, stops; } flight;
-static int tunnels;
+static int tunnels, house_blasts;
 
 static void game_break_line(const float *line)
 {
@@ -5008,7 +5013,11 @@ static void fly_through(const float *at, float seconds)
     } else do_break_line(line);
     memcpy(flight.broke, line, sizeof flight.broke);
     flight.since = 0;
-    for (i = 0; i < hit; i++) note_hit_on(spots[i], TUNNEL, TUNNEL, numbers[i]);
+    for (i = k = 0; i < hit; i++) {         /* the nearest first */
+        if (!note_hit_on(spots[i], TUNNEL, TUNNEL, numbers[i]) || k++ >= BLASTS_AT_ONCE) continue;
+        do_play(BUILDING_BLAST, spots[i], BLAST_SIZE, 0, 0);
+        if (house_blasts++ < 20) mega->log("building %u explodes where he flies in", numbers[i]);
+    }
 }
 
 static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *player, void *unused, float seconds)
