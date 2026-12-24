@@ -216,7 +216,7 @@ static void test_galaxy(void)
 
 /* travelling away from scenes that aren't on the map, and a trip that never ends */
 static int lifts; static BYTE*lifted_piece; static float lifted_to[3]; static void fake_lift(BYTE*p,const float*to){ lifts++; lifted_piece=p; memcpy(lifted_to,to,12); }
-static int crashes,launches; static float ball_was[4],launched[3]; static int go_now; static int yes_go(void){ return go_now; } static float strong; static int cut_too; static void fake_crash(const float*b,const float*n,float g){ strong=g; cut_too=n!=NULL; if(n) CHECK(fabsf(sqrtf((n[0]-b[0])*(n[0]-b[0])+(n[1]-b[1])*(n[1]-b[1])+(n[2]-b[2])*(n[2]-b[2]))-5)<.1f); memcpy(ball_was,b,16); crashes++; }
+static int crashes,launches; static float ball_was[4],launched[3]; static int bursts; static void fake_burst(BYTE*c,int ty){ CHECK(ty==177&&c); bursts++; } static int go_now; static int yes_go(void){ return go_now; } static float strong; static int cut_too; static void fake_crash(const float*b,const float*n,float g){ strong=g; cut_too=n!=NULL; if(n) CHECK(fabsf(sqrtf((n[0]-b[0])*(n[0]-b[0])+(n[1]-b[1])*(n[1]-b[1])+(n[2]-b[2])*(n[2]-b[2]))-5)<.1f); memcpy(ball_was,b,16); crashes++; }
 static int hards; static BYTE*fake_launch(BYTE*o,const float*v,const float*s,float t,int h,float m){ (void)s;(void)m; CHECK(t==30); memcpy(launched,v,12); launches++; hards+=h; return part_of(o,PART_LOOSE); }
 static int finds,glows; static float drawn[8]; static void __thiscall fake_arrow(BYTE*p,void*c,const float*a,const float*b,const float*w,float x,float y,const float*z){ (void)p;(void)c;(void)w;(void)z; memcpy(drawn,a,12); memcpy(drawn+3,b,12); drawn[6]=x; drawn[7]=y; }
 static void fake_glow(BYTE*a,int z){ CHECK(a!=NULL); (void)z; glows++; }
@@ -263,7 +263,7 @@ static void test_lift(void)
         my_launch(o,v?((const float[3]){50,0,0}):z,z,30,0,0); follow_dropped(o,0); for(f=0;f<20;f++){ at[0]+=5; follow_thrown(1/60.f); } for(f=0;f<9;f++) follow_thrown(1/60.f); CHECK(crashes==c+2&&strong==1&&cut_too);
         forget_throw(o); at[1]=y; }
       { static BYTE car[0x300]; static BYTE*cars[1]={car}; static const float fast[3]={50,0,0}; static List one; float*spot=place_of(car),*b2=(float*)(car+BOX); int c=crashes,l=launches,hh=hards;
-        { List*old=tab[177]; one.items=cars; one.count=1; tab[177]=&one; *(int*)(car+OBJECT_TYPE)=177; for(f=0;f<3;f++) b2[f+3]=4;
+        { List*old=tab[177]; do_burst=fake_burst; one.items=cars; one.count=1; tab[177]=&one; *(int*)(car+OBJECT_TYPE)=177; for(f=0;f<3;f++) b2[f+3]=4;
         CHECK(is_there(car,177,1)&&!is_there(car,-1,1)&&!is_there(pl,177,1));
         my_launch(car,fast,z,30,0,0); CHECK(launches==l+1&&launched[0]==300&&hards==hh);                       /* as fast as a piece */
         { int ty=GLOBAL(int,TYPE_BOMB); GLOBAL(int,TYPE_BOMB)=177; forget_throw(car); my_launch(car,fast,z,30,0,0); CHECK(launched[0]==50); for(f=0;f<8;f++) CHECK(thrown[f].piece!=car); GLOBAL(int,TYPE_BOMB)=ty; my_launch(car,fast,z,30,0,0); }
@@ -271,7 +271,10 @@ static void test_lift(void)
         my_launch(car,fast,z,30,0,0); for(f=0;f<90;f++){ static const float uneven[6]={3.8f,5,6.3f,3.8f,6.3f,4}; spot[0]+=f<4?1.5f:uneven[f/6%6]; follow_thrown(1/60.f); } CHECK(crashes==c+1);     /* starts late, then unsteady */
         for(f=0;f<14;f++) follow_thrown(1/60.f); CHECK(crashes==c+2); crashes--;
         my_launch(car,fast,z,30,0,0); for(f=0;f<14;f++){ spot[0]+=f<2?5:0; follow_thrown(1/60.f); } CHECK(crashes==c+2); crashes--;        /* a wall right there */
-        my_launch(car,fast,z,30,0,0); for(f=0;f<400;f++){ spot[0]+=5*powf(-1,f/24); follow_thrown(1/60.f); } CHECK(crashes==c+1+CAR_CRASHES); crashes=c+1; my_launch(car,fast,z,30,0,0); for(f=0;f<100;f++){ spot[0]+=f<30?5:f<60?-1:0; follow_thrown(1/60.f); } CHECK(crashes==c+3&&strong>.2f&&strong<.4f); crashes=c+2;           /* it bounces off one wall into the next */
+        memset(wear,0,sizeof wear); bursts=0;
+        my_launch(car,fast,z,30,0,0); for(f=0;f<400;f++){ spot[0]+=5*powf(-1,f/24); follow_thrown(1/60.f); } CHECK(crashes==c+1+CAR_CRASHES&&bursts==1&&*wear_of(car)==0);     /* the last one is its end */
+        crashes=c+1; my_launch(car,fast,z,30,0,0); for(f=0;f<100;f++){ spot[0]+=f<30?5:f<60?-1:0; follow_thrown(1/60.f); } CHECK(crashes==c+3&&strong>.2f&&strong<.4f&&*wear_of(car)==2);     /* counts on in the next throw */
+        *(BYTE**)(pl+HELD_CAR)=car; watch_held_car(pl); my_launch(car,fast,z,30,0,0); CHECK(bursts==1); for(f=0;f<100;f++){ spot[0]+=f<30?5:f<60?-1:0; follow_thrown(1/60.f); } CHECK(bursts==2&&!held_car.car&&!*(BYTE**)(GLOBAL(BYTE*,PLAYER)+HELD_CAR)); *(BYTE**)(pl+HELD_CAR)=NULL; crashes=c+2; memset(wear,0,sizeof wear);           /* it bounces off one wall into the next */
         *(BYTE**)(pl+HELD_CAR)=car; watch_held_car(pl); for(f=0;f<30;f++) follow_thrown(1/60.f); *(BYTE**)(pl+HELD_CAR)=NULL; watch_held_car(pl);
         for(f=0;f<60;f++){ spot[1]-=.8f; follow_thrown(1/60.f); } CHECK(crashes==c+2); for(f=0;f<9;f++) follow_thrown(1/60.f); CHECK(crashes==c+3&&strong>.2f&&strong<.28f&&!cut_too);      /* let go of */
         *(BYTE**)(pl+HELD_CAR)=car; watch_held_car(pl); one.count=0; *(BYTE**)(pl+HELD_CAR)=NULL; watch_held_car(pl); for(f=0;f<30;f++) follow_thrown(1/60.f); CHECK(crashes==c+3); one.count=1;

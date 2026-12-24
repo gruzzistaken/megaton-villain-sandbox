@@ -4067,7 +4067,7 @@ static void pull_pieces(BYTE *player, float seconds)
 #define FULL_CRASH       100.0f         /* m/s; slower than this does less */
 #define THROW_LASTS      29.5f          /* seconds; the game takes a thrown thing away after 30, wherever it is */
 #define DROP_STARTS      0.3f           /* seconds; the way it still moved while it floated doesn't count */
-#define CAR_CRASHES      8              /* a car bounces from building to building */
+#define CAR_CRASHES      4              /* a car bounces from building to building, and the last crash is its end */
 #define CAR_CRASH        10.0f          /* a car makes a small hole, at most this far, */
 #define CAR_STRENGTH     0.5f           /* half as strong, and doesn't cut up the building */
 #define HELD_CAR         0x854          /* in the player: what the game's own pull holds */
@@ -4214,6 +4214,47 @@ static void let_go(BYTE *player)
     }
 }
 
+/* How often each car has crashed. It counts on when he picks the car up again. */
+static struct { BYTE *car; int crashes; } wear[32];
+static unsigned next_wear;
+static int *wear_of(BYTE *car)
+{
+    unsigned i;
+    for (i = 0; i < COUNT(wear); i++) if (wear[i].car == car) return &wear[i].crashes;
+    i = next_wear++ % COUNT(wear);
+    wear[i].car = car;
+    wear[i].crashes = 0;
+    return &wear[i].crashes;
+}
+
+/* The effect the game plays for a car that you shoot. The car goes away the way the game removes things. */
+static void game_burst(BYTE *car, int type)
+{
+    BYTE *scene = GLOBAL(BYTE *, CURRENT_SCENE);
+    List *all = (*(List ***)(scene + 0x1c))[type];
+    float at[3];
+    unsigned i;
+    memcpy(at, place_of(car), sizeof at);
+    play_effect("Explosion_Car", at, 1, 0, 0);
+    for (i = 0; i < all->count; i++) if (all->items[i] == car) {
+        car[0x1c] |= 8;
+        ((char (__thiscall *)(BYTE *, int, unsigned))AT(0x873db0))(scene, type, i);
+        return;
+    }
+}
+static void (*do_burst)(BYTE *, int) = game_burst;
+
+static void burst(BYTE *car, int type)
+{
+    BYTE *player = GLOBAL(BYTE *, PLAYER);
+    if (player && *(BYTE **)(player + HELD_CAR) == car) *(BYTE **)(player + HELD_CAR) = NULL;
+    if (player && *(BYTE **)(player + CAN_THROW_THIS) == car) *(BYTE **)(player + CAN_THROW_THIS) = NULL;
+    if (held_car.car == car) held_car.car = NULL;
+    mega->log("the car blew up after %d crashes", *wear_of(car));
+    *wear_of(car) = 0;
+    do_burst(car, type);
+}
+
 static void follow_thrown(float seconds)
 {
     unsigned i;
@@ -4254,10 +4295,12 @@ static void follow_thrown(float seconds)
             mega->log("the %s %s %s after %.1f s, from %.0f to %.0f m/s: a crash %.0f m wide, strength %.2f", thrown[i].dropped ? "dropped" : "thrown", thrown[i].car ? "car" : "piece", gone ? "broke" : "hit something", thrown[i].seconds, was, now, ball[3] * 2, strength);
             do_crash(ball, was > 30 && !thrown[i].car ? inside : NULL, strength);
             thrown[i].hits++;
+            if (thrown[i].car && gone) *wear_of(thrown[i].piece) = 0;
+            else if (thrown[i].car && ++*wear_of(thrown[i].piece) >= CAR_CRASHES) { burst(thrown[i].piece, thrown[i].type); thrown[i].piece = NULL; continue; }
             thrown[i].quiet = CRASH_GAP;
             memset(thrown[i].speed, 0, sizeof thrown[i].speed);
         }
-        if (gone || thrown[i].hits >= (thrown[i].car ? CAR_CRASHES : CRASHES)) { thrown[i].piece = NULL; continue; }
+        if (gone || (!thrown[i].car && thrown[i].hits >= CRASHES)) { thrown[i].piece = NULL; continue; }
         memcpy(thrown[i].older, thrown[i].speed, sizeof speed);
         memcpy(thrown[i].speed, speed, sizeof speed);
         memcpy(thrown[i].at, at, sizeof thrown[i].at);
@@ -4269,6 +4312,7 @@ static void stop_pulling(void)
 {
     memset(thrown, 0, sizeof thrown);
     memset(&held_car, 0, sizeof held_car);
+    memset(wear, 0, sizeof wear);
     pull.piece = pull.last = NULL;
 }
 
