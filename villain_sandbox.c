@@ -610,9 +610,9 @@ static void __thiscall my_travel_step(BYTE *scene, float time)
 
 /* A trip that never ends freezes the game, and then nobody can say where. So a second thread looks at the first one a few
  * times when a trip takes too long, and logs where it is and what called that. */
-#define STUCK_AFTER   5000
-#define STUCK_LOOKS   4
-static struct { HANDLE thread, over; } trip_watch;
+#define STUCK_AFTER   2000
+#define STUCK_LOOKS   6
+static struct { HANDLE thread, over, crashed, noted; DWORD thread_id; void *handler; EXCEPTION_RECORD what; CONTEXT where; } trip_watch;
 
 /* The addresses on the stack that are inside the game or the mod and come right after a call. */
 static int find_callers(const DWORD *stack, const DWORD *end, DWORD *found, int most)
@@ -628,53 +628,103 @@ static int find_callers(const DWORD *stack, const DWORD *end, DWORD *found, int 
     return n;
 }
 
+static void log_place(const char *text, const CONTEXT *now, const DWORD *stack, DWORD size)
+{
+    DWORD callers[24];
+    char line[600];
+    int i, n = find_callers(stack, stack + size / 4, callers, COUNT(callers));
+    int length = snprintf(line, sizeof line, "%s, step %d, at %x, called from", text, travel.steps, (unsigned)(now->Eip - (DWORD)AT(0)));
+    for (i = 0; i < n; i++) length += snprintf(line + length, sizeof line - length, " %x", (unsigned)(callers[i] - (DWORD)AT(0)));
+    mega->log("%s", line);
+}
+
 static DWORD WINAPI __attribute__((force_align_arg_pointer)) watch_trip(void *stack_end)
 {
-    int look, i;
-    DWORD wait = STUCK_AFTER;
-    for (look = 0; look < STUCK_LOOKS && WaitForSingleObject(trip_watch.over, wait) == WAIT_TIMEOUT; look++, wait = 1500) {
-        static DWORD stack[4096];
-        DWORD callers[14], size = 0;
-        char line[400];
-        int n, length;
+    static DWORD stack[8192];
+    int look;
+    DWORD wait = STUCK_AFTER, size;
+    HANDLE either[2] = {trip_watch.over, trip_watch.crashed};
+    for (look = 0; ; look++, wait = 1500) {
         CONTEXT now;
+        DWORD why = WaitForMultipleObjects(2, either, FALSE, look < STUCK_LOOKS ? wait : INFINITE);
+        if (why == WAIT_OBJECT_0 + 1) {             /* the other thread waits meanwhile */
+            char text[120];
+            snprintf(text, sizeof text, "the trip crashed, error %x, touching %x", (unsigned)trip_watch.what.ExceptionCode, trip_watch.what.NumberParameters > 1 ? (unsigned)trip_watch.what.ExceptionInformation[1] : 0);
+            size = (DWORD)stack_end - trip_watch.where.Esp;
+            if (size > 0x400000) size = 0;
+            log_place(text, &trip_watch.where, (DWORD *)trip_watch.where.Esp, size > sizeof stack ? sizeof stack : size);
+            mega->log("registers: eax %x ebx %x ecx %x edx %x esi %x edi %x ebp %x esp %x, %u bytes of stack in use", (unsigned)trip_watch.where.Eax, (unsigned)trip_watch.where.Ebx, (unsigned)trip_watch.where.Ecx,
+                (unsigned)trip_watch.where.Edx, (unsigned)trip_watch.where.Esi, (unsigned)trip_watch.where.Edi, (unsigned)trip_watch.where.Ebp, (unsigned)trip_watch.where.Esp, (unsigned)size);
+            SetEvent(trip_watch.noted);
+            look = STUCK_LOOKS;
+            continue;
+        }
+        if (why != WAIT_TIMEOUT) return 0;
         memset(&now, 0, sizeof now);
         now.ContextFlags = CONTEXT_CONTROL;
-        if (SuspendThread(trip_watch.thread) == (DWORD)-1) break;
+        size = 0;
+        if (SuspendThread(trip_watch.thread) == (DWORD)-1) return 0;
         if (GetThreadContext(trip_watch.thread, &now)) {        /* only copies: the other thread may be holding a lock */
             size = (DWORD)stack_end - now.Esp;
             if (size > sizeof stack) size = sizeof stack;
             memcpy(stack, (void *)now.Esp, size);
         }
         ResumeThread(trip_watch.thread);
-        n = find_callers(stack, stack + size / 4, callers, COUNT(callers));
-        length = snprintf(line, sizeof line, "the trip is stuck, step %d, at %x, called from", travel.steps, (unsigned)(now.Eip - (DWORD)AT(0)));
-        for (i = 0; i < n; i++) length += snprintf(line + length, sizeof line - length, " %x", (unsigned)(callers[i] - (DWORD)AT(0)));
-        mega->log("%s", line);
+        log_place("the trip is stuck", &now, stack, size);
     }
-    return 0;
+}
+
+/* Only notes what went wrong. The game goes on with it as it would without this. */
+static LONG CALLBACK note_crash(EXCEPTION_POINTERS *about)
+{
+    DWORD code = about->ExceptionRecord->ExceptionCode;
+    static int noted;
+    if (GetCurrentThreadId() != trip_watch.thread_id || noted >= 3 || (code & 0xf0000000) != 0xc0000000) return EXCEPTION_CONTINUE_SEARCH;
+    noted++;
+    trip_watch.what = *about->ExceptionRecord;
+    trip_watch.where = *about->ContextRecord;
+    ResetEvent(trip_watch.noted);
+    SetEvent(trip_watch.crashed);
+    WaitForSingleObject(trip_watch.noted, 2000);
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 
 static HANDLE start_watch(void)
 {
-    HANDLE watcher;
+    HANDLE watcher = NULL;
     DWORD *here = (DWORD *)__builtin_frame_address(0);
+    ULONG spare = 32768;            /* so there's room left to note that the stack was full */
     MEMORY_BASIC_INFORMATION about;
     if (!VirtualQuery(here, &about, sizeof about)) return NULL;
     if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &trip_watch.thread, 0, FALSE, DUPLICATE_SAME_ACCESS)) return NULL;
+    trip_watch.thread_id = GetCurrentThreadId();
     trip_watch.over = CreateEventA(NULL, TRUE, FALSE, NULL);
-    watcher = trip_watch.over ? CreateThread(NULL, 0, watch_trip, (BYTE *)about.BaseAddress + about.RegionSize, 0, NULL) : NULL;
-    if (!watcher) { if (trip_watch.over) CloseHandle(trip_watch.over); CloseHandle(trip_watch.thread); }
+    trip_watch.crashed = CreateEventA(NULL, FALSE, FALSE, NULL);
+    trip_watch.noted = CreateEventA(NULL, TRUE, FALSE, NULL);
+    if (trip_watch.over && trip_watch.crashed && trip_watch.noted) watcher = CreateThread(NULL, 0, watch_trip, (BYTE *)about.BaseAddress + about.RegionSize, 0, NULL);
+    if (watcher) {
+        BOOL (WINAPI *keep)(ULONG *) = (void *)GetProcAddress(GetModuleHandleA("kernel32"), "SetThreadStackGuarantee");
+        if (keep) keep(&spare);
+        trip_watch.handler = AddVectoredExceptionHandler(1, note_crash);
+    } else {
+        if (trip_watch.over) CloseHandle(trip_watch.over);
+        if (trip_watch.crashed) CloseHandle(trip_watch.crashed);
+        if (trip_watch.noted) CloseHandle(trip_watch.noted);
+        CloseHandle(trip_watch.thread);
+    }
     return watcher;
 }
 
 static void end_watch(HANDLE watcher)
 {
     if (!watcher) return;
+    if (trip_watch.handler) RemoveVectoredExceptionHandler(trip_watch.handler);
     SetEvent(trip_watch.over);
     WaitForSingleObject(watcher, INFINITE);
     CloseHandle(watcher);
     CloseHandle(trip_watch.over);
+    CloseHandle(trip_watch.crashed);
+    CloseHandle(trip_watch.noted);
     CloseHandle(trip_watch.thread);
 }
 
