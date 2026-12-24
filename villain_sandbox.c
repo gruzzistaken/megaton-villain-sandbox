@@ -5312,6 +5312,7 @@ static void tell_costs(void)
         mega->log("speed: %u frames, %u slower than 25 ms, longest %.0f ms. The mod's own work takes %.3f ms a frame%s", costs.frames, costs.slow, costs.longest / costs.per_ms, all / costs.per_ms / costs.frames, text);
     }
     memset(&costs, 0, sizeof costs);
+    costs.last = costs.frame_at = clock_now();
 }
 static void next_frame(void)
 {
