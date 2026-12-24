@@ -80,3 +80,5 @@ This builds the mod only. The loader, and how to write your own mod for it, are 
 ---
 
 Fan-made. Not affiliated with Pentadimensional Games. This repository contains no game files.
+
+The idea was inspired by the mod Be The Villain, but Villain Sandbox is written from scratch and uses none of its code. Any similarity to other mods is coincidental.
