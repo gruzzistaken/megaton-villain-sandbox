@@ -4698,27 +4698,67 @@ static int add_smoke(const float *at, float reach, unsigned building, float hole
     return 1;
 }
 
+static int has_building(const float *middle, float radius, unsigned building)
+{
+    unsigned found[32];
+    float ball[4];
+    int i, n;
+    memcpy(ball, middle, 12);
+    ball[3] = radius;
+    n = do_buildings(ball, found, COUNT(found));
+    for (i = 0; i < n; i++) if (found[i] == building) return 1;
+    return 0;
+}
+
+/* Something of the building is in this ball. Makes the ball smaller around it, lower parts first. */
+static void close_in(float *ball, unsigned building)
+{
+    static const float ways[][3] = {{0, -.5f, 0}, {0, 0, 0}, {.6f, 0, 0}, {-.6f, 0, 0}, {0, 0, .6f}, {0, 0, -.6f}, {0, .6f, 0}};
+    int round, i, k;
+    for (round = 0; round < 3 && ball[3] > 2.5f; round++) {
+        for (i = 0; i < COUNT(ways); i++) {
+            float at[3];
+            for (k = 0; k < 3; k++) at[k] = ball[k] + ways[i][k] * ball[3];
+            if (!has_building(at, ball[3] * 0.6f, building)) continue;
+            memcpy(ball, at, sizeof at);
+            ball[3] *= 0.6f;
+            break;
+        }
+        if (i == COUNT(ways)) return;
+    }
+}
+
 /* The edge of the hole: below first, because smoke from there rises through all of it, then around it, then above. */
 static void smoke_from(const float *ball, float hole)
 {
     static const float ways[][3] = {{0, -1, 0}, {.7f, -.7f, 0}, {-.7f, -.7f, 0}, {0, -.7f, .7f}, {0, -.7f, -.7f}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1},
         {.7f, 0, .7f}, {-.7f, 0, .7f}, {.7f, 0, -.7f}, {-.7f, 0, -.7f}, {.7f, .7f, 0}, {-.7f, .7f, 0}, {0, .7f, .7f}, {0, .7f, -.7f}, {0, 1, 0}};
-    unsigned used[SMOKES_EACH], found[8];
+    unsigned used[SMOKES_EACH], found[32];
+    float whole[4];
     int i, k, m, n, made = 0;
-    for (i = 0; i < COUNT(ways) && made < SMOKES_EACH; i++) {
+    LARGE_INTEGER start, end, often;
+    QueryPerformanceCounter(&start);
+    memcpy(whole, ball, 12);
+    whole[3] = ball[3] * 1.3f + 1;
+    n = do_buildings(whole, found, COUNT(found));
+    for (i = 0; n && i < COUNT(ways) && made < SMOKES_EACH; i++) {
         float edge[4];
         for (k = 0; k < 3; k++) edge[k] = ball[k] + ways[i][k] * ball[3];
-        edge[3] = fmaxf(2, ball[3] * 0.15f);
+        edge[3] = fmaxf(2, ball[3] * 0.4f);
         n = do_buildings(edge, found, COUNT(found));
         for (k = 0; k < n; k++) {
             for (m = 0; m < made && used[m] != found[k]; m++) {}
             if (m == made) break;
         }
-        if (k == n) continue;
+        if (k == n) { n = 1; continue; }
         used[made++] = found[k];
+        close_in(edge, found[k]);
         if (add_smoke(edge, edge[3] * 1.3f + 1, found[k], hole)) mega->log("smoke from building %u, at %.0f %.0f %.0f, for %.0f m", found[k], edge[0], edge[1], edge[2], hole * 2);
     }
-    if (!made) mega->log("no building is left around the hit at %.0f %.0f %.0f, %.0f m wide", ball[0], ball[1], ball[2], ball[3] * 2);
+    QueryPerformanceCounter(&end);
+    QueryPerformanceFrequency(&often);
+    mega->log("%s around the hit at %.0f %.0f %.0f, %.0f m wide (%.1f ms)", made ? "buildings are left" : "no building is left", ball[0], ball[1], ball[2],
+              ball[3] * 2, (end.QuadPart - start.QuadPart) * 1000.0 / often.QuadPart);
 }
 
 static void run_smoke(const float *player_at, float seconds)
@@ -4755,7 +4795,9 @@ static void forget_smoke(void)
 
 static void note_hit(const float *at, float radius, float hole)
 {
+    int i;
     if (!was_playing) return;
+    for (i = 0; i < hit_count; i++) if (hits[i].ball[3] == radius && apart(hits[i].ball, at) < radius) return;
     if (hit_count == COUNT(hits)) { hit_count--; memmove(hits, hits + 1, hit_count * sizeof hits[0]); }
     memcpy(hits[hit_count].ball, at, 12);
     hits[hit_count].ball[3] = radius;
@@ -4773,20 +4815,99 @@ static char __cdecl my_cut(const float *ball, float *strength, int flags)
     return cut;
 }
 
-/* Heat vision cuts straight through, at this place. What's left stands right below it. */
-#define SLICE            0x746a90
-#define HEAT_SLICES      0x5c74e1
+/* Everything that cuts a building in two, heat vision too, goes through this one. What's left stands right below the cut.
+ * It gives back two models: the piece that came off, and the rest that comes off with it. */
+#define SLICE            0x72c560       /* cdecl(middle and radius, model *, matrix, model *, flags) */
 #define SLICE_EDGE       6.0f
 #define SLICE_SMOKE      15.0f          /* as much smoke as from a hole with this radius */
-static char (__cdecl *real_slice)(const float *, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD, DWORD);
-static char __cdecl my_slice(const float *at, DWORD a, DWORD b, DWORD c, DWORD d, DWORD e, DWORD f, DWORD g, DWORD h)
+static const DWORD slices[] = {0x73c925, 0x73cc29, 0x73dfa6, 0x740da5, 0x746bab};
+static int (__cdecl *real_slice)(const float *, BYTE **, void *, BYTE **, int);
+static int __cdecl my_slice(const float *ball, BYTE **piece, void *matrix, BYTE **rest, int flags)
 {
+    static float last[3];
+    static DWORD last_time;
     float copy[3];
-    char cut;
-    memcpy(copy, at, sizeof copy);
-    cut = real_slice(at, a, b, c, d, e, f, g, h);
-    if (cut) note_hit(copy, SLICE_EDGE, SLICE_SMOKE);
-    return cut;
+    int answer;
+    memcpy(copy, ball, sizeof copy);
+    answer = real_slice(ball, piece, matrix, rest, flags);
+    if ((*piece && *(int *)(*piece + 0x20)) || (*rest && *(int *)(*rest + 0x20))) {
+        if (GetTickCount() - last_time > 500 || apart(last, copy) > SLICE_EDGE) {
+            note_hit(copy, SLICE_EDGE, SLICE_SMOKE);
+            memcpy(last, copy, sizeof last);
+            last_time = GetTickCount();
+        }
+    }
+    return answer;
+}
+
+/* ------------------------------------------------------ flying through buildings
+ * The game's dash breaks a building along a line, but after that he has to wait half a second and hits the next wall. When he
+ * flies fast, the mod looks for buildings on his way and breaks them the same way before he gets there. So he keeps his speed. */
+#define BREAK_LINE       0x759600       /* cdecl(note, from and to and radius, strength, 1, flags, vector) */
+#define FAST             150.0f         /* m/s */
+#define TOO_FAST         20000.0f       /* that's a trip, not flying */
+#define TUNNEL           9.0f           /* radius of the hole, */
+#define TUNNEL_LOOK      5.0f           /* and of what has to be free */
+#define TUNNEL_STEP      8.0f
+#define TUNNEL_MOST      160.0f
+#define TUNNEL_WAIT      0.03f
+static struct { float at[3], speed[3], wait, broke[3], since; int known, stops; } flight;
+static int tunnels;
+
+static void game_break_line(const float *line)
+{
+    static const float none[3];
+    ((void (__cdecl *)(const char *, const float *, float, float, int, const float *))AT(BREAK_LINE))("Villain Sandbox", line, 0, 1, 0x480, none);
+}
+static void (*do_break_line)(const float *) = game_break_line;
+
+static void fly_through(const float *at, float seconds)
+{
+    float way[3], step[3], line[7], ahead, fast, along, first = -1, last = 0;
+    unsigned found[8];
+    int i;
+    if (!(seconds > 0)) return;
+    if (!was_playing) { flight.known = 0; return; }
+    for (i = 0; i < 3; i++) {
+        float now = (at[i] - flight.at[i]) / seconds;
+        step[i] = now;
+        way[i] = flight.speed[i] = flight.known > 1 ? flight.speed[i] * 0.5f + now * 0.5f : now;
+        flight.at[i] = at[i];
+    }
+    fast = sqrtf(dot(way, way));
+    if (!flight.known || fast > TOO_FAST) { flight.known = 1; memset(flight.speed, 0, sizeof flight.speed); return; }
+    flight.known = 2;
+    flight.wait -= seconds;
+    flight.since += seconds;
+    if (tunnels && flight.since < 1 && fast > FAST && sqrtf(dot(step, step)) < fast * 0.3f && flight.stops++ < 50) mega->log("the building stopped him, from %.0f to %.0f m/s", fast * 2, sqrtf(dot(step, step)));
+    if (fast < FAST || flight.wait > 0 || !make_unit(way)) return;
+    flight.wait = TUNNEL_WAIT;
+    ahead = fmaxf(fast * 0.12f, 3 * fast * seconds) + TUNNEL;
+    if (ahead > TUNNEL_MOST) ahead = TUNNEL_MOST;
+    for (along = 0; along < ahead + TUNNEL_STEP; along += TUNNEL_STEP) {
+        float ball[4];
+        for (i = 0; i < 3; i++) ball[i] = at[i] + way[i] * along;
+        ball[3] = TUNNEL_LOOK;
+        if (!do_buildings(ball, found, COUNT(found))) continue;
+        if (first < 0) first = along;
+        last = along;
+    }
+    if (first < 0) return;
+    for (i = 0; i < 3; i++) {
+        line[i] = at[i] + way[i] * first;
+        line[3 + i] = at[i] + way[i] * (last + TUNNEL_STEP);
+    }
+    line[6] = TUNNEL;
+    if (tunnels++ < 200) mega->log("flying through a building at %.0f m/s, %.0f to %.0f m ahead", fast, first, last);
+    if (tunnels > 1 && flight.since < 0.5f && apart(line, flight.broke) < TUNNEL_STEP) {     /* it's still there, so make a hole like a hit does */
+        float ball[4] = {line[0], line[1], line[2], TUNNEL};
+        do_crash(ball, NULL, 0.3f);
+        if (tunnels < 200) mega->log("it was still there, so it got a hole");
+    } else do_break_line(line);
+    memcpy(flight.broke, line, sizeof flight.broke);
+    flight.since = 0;
+    note_hit(line, TUNNEL, TUNNEL);
+    if (last > first) note_hit(line + 3, TUNNEL, TUNNEL);
 }
 
 static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *player, void *unused, float seconds)
@@ -4830,6 +4951,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     watch_held_car(player);
     let_go(player);
     follow_thrown(seconds);
+    fly_through((float *)(player + 0x194), seconds);
     run_smoke((float *)(player + 0x194), seconds);
     watch_game(player, before);
 }
@@ -5516,7 +5638,7 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
     real_cut = (char (__cdecl *)(const float *, float *, int))AT(CUT);
     if (!change_call(0x743b5d, CUT, my_cut) || !change_call(0x743919, CUT, my_cut) || !change_call(0x7bec46, CUT, my_cut)) mega->log("damaged buildings don't smoke");
     real_slice = (void *)AT(SLICE);
-    if (!change_call(HEAT_SLICES, SLICE, my_slice)) mega->log("heat vision cuts don't smoke");
+    for (int i = 0; i < COUNT(slices); i++) if (!change_call(slices[i], SLICE, my_slice)) mega->log("cuts at %lx don't smoke", slices[i]);
     compare_name = (void *)AT(COMPARE_NAME);
     find_inside = (void *)AT(FIND_INSIDE);
     if (!change_call(COMPARES_NAME, COMPARE_NAME, my_compare_name) || !change_call(FINDS_INSIDE, FIND_INSIDE, my_find_inside)) mega->log("travelling from another galaxy can crash");

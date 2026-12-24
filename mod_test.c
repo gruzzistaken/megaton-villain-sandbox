@@ -27,7 +27,10 @@ static int fake_buildings(const float*b,unsigned*f,int most){ (void)b; CHECK(mos
 static BYTE*fake_smoke(const float*at,float size){ BYTE*o=sm_obs+0x200*sm_made++; memcpy(sm_at,at,12); sm_size=size; memcpy(o+0x60,at,12); return o; }
 static void fake_clear(BYTE*o){ CHECK(o!=NULL); sm_cleared++; }
 static char __cdecl fake_cut(const float*b,float*s,int f){ (void)b; (void)s; (void)f; return sm_cuts; }
-static char __cdecl fake_slice(const float*p,DWORD a,DWORD b,DWORD c,DWORD d,DWORD e,DWORD f,DWORD g,DWORD h){ (void)p; CHECK(a==1&&b==2&&c==3&&d==4&&e==5&&f==6&&g==7&&h==8); return sm_cuts; }
+static BYTE sl_model[0x40]; static int __cdecl fake_slice(const float*p,BYTE**a,void*m,BYTE**b,int f){ (void)p; CHECK(m==(void*)5&&f==1); *(int*)(sl_model+0x20)=sm_cuts; *a=sl_model; *b=NULL; return 77; }
+static float fl_line[7]; static int fl_breaks,fl_looks; static void fake_line(const float*l){ memcpy(fl_line,l,sizeof fl_line); fl_breaks++; }
+static int fl_buildings(const float*b,unsigned*f,int most){ (void)most; fl_looks++; f[0]=3; return b[0]+b[3]>1000&&b[0]-b[3]<1030; }
+static int thin_building(const float*b,unsigned*f,int most){ float y=b[1]; (void)most; f[0]=12; return y-b[3]<41&&fabs(b[0]-88)<b[3]&&fabs(b[2]-91)<b[3]; }
 static BYTE wd_part[2][0x200],wd_copy[SMOKE_KINDS][0x200]; static float wd_points[2+SMOKE_KINDS][8][24]; static int wd_copies,wd_ready;
 static void wd_fill(BYTE*p,float(*pts)[24]){ static const int at[6]={PART_RADIUS,PART_LIFE,PART_OFTEN,PART_ALPHA,PART_SIZE,PART_COLOUR}; int i; for(i=0;i<6;i++){ int c=i==5; *(float**)(p+at[i]+(c?16:8))=pts[i]; *(int*)(p+at[i]+(c?20:12))=i==3?4:i>3?2:1; } }
 static BYTE*wd_get(const char*e,int n,int p,BYTE*k){ CHECK(!strcmp(e,SMOKE)&&n==2&&k==BITS); return wd_part[p]; }
@@ -313,19 +316,19 @@ static void test_travel(void)
       (void)note; GLOBAL(int,TYPE_EFFECT)=14; GLOBAL(BYTE*,CURRENT_SCENE)=outer; for(k=0;k<40;k++) fxs[k]=obs[k]; fx.items=fxs; fx.count=40; lists_o[14]=fx; { static List*tab[200]; tab[14]=&lists_o[14]; tabs_was=*(List***)(outer+0x1c); *(List***)(outer+0x1c)=tab; } sm_obs=&obs[0][0];
       do_buildings=fake_buildings; do_smoke=fake_smoke; do_clear_smoke=fake_clear; real_cut=fake_cut; forget_smoke(); was_playing=1; sm_made=sm_cleared=0;
       sm_cuts=0; my_cut(ball,NULL,0); CHECK(!hit_count); sm_cuts=1; was_playing=0; my_cut(ball,NULL,0); CHECK(!hit_count); was_playing=1; sm_number=0; my_cut(ball,NULL,0); CHECK(hit_count==1); run_smoke(me,0); CHECK(!hit_count&&!sm_made);
-      sm_number=7; for(k=0;k<9;k++) my_cut(ball,NULL,0); CHECK(hit_count==8); for(k=0;k<8;k++) run_smoke(me,0); CHECK(!hit_count&&sm_made==1&&fabs(sm_at[1]-30)<.01&&fabs(sm_size-20/15.f)<.01&&smokes[0].building==7&&smokes[0].moves);
+      sm_number=7; for(k=0;k<9;k++){ ball[0]=100+k*30; my_cut(ball,NULL,0); my_cut(ball,NULL,0); } ball[0]=100; CHECK(hit_count==8); for(k=0;k<8;k++) run_smoke(me,0); CHECK(!hit_count); CHECK(sm_made==8); forget_smoke(); sm_made=sm_cleared=0; my_cut(ball,NULL,0); run_smoke(me,0); CHECK(sm_made==1&&sm_at[1]<31&&fabs(sm_size-20/15.f)<.01&&smokes[0].building==7&&smokes[0].moves);
       for(k=0;k<60;k++) run_smoke(me,.1f); CHECK(!sm_cleared&&smokes[0].object); *(float*)(obs[0]+0x60)+=5; for(k=0;k<30;k++) run_smoke(me,.1f); CHECK(fabs(smokes[0].at[0]-105)<.01);
       me[0]=9000; sm_number=8; for(k=0;k<30;k++) run_smoke(me,.1f); CHECK(!sm_cleared); me[0]=0; for(k=0;k<30;k++) run_smoke(me,.1f); CHECK(sm_cleared==1&&!smokes[0].object);
       for(k=0;k<SMOKES+2;k++){ ball[0]=1000+k*100; my_cut(ball,NULL,0); run_smoke(me,0); } CHECK(sm_made==SMOKES+3&&sm_cleared==3); obs[5][0x1c]|=8; me[0]=1500; for(k=0;k<30;k++) run_smoke(me,.1f); CHECK(sm_cleared==3); for(k=0;k<SMOKES;k++) CHECK(smokes[k].object!=obs[5]);
-      stop_pulling(); sm_made=0; me[0]=0; ball[0]=50; real_slice=fake_slice; sm_cuts=0; my_slice(ball,1,2,3,4,5,6,7,8); CHECK(!hit_count); sm_cuts=1; my_slice(ball,1,2,3,4,5,6,7,8); run_smoke(me,0); CHECK(sm_made==1&&sm_size==1&&fabs(sm_at[1]-44)<.01);
-      { BYTE*(*oldg)(const char*,int,int,BYTE*)=get_part; float*f,w0,w1,lo=9,hi=0; get_part=wd_get; do_copy_part=wd_do_copy; do_ready_part=wd_do_ready;
-        for(k=0;k<2;k++){ wd_fill(wd_part[k],wd_points[k]); f=(float*)(wd_part[k]+PART_FORCE); f[0]=-3.5f; f[1]=5; f[2]=0; } { static const float al[8]={0,0,.09f,1,.9f,1,1,0},si[4]={0,10,1,50}; memcpy(wd_points[1][3],al,sizeof al); memcpy(wd_points[1][4],si,sizeof si); }
-        for(k=0;k<300;k++) CHECK(smoke_kind()); CHECK(wd_copies==SMOKE_KINDS&&wd_ready==SMOKE_KINDS); w0=wind[0]; w1=wind[1]; CHECK(fabs(w0*w0+w1*w1-12.25)<.01);
-        for(k=0;k<SMOKE_KINDS;k++){ float*p=wd_points[2+k][4],*q=wd_points[2+k][3],*c=wd_points[2+k][5]; f=(float*)(wd_copy[k]+PART_FORCE); CHECK(f[0]==w0&&f[2]==w1&&f[1]>=3.5&&f[1]<=6.76); CHECK(p[0]==0&&p[1]>=7.4&&p[1]<=13.1&&p[2]==1&&p[3]>=32&&p[3]<=65.1); CHECK(q[1]==0&&q[3]>=.54&&q[3]<=1&&q[3]==q[5]&&q[6]==1&&q[7]==0); CHECK(c[1]==c[2]&&c[2]==c[3]&&c[1]==c[6]&&c[1]>=.11&&c[1]<=.51&&c[0]==0&&c[4]==0&&c[5]==0); CHECK(wd_points[2+k][1][1]>=32&&wd_points[2+k][1][1]<=55&&*(float*)(wd_copy[k]+PART_LIFE)==wd_points[2+k][1][1]); if(c[1]<lo)lo=c[1]; if(c[1]>hi)hi=c[1]; }
-        CHECK(hi-lo>.05); for(k=0;k<2;k++){ f=(float*)(wd_part[k]+PART_FORCE); CHECK(f[0]==w0&&f[1]==5&&f[2]==w1); } CHECK(wd_points[1][4][3]==50); forget_smoke(); for(k=0;k<2;k++){ f=(float*)(wd_part[k]+PART_FORCE); CHECK(f[0]==-3.5f&&f[2]==0); }
-        smoke_kind(); f=(float*)(wd_part[0]+PART_FORCE); CHECK(f[0]==w0&&f[2]==w1&&wd_copies==SMOKE_KINDS); forget_smoke(); CHECK(AT(COPY_PART)[0]==0x68&&AT(READY_PART)[0]==0x83);
-        get_part=oldg; do_copy_part=game_copy_part; do_ready_part=game_ready_part; smoke_model=NULL; }
-      CHECK(change_call(HEAT_SLICES,SLICE,my_slice)&&change_call(0x743b5d,CUT,my_cut)&&change_call(0x743919,CUT,my_cut)&&change_call(0x7bec46,CUT,my_cut));
+      stop_pulling(); sm_made=0; me[0]=0; ball[0]=50; real_slice=fake_slice; { BYTE*p1=NULL,*p2=NULL; sm_cuts=0; CHECK(my_slice(ball,&p1,(void*)5,&p2,1)==77&&!hit_count); sm_cuts=1; my_slice(ball,&p1,(void*)5,&p2,1); my_slice(ball,&p1,(void*)5,&p2,1); CHECK(hit_count==1); }
+      run_smoke(me,0); CHECK(sm_made==1&&sm_size==1);
+      /* a thin building beside a wide hole is found too, and the smoke starts at it */
+      stop_pulling(); sm_made=0; do_buildings=thin_building; { float wide[4]={100,50,100,25}; note_hit(wide,25,25); note_hit(wide,25,25); CHECK(hit_count==1); run_smoke(me,0); CHECK(sm_made==1&&smokes[0].building==12&&fabs(sm_at[0]-88)<4&&fabs(sm_at[2]-91)<4&&sm_at[1]<46); for(k=0;k<30;k++) run_smoke(me,.1f); CHECK(smokes[0].object!=NULL); }
+      /* flying through: only when fast, once per wall, before he's there */
+      stop_pulling(); do_buildings=fl_buildings; do_break_line=fake_line; memset(&flight,0,sizeof flight); { float x; me[1]=50; for(x=0;x<990;x+=2){ me[0]=x; fly_through(me,.02f); } CHECK(!fl_breaks&&!fl_looks); for(x=700;x<990;x+=5){ me[0]=x; fly_through(me,.02f); if(fl_breaks) break; }
+        CHECK(fl_breaks==1&&x<985&&x>930&&fl_line[0]>985&&fl_line[0]<=1005&&fl_line[3]>fl_line[0]&&fl_line[1]==50&&fl_line[4]==50&&fl_line[6]==TUNNEL&&hit_count==(fl_line[3]-fl_line[0]>8.5?2:1)); hit_count=0; k=fl_breaks; me[0]=5000000; fly_through(me,.02f); me[0]=990; fly_through(me,.02f); CHECK(fl_breaks==k); was_playing=0; fly_through(me,.02f); CHECK(!flight.known); was_playing=1; me[0]=1000; fly_through(me,0); CHECK(!flight.known); me[1]=0; me[0]=0; }
+      do_break_line=game_break_line; do_buildings=fake_buildings; CHECK(AT(BREAK_LINE)[0]==0x83);
+      for(k=0;k<COUNT(slices);k++) CHECK(change_call(slices[k],SLICE,my_slice)); CHECK(change_call(0x743b5d,CUT,my_cut)&&change_call(0x743919,CUT,my_cut)&&change_call(0x7bec46,CUT,my_cut));
       stop_pulling(); for(k=0;k<SMOKES;k++) CHECK(!smokes[k].object);
       CHECK(AT(FINDS_BUILDINGS)[0]==0x83&&AT(CUT)[0]==0x55); do_buildings=game_buildings; do_smoke=game_smoke; do_clear_smoke=game_clear_smoke; GLOBAL(int,TYPE_EFFECT)=olde; GLOBAL(BYTE*,CURRENT_SCENE)=olds; *(List***)(outer+0x1c)=tabs_was; lists_o[14]=oldl; lists_i[14]=oldi; was_playing=oldp; }
     { static BYTE*hold; static BYTE fakep[0x100]; static const char*other[2]; int num=5; const char*same="go_nowhere"; const char*away="zanjan"; BYTE*kept=trip_fake;

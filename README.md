@@ -46,6 +46,8 @@ Thrown pieces and cars fly much faster than in the normal game, and they damage 
 
 Smoke rises from damaged buildings, at the hole or the heat vision cut, until nothing of the building is left there. Every column looks a bit different, and the wind blows another way each time you start the game.
 
+Fly fast enough (150 m/s or more) and you go straight through buildings, leaving a hole.
+
 You can destroy whole galaxies too. Fly out of the galaxy you're in, or use "Random galaxy", look at a galaxy and hold the left mouse button for 3 seconds. If you destroy the Milky Way, the Earth and everything else with a name is gone until you start Free Mode again.
 
 ## Good to know
