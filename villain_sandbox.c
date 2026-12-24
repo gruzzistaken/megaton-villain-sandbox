@@ -3978,7 +3978,9 @@ static void pull_pieces(BYTE *player, float seconds)
 #define DAMAGE           0x743930       /* cdecl(note, middle and radius, float, float, flags, vector) */
 #define THROW_SPEED      300.0f
 #define CRASHES          3              /* one throw can hit this often */
-static struct { BYTE *piece; float at[3], speed[3], size, seconds; int flying, hits; } thrown[8];
+#define CRASH_GAP        0.3f           /* seconds between them at least */
+#define LOOK_EVERY       0.06f          /* seconds; from one frame to the next the speed jumps about */
+static struct { BYTE *piece; float at[3], speed[3], size, seconds, since, quiet; int flying, hits; } thrown[8];
 static unsigned next_thrown;
 
 static void forget_throw(BYTE *piece)
@@ -4020,37 +4022,41 @@ static void __attribute__((cdecl, force_align_arg_pointer)) my_launch(BYTE *obje
 
 static void follow_thrown(float seconds)
 {
-    static float before = 1 / 60.0f;            /* the pieces moved in the last frame */
     unsigned i;
     int k;
     for (i = 0; i < COUNT(thrown); i++) {
         float speed[3], was = 0, now = 0, change = 0, ball[4];
+        const float *at;
         int gone;
         if (!thrown[i].piece) continue;
         gone = !is_loose_piece(thrown[i].piece);
         thrown[i].seconds += seconds;
+        thrown[i].since += seconds;
+        thrown[i].quiet -= seconds;
+        if (!gone && thrown[i].since < LOOK_EVERY) continue;
+        at = gone ? thrown[i].at : place_of(thrown[i].piece);
         for (k = 0; k < 3; k++) {
-            speed[k] = gone || !(before > 0) ? 0 : (place_of(thrown[i].piece)[k] - thrown[i].at[k]) / before;
+            speed[k] = gone ? 0 : (at[k] - thrown[i].at[k]) / thrown[i].since;
             was += thrown[i].speed[k] * thrown[i].speed[k];
             now += speed[k] * speed[k];
             change += (speed[k] - thrown[i].speed[k]) * (speed[k] - thrown[i].speed[k]);
         }
         was = sqrtf(was); now = sqrtf(now); change = sqrtf(change);
-        if (!gone && !(before > 0)) continue;   /* the game is paused */
         if (!thrown[i].flying) thrown[i].flying = now > THROW_SPEED / 3;
-        else if (was > 40 && now < THROW_SPEED * 3 && change > was / 2) {
-            float reach = thrown[i].size / 2;
-            for (k = 0; k < 3; k++) ball[k] = thrown[i].at[k] + thrown[i].speed[k] / was * reach;
+        else if (was > 40 && now < THROW_SPEED * 3 && change > was / 2 && thrown[i].quiet <= 0) {
+            float reach = thrown[i].size / 2, on = gone ? reach + was * thrown[i].since : reach;
+            for (k = 0; k < 3; k++) ball[k] = at[k] + thrown[i].speed[k] / was * on;
             ball[3] = fminf(fmaxf(reach + 10, 25), 60);
             mega->log("the thrown piece %s after %.1f s, from %.0f to %.0f m/s: a crash %.0f m wide", gone ? "broke" : "hit something", thrown[i].seconds, was, now, ball[3] * 2);
             do_crash(ball);
             thrown[i].hits++;
+            thrown[i].quiet = CRASH_GAP;
         }
         if (gone || thrown[i].hits >= CRASHES || thrown[i].seconds > 30) { thrown[i].piece = NULL; continue; }
         memcpy(thrown[i].speed, speed, sizeof speed);
-        memcpy(thrown[i].at, place_of(thrown[i].piece), sizeof thrown[i].at);
+        memcpy(thrown[i].at, at, sizeof thrown[i].at);
+        thrown[i].since = 0;
     }
-    before = seconds;
 }
 
 static void stop_pulling(void)

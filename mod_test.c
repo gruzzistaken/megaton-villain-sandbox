@@ -252,10 +252,12 @@ static void test_lift(void)
       do_launch=fake_launch; do_crash=fake_crash; my_launch(pl,v,z,30,0,0); CHECK(launches==1&&launched[0]==50);          /* a car stays as it is */
       my_launch(o,v,z,30,0,0); CHECK(launches==2&&launched[0]==300&&launched[1]==0);
       follow_thrown(1/60.f); CHECK(!crashes);
-      for(f=0;f<30;f++){ at[0]+=5; follow_thrown(1/60.f); } CHECK(!crashes); follow_thrown(1/60.f); CHECK(crashes==1&&fabsf(ball_was[0]-(at[0]+size/2))<.1f&&ball_was[3]>=25&&ball_was[3]<=60);
-      follow_thrown(1/60.f); CHECK(crashes==1);
-      my_launch(o,v,z,30,0,0); for(f=0;f<9;f++){ at[0]+=5; follow_thrown(1/60.f); } o[0x1c]=8; follow_thrown(1/60.f); CHECK(crashes==2); o[0x1c]=0; follow_thrown(1/60.f); CHECK(crashes==2);    /* it broke */
-      my_launch(o,v,z,30,0,0); for(f=0;f<9;f++){ at[0]+=5; follow_thrown(1/60.f); } at[0]+=9000; follow_thrown(1/60.f); CHECK(crashes==2);    /* the world moved */
+      for(f=0;f<60;f++){ at[0]+=f&1?2.4f:7.6f; follow_thrown(1/60.f); } CHECK(!crashes);                      /* uneven frames are no hit */
+      for(f=0;f<9;f++) follow_thrown(1/60.f); CHECK(crashes==1&&fabsf(ball_was[0]-(at[0]+size/2))<.1f&&ball_was[3]>=25&&ball_was[3]<=60);
+      for(f=0;f<60;f++) follow_thrown(1/60.f); CHECK(crashes==1);
+      my_launch(o,v,z,30,0,0); for(f=0;f<20;f++){ at[0]+=5; follow_thrown(1/60.f); } o[0x1c]=8; follow_thrown(1/60.f); CHECK(crashes==2); o[0x1c]=0; follow_thrown(1/60.f); CHECK(crashes==2);    /* it broke */
+      my_launch(o,v,z,30,0,0); for(f=0;f<20;f++){ at[0]+=5; follow_thrown(1/60.f); } at[0]+=9000; for(f=0;f<5;f++){ at[0]+=5; follow_thrown(1/60.f); } CHECK(crashes==2);    /* the world moved */
+      my_launch(o,v,z,30,0,0); for(f=0;f<200;f++){ at[0]+=5*powf(-1,f/24); follow_thrown(1/60.f); } CHECK(crashes==2+CRASHES);    /* never more than that */
       at[0]=x; CHECK(AT(THROWS)[0]==0xe8&&AT(LAUNCH)[0]==0xa1&&AT(DAMAGE)[0]==0x83); do_launch=game_launch; do_crash=game_crash; }
     CHECK(AT(FINDS_CARS)[0]==0xe8); stop_pulling(); CHECK(!pull.last); do_glow=game_glow; GLOBAL(BYTE*,PLAYER)=op; GLOBAL(BYTE*,CAMERA)=oc; GLOBAL(BYTE,FREE_MODE)=of; *(BYTE***)(pc[0]+0x20)=with; }
   do_lift=game_lift; GLOBAL(BYTE*,CURRENT_SCENE)=was; GLOBAL(int,TYPE_LIFT_SPOT)=a; GLOBAL(int,TYPE_PIECE)=b; GLOBAL(int,PART_LOOSE)=c; GLOBAL(int,PART_LIFTED)=d;
