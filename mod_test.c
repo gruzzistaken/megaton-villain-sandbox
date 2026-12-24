@@ -28,6 +28,7 @@ static BYTE*fake_smoke(const float*at,float size){ BYTE*o=sm_obs+0x200*sm_made++
 static void fake_clear(BYTE*o){ CHECK(o!=NULL); sm_cleared++; }
 static char __cdecl fake_cut(const float*b,float*s,int f){ (void)b; (void)s; (void)f; return sm_cuts; }
 static BYTE sl_model[0x40]; static int __cdecl fake_slice(const float*p,BYTE**a,void*m,BYTE**b,int f){ (void)p; CHECK(m==(void*)5&&f==1); *(int*)(sl_model+0x20)=sm_cuts; *a=sl_model; *b=NULL; return 77; }
+static int tc_hit; static float tc_up; static int __cdecl fake_touch(Touch t){ float*w=(float*)t.v[1]; CHECK(t.v[11]==77); if(!tc_hit) return 0x1200; if(tc_up){ w[1]=tc_up; return 0x3401; } w[0]=-5; w[2]=4; return 0x3401; }
 static float fl_line[7]; static int fl_breaks,fl_looks; static void fake_line(const float*l){ memcpy(fl_line,l,sizeof fl_line); fl_breaks++; }
 static int fl_buildings(const float*b,unsigned*f,int most){ (void)most; fl_looks++; f[0]=3; return b[0]+b[3]>1000&&b[0]-b[3]<1030; }
 static int thin_building(const float*b,unsigned*f,int most){ float y=b[1]; (void)most; f[0]=12; return y-b[3]<41&&fabs(b[0]-88)<b[3]&&fabs(b[2]-91)<b[3]; }
@@ -328,6 +329,12 @@ static void test_travel(void)
       /* flying through: only when fast, once per wall, before he's there */
       stop_pulling(); do_buildings=fl_buildings; do_break_line=fake_line; memset(&flight,0,sizeof flight); { float x; me[1]=50; for(x=0;x<990;x+=2){ me[0]=x; fly_through(me,.02f); } CHECK(!fl_breaks&&!fl_looks); for(x=700;x<990;x+=5){ me[0]=x; fly_through(me,.02f); if(fl_breaks) break; }
         CHECK(fl_breaks==1&&x<985&&x>930&&fl_line[0]>985&&fl_line[0]<=1005&&fl_line[3]>fl_line[0]&&fl_line[1]==50&&fl_line[4]==50&&fl_line[6]==TUNNEL&&hit_count==(fl_line[3]-fl_line[0]>8.5?2:1)); hit_count=0; k=fl_breaks; me[0]=5000000; fly_through(me,.02f); me[0]=990; fly_through(me,.02f); CHECK(fl_breaks==k); was_playing=0; fly_through(me,.02f); CHECK(!flight.known); was_playing=1; me[0]=1000; fly_through(me,0); CHECK(!flight.known); me[1]=0; me[0]=0; }
+      { static BYTE thing[0x200]; float p[3]={1,2,3},w[3]={10,0,0}; Touch x; memset(&x,0,sizeof x); x.v[0]=(DWORD)p; x.v[1]=(DWORD)w; x.v[10]=(DWORD)(thing+0x144); x.v[11]=77; real_touch[0]=real_touch[1]=real_touch[2]=fake_touch; *(int*)(thing+0x14)=GLOBAL(int,TYPE_UFO)+1;
+        flight.known=2; flight.since=.1f; flight.speed[0]=300; flight.speed[1]=flight.speed[2]=0; was_playing=1; tunnels=5;
+        tc_hit=0; CHECK(!touch_scene(x)&&p[0]==1); tc_hit=1; tc_up=0; CHECK(!touch_scene(x)&&p[0]==1&&w[0]==10&&w[2]==0); CHECK(!touch_mesh(x)&&!touch_object(x)&&w[0]==10);
+        *(int*)(thing+0x14)=GLOBAL(int,TYPE_UFO); CHECK(touch_object(x)==1&&w[0]==-5); w[0]=10; w[2]=0; tc_up=9; CHECK(touch_scene(x)==1&&w[1]==9); w[0]=10; w[1]=w[2]=0; tc_up=0;
+        flight.since=2; CHECK(touch_scene(x)==1); w[0]=10; w[2]=0; flight.since=.1f; flight.speed[0]=50; CHECK(touch_scene(x)==1); flight.known=0; }
+      connect_touch(); CHECK(AT(0x5baa86)+5+*(int*)(AT(0x5baa86)+1)==(BYTE*)touch_scene&&AT(0x5bab7a)+5+*(int*)(AT(0x5bab7a)+1)==(BYTE*)touch_mesh&&AT(0x5bb4da)+5+*(int*)(AT(0x5bb4da)+1)==(BYTE*)touch_mesh&&AT(0x5bb466)+5+*(int*)(AT(0x5bb466)+1)==(BYTE*)touch_object);
       do_break_line=game_break_line; do_buildings=fake_buildings; CHECK(AT(BREAK_LINE)[0]==0x83);
       for(k=0;k<COUNT(slices);k++) CHECK(change_call(slices[k],SLICE,my_slice)); CHECK(change_call(0x743b5d,CUT,my_cut)&&change_call(0x743919,CUT,my_cut)&&change_call(0x7bec46,CUT,my_cut));
       stop_pulling(); for(k=0;k<SMOKES;k++) CHECK(!smokes[k].object);

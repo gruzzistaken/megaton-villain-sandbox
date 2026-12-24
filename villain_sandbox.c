@@ -4879,6 +4879,49 @@ static void game_break_line(const float *line)
 }
 static void (*do_break_line)(const float *) = game_break_line;
 
+/* The game's checks whether he touches something: they change his place and his way, and give back 1. The holes aren't always
+ * wide enough, above all in a curve, and pieces fly around. So while he flies through buildings, only the ground and enemies stop him. */
+#define TOUCHES_SCENE    0x4c9130       /* cdecl, 12 values: place *, way *, ... */
+#define TOUCHES_MESH     0x4beee0       /* the same */
+#define TOUCHES_OBJECT   0x4bf730       /* the same, and [10] is in the object at 0x144 */
+#define THROUGH_FOR      0.6f           /* seconds after the last hole */
+static int change_call(DWORD where, DWORD from, void *to);
+typedef struct { DWORD v[12]; } Touch;
+typedef int (__cdecl *TouchFn)(Touch);
+static TouchFn real_touch[3];
+static int bumps;
+
+static int touch(int which, Touch t)
+{
+    float *at = (float *)t.v[0], *way = (float *)t.v[1], before[6], push[3], size;
+    int i, hit;
+    memcpy(before, at, 12);
+    memcpy(before + 3, way, 12);
+    hit = real_touch[which](t) & 0xff;
+    if (!hit || !tunnels || flight.known < 2 || flight.since > THROUGH_FOR || !was_playing) return hit;
+    if (sqrtf(dot(flight.speed, flight.speed)) < FAST * 0.7f) return hit;
+    if (which == 2 && *(int *)(t.v[10] - 0x144 + 0x14) == GLOBAL(int, TYPE_UFO)) return hit;
+    for (i = 0; i < 3; i++) push[i] = at[i] - before[i] + way[i] - before[3 + i];
+    size = sqrtf(dot(push, push));
+    if (push[1] > size * 0.7f) return hit;
+    memcpy(at, before, 12);
+    memcpy(way, before + 3, 12);
+    if (bumps++ < 100) mega->log("no bump against %s, it pushed %.2f %.2f %.2f", which == 2 ? "an object" : which ? "a model" : "a building", push[0], push[1], push[2]);
+    return 0;
+}
+static int __cdecl __attribute__((force_align_arg_pointer)) touch_scene(Touch t) { return touch(0, t); }
+static int __cdecl __attribute__((force_align_arg_pointer)) touch_mesh(Touch t) { return touch(1, t); }
+static int __cdecl __attribute__((force_align_arg_pointer)) touch_object(Touch t) { return touch(2, t); }
+
+static void connect_touch(void)
+{
+    real_touch[0] = (TouchFn)AT(TOUCHES_SCENE);
+    real_touch[1] = (TouchFn)AT(TOUCHES_MESH);
+    real_touch[2] = (TouchFn)AT(TOUCHES_OBJECT);
+    if (!change_call(0x5baa86, TOUCHES_SCENE, touch_scene) || !change_call(0x5bab7a, TOUCHES_MESH, touch_mesh)
+        || !change_call(0x5bb4da, TOUCHES_MESH, touch_mesh) || !change_call(0x5bb466, TOUCHES_OBJECT, touch_object)) mega->log("buildings can bump him while he flies through");
+}
+
 static void fly_through(const float *at, float seconds)
 {
     float way[3], step[3], line[7], ahead, fast, along, first = -1, last = 0;
@@ -5655,6 +5698,7 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
     if (!change_call(THROWS, LAUNCH, my_launch)) mega->log("building pieces are thrown slowly");
     real_cut = (char (__cdecl *)(const float *, float *, int))AT(CUT);
     if (!change_call(0x743b5d, CUT, my_cut) || !change_call(0x743919, CUT, my_cut) || !change_call(0x7bec46, CUT, my_cut)) mega->log("damaged buildings don't smoke");
+    connect_touch();
     real_slice = (void *)AT(SLICE);
     for (int i = 0; i < COUNT(slices); i++) if (!change_call(slices[i], SLICE, my_slice)) mega->log("cuts at %lx don't smoke", slices[i]);
     compare_name = (void *)AT(COMPARE_NAME);
