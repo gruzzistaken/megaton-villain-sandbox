@@ -3914,14 +3914,12 @@ static int middle_held(void)
 static int (*is_letting_go)(void) = middle_held;
 static int typing;
 /* The galaxy is destroyed with the game's own megaton, so it charges, looks, sounds and reloads like any other, with the
- * same settings. The player's code only takes the mouse buttons away outside a galaxy (BUTTONS_OFF). There the mod gives
- * it the right button as the one that charges. The shot itself is taken away again: it's made for a planet, not for this. */
+ * same settings. The player's code only takes the mouse buttons away outside a galaxy (BUTTONS_OFF). There the mod
+ * gives it the left one back. The shot itself is taken away again: it's made for a planet, not for this. */
 #define BUTTONS_OFF      0x5bfc5e       /* mov byte [ebx+0x6b8], 0, the first of the buttons */
 #define BUTTONS_ON       0x5bfc9c       /* after all of them */
-#define HELD             0x6b4          /* CPlayer: fire is held, was let go just now, then right is held, let go, pressed just now */
+#define HELD             0x6b4          /* CPlayer: fire is held, was let go just now, then the same for the right button */
 #define LET_GO           0x6b5
-#define RIGHT_HELD       0x6b6
-#define RIGHT_PRESSED    0x6b8
 #define STUNNED_UNTIL    0xc4c
 #define FRAME_HELD       0x137          /* on that code's stack: HELD from the frame before */
 #define FRAME_READY      0xcd           /* the megaton can be used */
@@ -3935,13 +3933,13 @@ static int outside_galaxies(BYTE *player)
 /* Returns 1 when the player's code can go on with these buttons. */
 __attribute__((cdecl, force_align_arg_pointer)) int galaxy_buttons(BYTE *player, BYTE *frame)
 {
-    int right = player[RIGHT_HELD], pressed = player[RIGHT_PRESSED], before = frame[FRAME_HELD];
+    int held = player[HELD], before = frame[FRAME_HELD];
     if (!outside_galaxies(player) || typing || trip_next || push.planet[0] || ruin.going || galaxy_shot.going) return 0;
     if (*(float *)(player + STUNNED_UNTIL) > *(float *)(GLOBAL(BYTE *, GAME) + GAME_TIME)) return 0;
     memset(player + HELD, 0, 5);
-    player[HELD] = right && (before || pressed);
+    player[HELD] = held;
     /* without a full charge it would be a simple blast, and there's nothing for that to hit */
-    player[LET_GO] = before && !right && *(float *)(player + HOLD) > FULL_HOLD && *(float *)(player + RELOAD_LEFT) <= 0;
+    player[LET_GO] = before && !held && *(float *)(player + HOLD) > FULL_HOLD && *(float *)(player + RELOAD_LEFT) <= 0;
     frame[FRAME_READY] = 1;
     return 1;
 }
@@ -4004,7 +4002,7 @@ static void watch_galaxies(BYTE *player, float seconds)
     if (ruin.going) return;
     memcpy(look, player + LOOKS_AT, sizeof look);
     if (!make_unit(look) || !aimed_galaxy(eye, look, at)) return;
-    if (!told_at || GetTickCount() - told_at > 60000) { told_at = GetTickCount() | 1; say("Hold the right mouse button until the megaton can break a galaxy, then let go"); }
+    if (!told_at || GetTickCount() - told_at > 60000) { told_at = GetTickCount() | 1; say("Hold the left mouse button until the megaton can break a galaxy, then let go"); }
 }
 
 static int push_then_break(BYTE *planet)

@@ -48,7 +48,7 @@ About half of the damaged spots on buildings smoke, at the hole or the heat visi
 
 Fly fast enough (150 m/s or more) and you go straight through buildings, with an explosion and a hole in each one.
 
-You can destroy whole galaxies too. Fly out of the galaxy you're in, or use "Random galaxy", look at a galaxy, hold the right mouse button to charge a megaton and let go to throw it. Only a megaton that is charged enough to break a planet destroys a galaxy: 30 seconds, or less with a higher charge speed. The mod tells you when it's ready. If you destroy the Milky Way, the Earth and everything else with a name is gone until you start Free Mode again.
+You can destroy whole galaxies too. Fly out of the galaxy you're in, or use "Random galaxy", look at a galaxy, hold the left mouse button to charge a megaton and let go to throw it. Only a megaton that is charged enough to break a planet destroys a galaxy: 30 seconds, or less with a higher charge speed. The mod tells you when it's ready. If you destroy the Milky Way, the Earth and everything else with a name is gone until you start Free Mode again.
 
 ## Good to know
 
