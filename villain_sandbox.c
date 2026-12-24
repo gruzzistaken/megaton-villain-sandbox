@@ -1173,21 +1173,26 @@ static void resize(BYTE *object, float size)
 }
 
 /* One of the game's effects by name. The parts numbered in skip (bits) are left out if the effect has exactly that many parts. */
-static void play_effect(const char *name, const float *at, float size, unsigned parts, unsigned skip)
+static BYTE *start_effect(const char *name, const float *at, float size, unsigned parts, unsigned skip)
 {
     static const float straight[4] = {0, 0, 0, 1};
-    BYTE *effect = NULL;
+    BYTE *effect = NULL, *made;
     void **list, *kept[32];
     unsigned i, count;
     ((char (__thiscall *)(BYTE **, const char *, int))AT(0x892a50))(&effect, name, 0);
-    if (!effect) { mega->log("no effect called %s", name); return; }
+    if (!effect) { mega->log("no effect called %s", name); return NULL; }
     list = *(void ***)(effect + 0x20);
     count = *(unsigned *)(effect + 0x24);
     if (count != parts || count > 32) { if (skip) mega->log("%s has %u parts, not %u", name, count, parts); skip = 0; }
     for (i = 0; skip && i < count; i++) { kept[i] = list[i]; if (skip >> i & 1) list[i] = NULL; }
-    ((void *(__thiscall *)(BYTE **, void *, const float *, const float *, float, void *, int, float))AT(0x892ac0))
+    made = ((BYTE *(__thiscall *)(BYTE **, void *, const float *, const float *, float, void *, int, float))AT(0x892ac0))
         (&effect, NULL, at, straight, size, NULL, 1, 1);
     for (i = 0; skip && i < count; i++) list[i] = kept[i];
+    return made;
+}
+static void play_effect(const char *name, const float *at, float size, unsigned parts, unsigned skip)
+{
+    start_effect(name, at, size, parts, skip);
 }
 
 /* The game's effects are made for the Earth. While a star or gas planet goes, some of their settings are
@@ -4459,13 +4464,173 @@ static void follow_thrown(float seconds)
         thrown[i].since = 0;
     }
 }
+static void forget_smoke(void);
 
 static void stop_pulling(void)
 {
     memset(thrown, 0, sizeof thrown);
+    forget_smoke();
     memset(&held_car, 0, sizeof held_car);
     memset(wear, 0, sizeof wear);
     pull.piece = pull.last = NULL;
+}
+
+static int was_playing;
+/* ------------------------------------------------------------ smoke
+ * Whatever makes a hole in a building goes through one function of the game. The mod looks for what's left of the building at
+ * the edge of the hole, and lets the game's own column of smoke rise there, without its fire. A city is a few big models, but
+ * every triangle knows the number of its building. So when nothing of that building is left at the smoke, the smoke goes. */
+#define CUT              0x730180       /* cdecl(middle and radius, float *, flags): 1 when it cut something */
+#define FINDS_BUILDINGS  0x659c10       /* cdecl(middle and radius, 0): lists the building numbers there, */
+#define FOUND_BUILDINGS  0xa8bb2c       /* here, as number << 8 | floor, */
+#define LATEST_BUILDINGS 0xa8bb38       /* and also adds them to the latest 25 that were hit, for the game's own use */
+#define TYPE_CITY        0xa88d34
+#define TYPE_EFFECT      0xa97eec
+#define SMOKE            "smoke_column"
+#define SMOKES           24             /* more than this, and the oldest one goes */
+#define SMOKES_EACH      3              /* for one hit */
+#define SMOKE_LOOKS      0.05f          /* seconds; looks at one smoke each time */
+#define SMOKE_FAR        1500.0f        /* the game doesn't keep the details of buildings that are far away */
+typedef struct { BYTE *object; float at[3], reach; unsigned building; int moves; } Smoke;
+static Smoke smokes[SMOKES];
+static struct { float ball[4]; } hits[8];
+static int hit_count, next_smoke, look_smoke;
+static float smoke_wait;
+
+/* The numbers of the buildings that have something inside this ball. */
+static int game_buildings(const float *ball, unsigned *found, int most)
+{
+    BYTE *scene = GLOBAL(BYTE *, CURRENT_SCENE);
+    List *city = scene ? objects(scene, TYPE_CITY) : NULL;
+    unsigned kept[64], count = GLOBAL(unsigned, LATEST_BUILDINGS + 4), i, k;
+    int n = 0;
+    if (!city || !city->count || count > COUNT(kept)) return 0;
+    if (count) memcpy(kept, GLOBAL(void *, LATEST_BUILDINGS), count * 4);
+    ((char (__cdecl *)(const float *, int))AT(FINDS_BUILDINGS))(ball, 0);
+    if (count) memcpy(GLOBAL(void *, LATEST_BUILDINGS), kept, count * 4);
+    GLOBAL(unsigned, LATEST_BUILDINGS + 4) = count;
+    for (i = 0; i < GLOBAL(unsigned, FOUND_BUILDINGS + 4) && n < most; i++) {
+        unsigned number = GLOBAL(unsigned *, FOUND_BUILDINGS)[i] >> 8 & 0x7ffff;
+        for (k = 0; k < (unsigned)n && found[k] != number; k++) {}
+        if (k == (unsigned)n) found[n++] = number;
+    }
+    return n;
+}
+
+static BYTE *game_smoke(const float *at, float size) { return start_effect(SMOKE, at, size, 2, 1); }
+
+static void game_clear_smoke(BYTE *object)
+{
+    BYTE *scene = GLOBAL(BYTE *, CURRENT_SCENE);
+    List *all = scene ? objects(scene, TYPE_EFFECT) : NULL;
+    unsigned i;
+    for (i = 0; all && i < all->count; i++) if (all->items[i] == object) {
+        if (object[0x1c] & 8) return;
+        object[0x1c] |= 8;
+        ((char (__thiscall *)(BYTE *, int, unsigned))AT(0x873db0))(scene, GLOBAL(int, TYPE_EFFECT), i);
+        return;
+    }
+}
+static int (*do_buildings)(const float *, unsigned *, int) = game_buildings;
+static BYTE *(*do_smoke)(const float *, float) = game_smoke;
+static void (*do_clear_smoke)(BYTE *) = game_clear_smoke;
+
+static int smoke_is_there(const Smoke *smoke)
+{
+    BYTE *scene = GLOBAL(BYTE *, CURRENT_SCENE);
+    List *all = scene ? objects(scene, TYPE_EFFECT) : NULL;
+    unsigned i;
+    for (i = 0; all && i < all->count; i++) if (all->items[i] == smoke->object) return !(smoke->object[0x1c] & 8);
+    return 0;
+}
+
+static int add_smoke(const float *at, float reach, unsigned building, float hole)
+{
+    Smoke *smoke;
+    float size = hole / 15, apart_at_least = fmaxf(hole, 12);
+    int i;
+    for (i = 0; i < SMOKES; i++)
+        if (smokes[i].object && smokes[i].building == building && apart(smokes[i].at, at) < apart_at_least) return 0;
+    for (i = 0; i < SMOKES && smokes[i].object; i++) {}
+    if (i == SMOKES) {
+        i = next_smoke;
+        if (smoke_is_there(&smokes[i])) do_clear_smoke(smokes[i].object);
+    }
+    next_smoke = (i + 1) % SMOKES;
+    smoke = &smokes[i];
+    if (!(smoke->object = do_smoke(at, size < 0.6f ? 0.6f : size > 2.5f ? 2.5f : size))) return 0;
+    memcpy(smoke->at, at, sizeof smoke->at);
+    smoke->reach = reach;
+    smoke->building = building;
+    smoke->moves = apart(place_of(smoke->object), at) < 1;      /* the game moves everything now and then, the smoke too */
+    return 1;
+}
+
+/* The edge of the hole: below first, because smoke from there rises through all of it, then around it, then above. */
+static void smoke_from(const float *ball)
+{
+    static const float ways[][3] = {{0, -1, 0}, {.7f, -.7f, 0}, {-.7f, -.7f, 0}, {0, -.7f, .7f}, {0, -.7f, -.7f}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1},
+        {.7f, 0, .7f}, {-.7f, 0, .7f}, {.7f, 0, -.7f}, {-.7f, 0, -.7f}, {.7f, .7f, 0}, {-.7f, .7f, 0}, {0, .7f, .7f}, {0, .7f, -.7f}, {0, 1, 0}};
+    unsigned used[SMOKES_EACH], found[8];
+    int i, k, m, n, made = 0;
+    for (i = 0; i < COUNT(ways) && made < SMOKES_EACH; i++) {
+        float edge[4];
+        for (k = 0; k < 3; k++) edge[k] = ball[k] + ways[i][k] * ball[3];
+        edge[3] = fmaxf(2, ball[3] * 0.15f);
+        n = do_buildings(edge, found, COUNT(found));
+        for (k = 0; k < n; k++) {
+            for (m = 0; m < made && used[m] != found[k]; m++) {}
+            if (m == made) break;
+        }
+        if (k == n) continue;
+        used[made++] = found[k];
+        if (add_smoke(edge, edge[3] * 1.3f + 1, found[k], ball[3])) mega->log("smoke from building %u, at %.0f %.0f %.0f, the hole is %.0f m wide", found[k], edge[0], edge[1], edge[2], ball[3] * 2);
+    }
+}
+
+static void run_smoke(const float *player_at, float seconds)
+{
+    unsigned found[32];
+    Smoke *smoke = NULL;
+    float ball[4];
+    int i, n;
+    if (hit_count) { memcpy(ball, hits[0].ball, sizeof ball); hit_count--; memmove(hits, hits + 1, hit_count * sizeof hits[0]); smoke_from(ball); }
+    smoke_wait += seconds;
+    if (smoke_wait < SMOKE_LOOKS) return;
+    smoke_wait = 0;
+    for (i = 0; i < SMOKES && !smoke; i++) { look_smoke = (look_smoke + 1) % SMOKES; if (smokes[look_smoke].object) smoke = &smokes[look_smoke]; }
+    if (!smoke) return;
+    if (!smoke_is_there(smoke)) { smoke->object = NULL; return; }
+    if (smoke->moves) memcpy(smoke->at, place_of(smoke->object), sizeof smoke->at);
+    if (apart(smoke->at, player_at) > SMOKE_FAR) return;
+    memcpy(ball, smoke->at, sizeof smoke->at);
+    ball[3] = smoke->reach;
+    n = do_buildings(ball, found, COUNT(found));
+    for (i = 0; i < n; i++) if (found[i] == smoke->building) return;
+    if (n == COUNT(found)) return;
+    mega->log("nothing of building %u is left there, its smoke goes", smoke->building);
+    do_clear_smoke(smoke->object);
+    smoke->object = NULL;
+}
+
+static void forget_smoke(void)
+{
+    memset(smokes, 0, sizeof smokes);
+    hit_count = 0;
+}
+
+static char (__cdecl *real_cut)(const float *, float *, int);
+static char __cdecl my_cut(const float *ball, float *strength, int flags)
+{
+    float copy[4];
+    char cut;
+    memcpy(copy, ball, sizeof copy);
+    cut = real_cut(ball, strength, flags);
+    if (cut && was_playing && copy[3] > 0.5f) {
+        if (hit_count == COUNT(hits)) { hit_count--; memmove(hits, hits + 1, hit_count * sizeof hits[0]); }
+        memcpy(hits[hit_count++].ball, copy, sizeof copy);
+    }
+    return cut;
 }
 
 static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *player, void *unused, float seconds)
@@ -4509,11 +4674,12 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     watch_held_car(player);
     let_go(player);
     follow_thrown(seconds);
+    run_smoke((float *)(player + 0x194), seconds);
     watch_game(player, before);
 }
 
 /* --------------------------------------------------------- menu and keys */
-static int menu_open, closing, was_playing;
+static int menu_open, closing;
 static DWORD held_since[256], last_repeat[256];
 
 /* True when a key goes down, and again while it's held. */
@@ -5191,6 +5357,8 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
     draw_arrow = (void (__thiscall *)(BYTE *, void *, const float *, const float *, const float *, float, float, const float *))AT(DRAW_ARROW);
     if (!change_call(DRAWS_ARROW, DRAW_ARROW, my_draw_arrow)) mega->log("building pieces get a small arrow");
     if (!change_call(THROWS, LAUNCH, my_launch)) mega->log("building pieces are thrown slowly");
+    real_cut = (char (__cdecl *)(const float *, float *, int))AT(CUT);
+    if (!change_call(0x743b5d, CUT, my_cut) || !change_call(0x743919, CUT, my_cut) || !change_call(0x7bec46, CUT, my_cut)) mega->log("damaged buildings don't smoke");
     compare_name = (void *)AT(COMPARE_NAME);
     find_inside = (void *)AT(FIND_INSIDE);
     if (!change_call(COMPARES_NAME, COMPARE_NAME, my_compare_name) || !change_call(FINDS_INSIDE, FIND_INSIDE, my_find_inside)) mega->log("travelling from another galaxy can crash");
