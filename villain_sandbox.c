@@ -3968,7 +3968,7 @@ __attribute__((naked)) void my_buttons(void)
 }
 
 /* Megatons just left the player, outside every galaxy. */
-static void throw_at_galaxy(BYTE *player, float (*ways)[3], int count)
+static void throw_at_galaxy(BYTE *player, float (*ways)[3], int count, int ready)
 {
     float look[3], at[3], *eye = (float *)(player + 0x194);
     int i, found;
@@ -3978,8 +3978,9 @@ static void throw_at_galaxy(BYTE *player, float (*ways)[3], int count)
         memcpy(look, ways[i], sizeof look);
         found = make_unit(look) && aimed_galaxy(eye, look, at);
     }
-    mega->log("%d megaton(s) thrown outside the galaxies, from %.2f %.2f %.2f, looking %.2f %.2f %.2f: %s", count, eye[0], eye[1], eye[2], look[0], look[1], look[2], found ? "at a galaxy" : "at nothing");
+    mega->log("%d megaton(s) thrown outside the galaxies, from %.2f %.2f %.2f, looking %.2f %.2f %.2f: %s, %s", count, eye[0], eye[1], eye[2], look[0], look[1], look[2], found ? "at a galaxy" : "at nothing", ready ? "strong enough" : "too weak");
     if (!found) { say("There's no galaxy there, or it's too far away"); return; }
+    if (!ready) { say("Too weak for a galaxy. Keep charging until it says it's ready"); return; }
     galaxy_shot.going = 1;
     galaxy_shot.left = GALAXY_FLIGHT;
     memcpy(galaxy_shot.at, at, sizeof at);
@@ -4003,7 +4004,7 @@ static void watch_galaxies(BYTE *player, float seconds)
     if (ruin.going) return;
     memcpy(look, player + LOOKS_AT, sizeof look);
     if (!make_unit(look) || !aimed_galaxy(eye, look, at)) return;
-    if (!told_at || GetTickCount() - told_at > 60000) { told_at = GetTickCount() | 1; say("Hold the right mouse button to charge a megaton, let go to throw it at the galaxy"); }
+    if (!told_at || GetTickCount() - told_at > 60000) { told_at = GetTickCount() | 1; say("Hold the right mouse button until the megaton can break a galaxy, then let go"); }
 }
 
 static int push_then_break(BYTE *planet)
@@ -4159,7 +4160,7 @@ static void watch_game(BYTE *player, float before)
     planet_before = planet;
     if (before <= PLANET_HOLD && after > PLANET_HOLD) {
         mega->log("planet breaker ready");
-        if (!outside_galaxies(player)) say("Planet breaker ready. Aim at the ground and let go");
+        say(outside_galaxies(player) ? "Galaxy breaker ready. Aim at a galaxy and let go" : "Planet breaker ready. Aim at the ground and let go");
     }
     if (left > reload_before + 0.05f) mega->log("megaton fired, reload %.1f s", left);
     if (reload_before > 0 && left <= 0) mega->log("megaton reloaded");
@@ -5697,13 +5698,14 @@ static void set_up_all(BYTE *shot, const float *at, const float *way, void *owne
 static void __attribute__((fastcall, force_align_arg_pointer)) my_set_up(BYTE *shot, void *unused, const float *at, const float *way, void *owner, int kind, float size)
 {
     float one[1][3];
+    int ready = charge > PLANET_HOLD || (kind == 1 && megaton_held && *megaton_held > PLANET_HOLD);
     (void)unused;
     memcpy(one[0], way, sizeof one[0]);
     set_up_all(shot, at, way, owner, kind, size);
     if (kind != 1 || !outside_galaxies(owner)) return;
     shot[0x1c] |= 8;
     charge = 0;
-    throw_at_galaxy(owner, volley.count ? volley.way : one, volley.count ? volley.count : 1);
+    throw_at_galaxy(owner, volley.count ? volley.way : one, volley.count ? volley.count : 1, ready);
 }
 
 /* The megaton's code has that count at edi. */
