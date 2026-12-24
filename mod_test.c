@@ -268,6 +268,9 @@ static void test_lift(void)
         my_launch(car,fast,z,30,0,0); CHECK(launches==l+1&&launched[0]==300&&hards==hh);                       /* as fast as a piece */
         { int ty=GLOBAL(int,TYPE_BOMB); GLOBAL(int,TYPE_BOMB)=177; forget_throw(car); my_launch(car,fast,z,30,0,0); CHECK(launched[0]==50); for(f=0;f<8;f++) CHECK(thrown[f].piece!=car); GLOBAL(int,TYPE_BOMB)=ty; my_launch(car,fast,z,30,0,0); }
         for(f=0;f<20;f++){ spot[0]+=5; follow_thrown(1/60.f); } CHECK(crashes==c); one.count=0; follow_thrown(1/60.f); CHECK(crashes==c+1&&strong==.5f&&!cut_too&&ball_was[3]==10); one.count=1;     /* it blew up */
+        my_launch(car,fast,z,30,0,0); for(f=0;f<90;f++){ static const float uneven[6]={3.8f,5,6.3f,3.8f,6.3f,4}; spot[0]+=f<4?1.5f:uneven[f/6%6]; follow_thrown(1/60.f); } CHECK(crashes==c+1);     /* starts late, then unsteady */
+        for(f=0;f<14;f++) follow_thrown(1/60.f); CHECK(crashes==c+2); crashes--;
+        my_launch(car,fast,z,30,0,0); for(f=0;f<14;f++){ spot[0]+=f<2?5:0; follow_thrown(1/60.f); } CHECK(crashes==c+2); crashes--;        /* a wall right there */
         my_launch(car,fast,z,30,0,0); for(f=0;f<200;f++){ spot[0]+=5*powf(-1,f/24); follow_thrown(1/60.f); } CHECK(crashes==c+2);           /* one crash a car */
         *(BYTE**)(pl+HELD_CAR)=car; watch_held_car(pl); for(f=0;f<30;f++) follow_thrown(1/60.f); *(BYTE**)(pl+HELD_CAR)=NULL; watch_held_car(pl);
         for(f=0;f<60;f++){ spot[1]-=.8f; follow_thrown(1/60.f); } CHECK(crashes==c+2); for(f=0;f<9;f++) follow_thrown(1/60.f); CHECK(crashes==c+3&&strong>.2f&&strong<.28f&&!cut_too);      /* let go of */

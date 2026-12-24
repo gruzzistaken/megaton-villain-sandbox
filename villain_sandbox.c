@@ -4001,8 +4001,9 @@ static void pull_pieces(BYTE *player, float seconds)
 #define TYPE_FAST_THROW  0xa88d10       /* always thrown at 300, like some of TYPE_BOMB. The mod leaves both alone */
 #define CRASHES          3              /* one throw can hit this often */
 #define CRASH_GAP        0.3f           /* seconds between them at least */
-#define LOOK_EVERY       0.06f          /* seconds; from one frame to the next the speed jumps about */
-static struct { BYTE *piece; float at[3], speed[3], size, seconds, since, quiet; int flying, hits, dropped, car, type; } thrown[8];
+#define STOPPED          0.5f           /* it hit something if less than this is left of its speed in the direction it flew */
+#define LOOK_EVERY       0.1f           /* seconds; from one frame to the next the speed jumps about */
+static struct { BYTE *piece; float at[3], speed[3], older[3], size, seconds, since, quiet; int flying, hits, dropped, car, type; } thrown[8];
 static unsigned next_thrown;
 
 static void forget_throw(BYTE *piece)
@@ -4048,7 +4049,7 @@ static float size_of(BYTE *object)
     return fmaxf(fmaxf(box[3] - box[0], box[4] - box[1]), box[5] - box[2]);
 }
 
-static void follow(BYTE *object, int car, int dropped)
+static int follow(BYTE *object, int car, int dropped)
 {
     unsigned i = next_thrown++ % COUNT(thrown);
     memset(&thrown[i], 0, sizeof thrown[i]);
@@ -4058,13 +4059,14 @@ static void follow(BYTE *object, int car, int dropped)
     thrown[i].type = *(int *)(object + OBJECT_TYPE);
     thrown[i].dropped = dropped;
     memcpy(thrown[i].at, place_of(object), sizeof thrown[i].at);
+    return i;
 }
 
 static BYTE *__attribute__((cdecl, force_align_arg_pointer)) my_launch(BYTE *object, const float *velocity, const float *spin, float time, int hard, float more)
 {
     float fast[3], speed = sqrtf(velocity[0] * velocity[0] + velocity[1] * velocity[1] + velocity[2] * velocity[2]);
     BYTE *part;
-    int k, car;
+    int k, car, mine;
     if (!in_free_mode() || !(speed > 1) || is_bomb(object)) return do_launch(object, velocity, spin, time, hard, more);
     car = !is_loose_piece(object);
     if (car && !is_there(object, *(int *)(object + OBJECT_TYPE), 1)) {
@@ -4075,7 +4077,9 @@ static BYTE *__attribute__((cdecl, force_align_arg_pointer)) my_launch(BYTE *obj
     part = do_launch(object, fast, spin, time, car ? hard : 1, more);
     if (!car && part && part == part_of(object, PART_LOOSE)) part[LOOSE_BREAKS] = 1;
     forget_throw(object);
-    follow(object, car, 0);
+    mine = follow(object, car, 0);
+    for (k = 0; k < 3; k++) thrown[mine].speed[k] = fast[k] / 2;       /* so a wall right in front of him counts. It starts a moment late */
+    thrown[mine].flying = 1;
     mega->log("threw a %s, %.0f m big, %.0f m/s (the game's own %.0f)", car ? "car" : "building piece", size_of(object), THROW_SPEED, speed);
     return part;
 }
@@ -4141,7 +4145,7 @@ static void follow_thrown(float seconds)
     unsigned i;
     int k;
     for (i = 0; i < COUNT(thrown); i++) {
-        float speed[3], was = 0, now = 0, change = 0, ball[4], inside[3];
+        float speed[3], was = 0, now = 0, left = 0, before = 0, still = 0, ball[4], inside[3];
         const float *at;
         int gone;
         if (!thrown[i].piece) continue;
@@ -4155,13 +4159,17 @@ static void follow_thrown(float seconds)
             speed[k] = gone ? 0 : (at[k] - thrown[i].at[k]) / thrown[i].since;
             was += thrown[i].speed[k] * thrown[i].speed[k];
             now += speed[k] * speed[k];
-            change += (speed[k] - thrown[i].speed[k]) * (speed[k] - thrown[i].speed[k]);
+            left += speed[k] * thrown[i].speed[k];
+            before += thrown[i].older[k] * thrown[i].older[k];
+            still += speed[k] * thrown[i].older[k];
         }
-        was = sqrtf(was); now = sqrtf(now); change = sqrtf(change);
+        /* a hit in the middle of a look only shows half, so the look before the last one counts too. Going faster is no hit */
+        if (before > was && still < before * STOPPED) { memcpy(thrown[i].speed, thrown[i].older, sizeof thrown[i].speed); was = before; left = still; }
+        was = sqrtf(was); now = sqrtf(now);
         if (thrown[i].seconds > THROW_LASTS) { thrown[i].piece = NULL; continue; }
         if (thrown[i].dropped && thrown[i].seconds < DROP_STARTS) {}
         else if (!thrown[i].flying) thrown[i].flying = now > (thrown[i].dropped ? 15 : THROW_SPEED / 3);
-        else if (was > (thrown[i].dropped ? 15 : 40) && now < THROW_SPEED * 3 && change > was / 2 && thrown[i].quiet <= 0) {
+        else if (was > (thrown[i].dropped ? 15 : 40) && now < THROW_SPEED * 3 && left < was * was * STOPPED && thrown[i].quiet <= 0) {
             float strength = fminf(was / FULL_CRASH, 1), reach = thrown[i].size / 2, on = gone ? reach + was * thrown[i].since : reach;
             for (k = 0; k < 3; k++) {
                 ball[k] = at[k] + thrown[i].speed[k] / was * on;
@@ -4173,8 +4181,10 @@ static void follow_thrown(float seconds)
             do_crash(ball, was > 30 && !thrown[i].car ? inside : NULL, strength);
             thrown[i].hits++;
             thrown[i].quiet = CRASH_GAP;
+            memset(thrown[i].speed, 0, sizeof thrown[i].speed);
         }
         if (gone || thrown[i].hits >= (thrown[i].car ? 1 : CRASHES)) { thrown[i].piece = NULL; continue; }
+        memcpy(thrown[i].older, thrown[i].speed, sizeof speed);
         memcpy(thrown[i].speed, speed, sizeof speed);
         memcpy(thrown[i].at, at, sizeof thrown[i].at);
         thrown[i].since = 0;
