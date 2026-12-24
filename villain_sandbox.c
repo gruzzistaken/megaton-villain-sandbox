@@ -249,11 +249,13 @@ static const char *city_lines(void)
  * name, the last how big it is in thousands of km. */
 #define GALAXY "@@galaxy"      /* a new one every time */
 #define ANY_PLANET "@@planet"  /* this too */
+#define ANY_RINGED "@@ringed"  /* one with rings */
 #define ANY_CITY "@@city"      /* one of the biggest ones, most of the others are villages */
 #define BIG_CITIES 1000
 static const char planet_data[] =
     GALAXY "|Random galaxy|\n"
     ANY_PLANET "|Random planet|\n"
+    ANY_RINGED "|Random ringed planet|\n"
     ANY_CITY "|Random city|\n"
     "@sun_sun|Sun|star|86\n@mercury|Mercury|planet|2.44\n@venus|Venus|planet|6.052\n@earth|Earth|planet|6.371\n@moon|Moon|moon|1.738\n@mars|Mars|planet|3.39\n"
     "@jupiter|Jupiter|planet|69.911\n@saturn|Saturn|planet|58.232\n@uranus|Uranus|planet|25.362\n@neptune|Neptune|planet|24.622\n"
@@ -261,7 +263,7 @@ static const char planet_data[] =
     "@encelado|Enceladus|moon|0.499\n@tetis|Tethys|moon|1.046\n@dione|Dione|moon|1.118\n@rea|Rhea|moon|1.528\n@titan|Titan|moon|5.15\n@japeto|Iapetus|moon|1.436\n"
     "@ariel|Ariel|moon|1.158\n@umbriel|Umbriel|moon|1.169\n@titania|Titania|moon|1.577\n@oberon|Oberon|moon|1.522\n@triton|Triton|moon|2.707\n";
 
-#define SHOWN 13
+#define SHOWN 14
 #define MAX_TYPED 30
 static const char letters[] =                       /* indexed by key number */
     "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0" "qwertyuiop\0\0\0\0as" "dfghjkl\0\0\0\0\0zxcv" "bnm\0\0\0\0\0\0 ";
@@ -815,6 +817,7 @@ static int count_unmapped(void)
     return n;
 }
 
+static int trip_ringed;                 /* only a planet with rings will do */
 static int trip_next;                   /* what the trip to a random planet waits for, see run_trip */
 static void do_jobs_once(void)
 {
@@ -836,7 +839,8 @@ static void do_jobs_once(void)
         if (!strcmp(city, GALAXY)) {
             ready = make_galaxy_place(city, sizeof city, 0);
             snprintf(text, sizeof text, "CScriptTeleportPlayer { pos { \"%s\" { 0.0 0.0 0.0 } } pitch -0.42 }", city);
-        } else if (!strcmp(city, ANY_PLANET)) {
+        } else if (!strcmp(city, ANY_PLANET) || !strcmp(city, ANY_RINGED)) {
+            trip_ringed = !strcmp(city, ANY_RINGED);
             ready = make_galaxy_place(city, sizeof city, 1);
             snprintf(text, sizeof text, "CScriptTeleportPlayer { pos { \"%s\" { 0.0 0.0 0.0 } } }", city);
             trip_next = ready;
@@ -3648,6 +3652,8 @@ static void run_push(BYTE *player)
 #define TRIP_STAR        1
 #define TRIP_PLANET      2
 #define TRIP_CHECK       3
+#define TRIP_TIME        (trip_ringed ? 40000 : 10000)      /* not every star has a planet with rings, so that gets time for more stars */
+#define TRIP_AWAY        (trip_ringed ? 6 : 1 + PUSH_TO)    /* far enough back to see the rings too */
 static void move_player(BYTE *player, const float *to)
 {
     static const int copies[] = {0x194, 0x36c, 0xcb4, 0xd10};
@@ -3674,6 +3680,13 @@ static int random_star(BYTE *scene, float *at)
 }
 
 static float marks_spare[12];
+static int has_rings(BYTE *scene, BYTE *planet)
+{
+    float mark[12];
+    return read_mark(planet, mark) && ring_place(scene, planet_name(planet), mark + 9, *(float *)(planet + SIZE)) >= 0;
+}
+
+/* A planet that the game made up, with rings when that's what the trip is for. */
 static BYTE *random_planet(BYTE *scene)
 {
     List *planets = objects(scene, TYPE_PLANET);
@@ -3684,7 +3697,7 @@ static BYTE *random_planet(BYTE *scene)
         BYTE *planet = planets->items[i];
         const char *name = planet_name(planet);
         if ((planet[0x1c] & 8) || *(unsigned *)(planet + PLANET_KIND) > 1 || !(*(float *)(planet + SIZE) > 0)) continue;
-        if (!MADE_UP(name)) continue;
+        if (!MADE_UP(name) || (trip_ringed && !has_rings(scene, planet))) continue;
         if ((rand() + GetTickCount()) % ++seen == 0) found = planet;
     }
     return found;
@@ -3702,10 +3715,10 @@ static void run_trip(BYTE *player)
     if (!trip_next || push.planet[0]) { stage = rounds = 0; return; }
     if (trip_next != stage) { stage = trip_next; start = now; tries = 0; }
     if (!scene || now - start < 300) return;
-    if (now - start > 10000) {
+    if (now - start > TRIP_TIME) {
         List *stars = objects(scene, TYPE_STARS), *planets = objects(scene, TYPE_PLANET);
         mega->log("the trip stopped at step %d in the %s scene, you are at %.2f %.2f %.2f, %u star clouds, %u planets", stage, scene == first_scene() ? "outermost" : "inner", at[0], at[1], at[2], stars ? stars->count : 0, planets ? planets->count : 0);
-        say("Couldn't find a planet this time. Try again");
+        say(trip_ringed ? "Couldn't find a planet with rings this time. Try again" : "Couldn't find a planet this time. Try again");
         trip_next = 0;
         return;
     }
@@ -3728,7 +3741,7 @@ static void run_trip(BYTE *player)
         if (!read_mark(planet, marks_spare)) return;
         memcpy(look, player + LOOKS_AT, sizeof look);
         if (!make_unit(look)) { look[0] = 1; look[1] = look[2] = 0; }
-        for (i = 0; i < 3; i++) to[i] = marks_spare[9 + i] - look[i] * *(float *)(planet + SIZE) * (float)(1 + PUSH_TO);
+        for (i = 0; i < 3; i++) to[i] = marks_spare[9 + i] - look[i] * *(float *)(planet + SIZE) * (float)TRIP_AWAY;
         mega->log("going to a planet of radius %.2f at %.1f %.1f %.1f, from %.1f %.1f %.1f", *(float *)(planet + SIZE), marks_spare[9], marks_spare[10], marks_spare[11], at[0], at[1], at[2]);
         move_player(player, to);
         trip_next = TRIP_CHECK;
@@ -3741,7 +3754,7 @@ static void run_trip(BYTE *player)
             mega->log("the planet is %.1f away, radius %.2f", far_off, *(float *)(planet + SIZE));
             if (far_off > 50 * *(float *)(planet + SIZE) && ++rounds < 4) { trip_next = TRIP_PLANET; return; }
         } else mega->log("the planet isn't in the player's scene any more");
-        say("Here's a new planet");
+        say(trip_ringed ? "Here's a planet with rings" : "Here's a new planet");
         trip_next = 0;
     }
 }
@@ -5789,6 +5802,7 @@ static void type_keys(void)
             part(line, 2, country, sizeof country);
             if (!strcmp(want_city, GALAXY)) say("Off to a random galaxy");
             else if (!strcmp(want_city, ANY_PLANET)) say("Off to a random planet");
+            else if (!strcmp(want_city, ANY_RINGED)) say("Looking for a planet with rings");
             else say(*country ? "Welcome to %s (%s)" : "Welcome to %s", name, country);
             stop_typing();
         }

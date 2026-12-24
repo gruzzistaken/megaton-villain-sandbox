@@ -40,7 +40,7 @@ The mod moves you back until you can see all of it. Rocky planets and moons crac
 
 ## Go anywhere
 
-The picker lists every city in the game, and the planets and moons of our solar system. To reach other star systems, fly there. "Random city" takes you to one of the 1000 biggest cities on Earth. "Random planet" takes you to a planet of some star in another galaxy. "Random galaxy" takes you just outside another galaxy, a different one each time.
+The picker lists every city in the game, and the planets and moons of our solar system. To reach other star systems, fly there. "Random city" takes you to one of the 1000 biggest cities on Earth. "Random planet" takes you to a planet of some star in another galaxy, and "Random ringed planet" looks for one with rings. "Random galaxy" takes you just outside another galaxy, a different one each time.
 
 ## Wreck a city
 
