@@ -3720,7 +3720,7 @@ static float charged(float before, float after, float times)
 /* ------------------------------------------------ lifting building pieces */
 /* Telekinesis puts a lifting spot where you aim, and the game floats the cars around it. The top of a building
  * that was cut off is a loose object too, but the game leaves those out. This gives them the same "being lifted"
- * part as a car gets, so they float and can be thrown with the same button. */
+ * part as a car gets, so they float, and marks them so that holding the right button pulls them to you like a car. */
 #define TYPE_LIFT_SPOT   0xa73778
 #define PART_LOOSE       0xa7376c       /* it moves and falls by itself. Buildings that still stand don't have it */
 #define PART_LIFTED      0xa73770
@@ -3728,6 +3728,7 @@ static float charged(float before, float after, float times)
 #define LIFT_HEIGHT      25.0f          /* how far above the spot its lowest point goes */
 #define LIFT_TIME        15.0f          /* seconds until it sinks again */
 #define CAN_THROW        0x10000000
+#define CAN_PULL         0x80000000u    /* holding the right button pulls it to you. Cars have it */
 #define BOX              0x12c          /* smallest x, y, z, then the largest */
 
 static BYTE *part_of(BYTE *object, unsigned type)
@@ -3762,6 +3763,7 @@ static void lift_pieces(void)
     static unsigned next_done;
     unsigned i, j, d;
     int k;
+    for (j = 0; pieces && j < pieces->count; j++) if (part_of(pieces->items[j], PART_LOOSE)) *(DWORD *)(pieces->items[j] + 0x10c) |= CAN_PULL;
     if (!spots || !spots->count) { memset(done, 0, sizeof done); return; }
     for (i = 0; pieces && i < spots->count; i++) {
         float spot[3];
