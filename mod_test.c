@@ -26,7 +26,7 @@ static BYTE*fake_place(const char*n,const char*p,float*w,float d){ BYTE*q=place_
 static int runs,deep=1; static char order[64]; static void fake_run(const char*s){ if(strlen(order)<60)strcat(order,strstr(s,"CloseUfoGroup")?"|":strstr(s,"SpawnObject")?"S":"."); if(++runs<50){ do_jobs(); if(deep)do_jobs_once(); } }
 static int blasts,shot_ends; static float blast_at[3]; static void fake_blast(const float*a,const float*w){ blasts++; memcpy(blast_at,a,12); CHECK(w[1]==-1); }
 static BYTE parts_mem[3][0x200],points_mem[10][64]; static BYTE*fake_part(const char*e,int n,int p,BYTE*k){ (void)n; (void)k; return !strcmp(e,WAKE)?parts_mem[2]:p==1?parts_mem[0]:parts_mem[1]; }
-static int plays; static float play_at[200][3],play_size[200]; static void fake_play(const char*e,const float*at,float size,unsigned n,unsigned skip){ CHECK(!strcmp(e,ERUPTION)&&n==3&&skip==5&&plays<200); memcpy(play_at[plays],at,12); play_size[plays++]=size; }
+static int plays; static float play_at[200][3],play_size[200]; static void fake_play(const char*e,const float*at,float size,unsigned n,unsigned skip){ CHECK(!strcmp(e,ERUPTION)&&n==3&&(skip==5||(skip==6&&ruin.going))&&plays<200); memcpy(play_at[plays],at,12); play_size[plays++]=size; }
 static int steps; static void fake_in(BYTE*a,BYTE*b){ (void)a; CHECK(b==outer||b==inner); steps++; } static void fake_out(BYTE*a){ (void)a; steps--; }
 static int far_breaks; static int fake_break(BYTE*p){ (void)p; far_breaks++; return 1; }
 static void __thiscall fake_shot(BYTE*s,float d){ float*a=(float*)(s+SHOT_AT),*w=(float*)(s+SHOT_WAY); int i; for(i=0;i<3;i++)a[i]+=w[i]*25000*d; *(float*)(s+SHOT_GONE)+=25000*d; if(shot_ends&&a[1]<=0){ s[SHOT_LANDED]=1; if(shot_ends==2)*(float*)(subs+BLAST_ENDS)=*(float*)(game_app+GAME_TIME)+21.5f; } }
@@ -180,7 +180,7 @@ static void test_map(void)
 }
 
 /* a trip: to a star of the galaxy, then to one of its planets, never to a star or a planet from our own solar system */
-static void trip_step(BYTE*pl){ Sleep(310); run_trip(pl); }
+static void trip_step(BYTE*pl){ Sleep(350); run_trip(pl); }
 static void test_trip(void)
 {
     static BYTE pl[0x1000],scene[0x400],space[0x400],cloud[0x400],part_of[0x20],p[3][0x400]; static BYTE*spaces[1]={space},*list[3]={p[0],p[1],p[2]}; static float stars[3]={7000,-400,20}; static List li[200],*tab[200]; int i,olds=GLOBAL(int,TYPE_STARS),oldp=GLOBAL(int,TYPE_PLANET); float*at=(float*)(pl+0x194),one[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1},spots[3][3]={{0,0,0},{500,0,90},{5,0,3}};
@@ -190,6 +190,27 @@ static void test_trip(void)
     trip_next=0; run_trip(pl); CHECK(!at[0]); trip_next=TRIP_STAR; run_trip(pl); trip_step(pl); CHECK(fabsf(at[0]-7000.1f)<.01f&&*(float*)(pl+0x36c)==at[0]&&*(float*)(pl+0xcb4)==at[0]&&*(float*)(pl+0xd10)==at[0]&&trip_next==TRIP_STAR);
     li[11].count=3; run_trip(pl); CHECK(trip_next==TRIP_PLANET); run_trip(pl); trip_step(pl); CHECK(trip_next==TRIP_CHECK&&fabsf(at[0]-492)<.01f&&at[2]==90); run_trip(pl); trip_step(pl); CHECK(!trip_next&&strstr(message,"new planet"));
     message[0]=0; message_until=0; run_trip(pl); li[11].count=0; li[13].count=0; GLOBAL(int,TYPE_STARS)=olds; GLOBAL(int,TYPE_PLANET)=oldp; do_refresh=refresh_planet;
+}
+
+/* destroying a galaxy: only from outside, only the one you look at, only after holding, and the clouds keep their number of points */
+static int firing_now,rebuilt,dressed; static int fake_firing(void){ return firing_now; } static void fake_dress_galaxy(BYTE*s,const float*at){ CHECK(s==first_scene()&&steps==1&&at[0]==10); dressed++; props.galaxy=1; props.scene=s; }
+static void fake_rebuild(BYTE**model,void*list){ struct{float*p;unsigned count,room;}*l=list; CHECK(l->count==*(unsigned*)(*model+0x20)&&steps==1); memcpy(*(float**)(*model+0x1c),l->p,l->count*12); rebuilt++; }
+static void test_galaxy(void)
+{
+    static BYTE pl[0x1000],space[0x400],cloud[2][0x400],part_of[2][0x20]; static BYTE*spaces[1]={space}; static float near_ones[9]={0,0,0, 10,0,0, 5,100000,5},far_ones[6]={30,0,0, 13,9,0},nowhere_at[3]; int k,oldt=GLOBAL(int,TYPE_GALAXIES); List oldl=lists_o[13]; float at[3],eye[3]={4,0,0},x[3]={1,0,0},back[3]={-1,0,0}; Heap h={0}; BYTE*away=(BYTE*)space;
+    memcpy(nowhere_at,AT(NOT_A_PLACE),12); GLOBAL(int,TYPE_GALAXIES)=13; lists_o[13].items=spaces; lists_o[13].count=1; for(k=0;k<2;k++){ *(BYTE**)(space+0x238+k*4)=cloud[k]; *(BYTE**)(cloud[k]+0x294)=part_of[k]; *(float**)(cloud[k]+0x1c)=k?near_ones:far_ones; *(int*)(cloud[k]+0x20)=*(int*)(part_of[k]+0x10)=k?3:2; }
+    CHECK(make_swirl(&h,2,200,.05f,1,.02f,puff_box)&&h.count==200*12); for(k=0;k<(int)h.count;k++) CHECK(fabsf(h.corner[k].at[1])<.2f&&dot(h.corner[k].at,h.corner[k].at)<1.3f); free(h.corner);
+    CHECK(aimed_galaxy(eye,x,at)&&at[0]==10&&at[1]==0); CHECK(aimed_galaxy(eye,back,at)&&at[0]==0); eye[0]=9; CHECK(!aimed_galaxy(eye,x,at)); eye[0]=-9; CHECK(!aimed_galaxy(eye,back,at)); CHECK(!home_gone()); ((float*)(space+GALAXY_NEAREST))[0]=10;
+    step_in=fake_in; step_out=fake_out; do_play=fake_play; do_rebuild=fake_rebuild; do_dress_galaxy=fake_dress_galaxy; is_firing=fake_firing; trip_next=0; push.planet[0]=0; plays=0; steps=0; *(float*)(pl+0x194)=4; *(float*)(pl+LOOKS_AT)=1; *(BYTE**)(pl+PLAYER_SCENE)=first_scene();
+    watch_galaxies(pl,1/60.f); CHECK(strstr(message,"hold the left mouse")); for(k=0;k<600;k++) watch_galaxies(pl,1/60.f); CHECK(!dressed); firing_now=1; for(k=0;k<170;k++) watch_galaxies(pl,1/60.f); CHECK(!dressed); firing_now=0; watch_galaxies(pl,1/60.f); firing_now=1; for(k=0;k<170;k++) watch_galaxies(pl,1/60.f); CHECK(!dressed); typing=1; watch_galaxies(pl,1/60.f); typing=0;
+    *(BYTE**)(pl+PLAYER_SCENE)=away; for(k=0;k<300;k++) watch_galaxies(pl,1/60.f); CHECK(!dressed); *(BYTE**)(pl+PLAYER_SCENE)=first_scene(); for(k=0;k<190;k++) watch_galaxies(pl,1/60.f); CHECK(dressed==1&&ruin.going&&props_scene()==first_scene());
+    for(k=0;k<280;k++){ run_ruin(pl,1/60.f); watch_galaxies(pl,1/60.f); } CHECK(!rebuilt&&near_ones[3]==10&&near_ones[4]==0&&plays>3); for(;k<310;k++) run_ruin(pl,1/60.f); CHECK(rebuilt==1&&ruin.gone&&near_ones[3]==10&&near_ones[4]==100000&&near_ones[1]==0&&!memcmp(space+0x220,nowhere_at,12)&&flashed>.8f&&!steps&&!home_gone()&&strstr(message,"galaxy is gone"));
+    CHECK(!space[0x275]&&((float*)(space+GALAXY_NEAREST))[1]==100000); for(;k<700;k++) run_ruin(pl,1/60.f); CHECK(!ruin.going&&flashed==0&&plays<20); for(k=0;k<400;k++) watch_galaxies(pl,1/60.f); CHECK(dressed==1); eye[0]=4; CHECK(!aimed_galaxy(eye,x,at)); CHECK(!remove_galaxy(ruin.at));
+    /* going in, or travelling away, before it bursts saves it */
+    near_ones[4]=0; memset(&ruin,0,sizeof ruin); start_ruin(near_ones+3); run_ruin(pl,1); *(BYTE**)(pl+PLAYER_SCENE)=away; run_ruin(pl,1); CHECK(!ruin.going&&near_ones[4]==0&&!steps); *(BYTE**)(pl+PLAYER_SCENE)=first_scene(); start_ruin(near_ones+3); run_ruin(pl,4.9f); CHECK(flashed>.5f); stop_breaking(); CHECK(!ruin.going&&flashed==0); run_ruin(pl,1); CHECK(near_ones[4]==0);
+    /* the Milky Way takes every place with a name with it */
+    near_ones[1]=100000; CHECK(home_gone()); strcpy(want_city,"earth"); runs=0; run_commands=fake_run; do_jobs(); CHECK(!runs&&!want_city[0]&&strstr(message,"any more")); near_ones[1]=0; CHECK(!home_gone());
+    firing_now=0; is_firing=mouse_held; run_commands=run; order[0]=0; message[0]=0; message_until=0; memset(&props,0,sizeof props); memset(&ruin,0,sizeof ruin); do_play=play_effect; do_rebuild=rebuild_points; do_dress_galaxy=dress_galaxy; lists_o[13]=oldl; GLOBAL(int,TYPE_GALAXIES)=oldt; plays=runs=0;
 }
 
 /* travelling away from scenes that aren't on the map, and a trip that never ends */
@@ -282,7 +303,7 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
     run_chunks(1/60.f); CHECK(placed==2&&chunks.count==2); for(n=0;n<60*46;n++) run_chunks(1/60.f); CHECK(!chunks.count&&(obj[1][0x1c]&8)&&(obj[2][0x1c]&8)&&!(obj[0][0x1c]&8)&&!steps); n=placed; run_chunks(1/60.f); CHECK(placed==n);
     chunks.count=2; chunks.time=1; for(i=0;i<2;i++) chunks.chunk[i].object=obj[i+1]; lists_o[14].count=2; run_chunks(1/60.f); CHECK(!chunks.count);      /* the game dropped one */
     lists_o[14]=oldl; GLOBAL(int,TYPE_PIECE)=oldt; do_place=place_chunk; do_cool=cool_glow; lists_o[11]=oldpl; GLOBAL(int,TYPE_PLANET)=oldk; GLOBAL(BYTE*,PLAYER)=oldp; }
-  test_props(); test_map();
+  test_props(); test_map(); test_galaxy();
   /* changing the game's effects: every setting goes back exactly, curves and colours included */
   { static BYTE copy[3][0x200],copy2[10][64]; int k,p; get_part=fake_part; for(k=0;k<3;k++)for(p=0;p<0x200;p++)parts_mem[k][p]=(BYTE)(k*7+p*3); for(k=0;k<10;k++)for(p=0;p<64;p++)points_mem[k][p]=(BYTE)(k+p*5);
     p=0; for(k=1;k<3;k++){ static const int at[]={0x28,0x3c,0xd4,0x14c}; int q; for(q=0;q<4;q++){ *(BYTE**)(parts_mem[k]+at[q]+8)=points_mem[p++]; *(int*)(parts_mem[k]+at[q]+12)=1; } *(BYTE**)(parts_mem[k]+0x11c+16)=points_mem[p++]; *(int*)(parts_mem[k]+0x11c+20)=2; }

@@ -601,6 +601,7 @@ static void __thiscall my_travel_step(BYTE *scene, float time)
 }
 
 static void stop_breaking(void);
+static int home_gone(void);
 static int trip_next;                   /* what the trip to a random planet waits for, see run_trip */
 static void do_jobs_once(void)
 {
@@ -622,10 +623,10 @@ static void do_jobs_once(void)
         } else if (planet) {
             char body[sizeof want_city];
             strcpy(body, city + 1);
-            ready = make_planet_place(body, city, sizeof city);
+            ready = !home_gone() && make_planet_place(body, city, sizeof city);
             snprintf(text, sizeof text, "CScriptTeleportPlayer { pos { \"%s\" { 0.0 %.1f 0.0 } } pitch -1.5 }", city, view_height(body));
         } else {
-            ready = !is_destroyed("earth") && make_place(city);
+            ready = !home_gone() && !is_destroyed("earth") && make_place(city);
             snprintf(text, sizeof text, "CScriptTeleportPlayer { pos { \"%s\" { 0.0 500.0 0.0 } } }", city);
         }
         if (ready) {
@@ -643,7 +644,7 @@ static void do_jobs_once(void)
             if (travel.gave_up) { trip_next = 0; say("Couldn't get there. Try again"); }
         } else {
             mega->log("could not find %s on the map", city);
-            say(!strncmp(city, "go_galaxy", 9) ? "Couldn't find a galaxy" : planet || is_destroyed("earth") ? "It isn't there any more" : "The game can't find that city");
+            say(!strncmp(city, "go_galaxy", 9) ? "Couldn't find a galaxy" : planet || home_gone() || is_destroyed("earth") ? "It isn't there any more" : "The game can't find that city");
         }
     }
     if (want_spawn) {
@@ -2131,14 +2132,18 @@ static void run_chunks(float seconds)
  *   a star turns red and throws out flares, and leaves glowing clouds with a neutron star or a black hole in them;
  *   a gas planet is rebuilt from belts that spin at their own speeds, with lightning on them. It blows its gas off in
  *   layers of its own colours, until only a hot core is left, and its rings end as flying ice and rock. */
-enum { SKIN, CLOUD, GLOW, BALL, BEAM, DISC, BELT, CORE, BOLT, ICE };
+enum { SKIN, CLOUD, GLOW, BALL, BEAM, DISC, BELT, CORE, BOLT, ICE, FLARE, SWARM, SHOCK, JET };        /* the last four are for galaxies */
+#define GALAXY_BLAST     5.0f
+static struct { int going, gone; float time, next, at[3]; } ruin;          /* the galaxy that is being destroyed */
 enum { L_RED, L_BLUE, L_GREEN, L_GAS, L_GLOW = L_GAS + 4, L_BEAM, L_DISC, L_DUST, L_BOLT, L_SKIN, L_BALL, L_WHITE, L_ROCK, L_LAVA, L_EMBER, L_GLARE, L_ICE, LOOKS };
 #define BELTS            11
 #define MAX_PROPS        48
 #define AFTER            (NOVA_BLAST + 0.1f)    /* the real star or planet is gone then */
 typedef struct { BYTE *object; int kind; float born, end, size, speed, way[3], spin, lean, base[9]; } Prop;     /* base: which way its x, y and z point */
-static struct { int count, star, hole; float time, radius, now, middle[3], tint[4][3]; BYTE *scene; unsigned dice; float __attribute__((aligned(16))) matrix[16]; Prop prop[MAX_PROPS]; } props;
+static struct { int count, star, hole, galaxy; float time, radius, now, middle[3], tint[4][3]; BYTE *scene; unsigned dice; float __attribute__((aligned(16))) matrix[16]; Prop prop[MAX_PROPS]; } props;
 static BYTE *look_of[LOOKS];
+/* A galaxy's explosion is out among the galaxies, everything else is where the planets are. */
+static BYTE *props_scene(void) { return props.galaxy ? first_scene() : planet_scene(); }
 
 /* How big a gas planet still is: less with every layer that goes, and then there's only the core. */
 #define LAYERS           3
@@ -2211,11 +2216,14 @@ static void prop_matrix(const Prop *p, int which, float time, const float *seen,
         case BELT: size = belts_size(time); break;
         case ICE: size = age > p->end - p->born - 3 ? (p->end - time) / 3 : 1; break;
         case GLOW: size = p->size * (1 + 0.06f * sinf(time * 9)); break;
+        case FLARE: size = time < GALAXY_BLAST ? 0.12f + 0.5f * (time / GALAXY_BLAST) * (time / GALAXY_BLAST) * (1 + 0.1f * sinf(time * 14)) : 0.7f + 1.9f * (1 - expf(-(time - GALAXY_BLAST) * 3)); break;
+        case SWARM: case SHOCK: size = cloud_size(p, time); break;
+        case JET: size = p->size * (1 - expf(-age * 2)); break;
         default: size = p->size;
     }
     if (age >= 0 && age < 1 && (p->kind == BALL || p->kind == GLOW || p->kind == BEAM || p->kind == DISC)) size *= age;
     if (size < 0.001f) size = 0.001f;
-    if (p->kind == CLOUD || p->kind == GLOW) { face_matrix(seen, at, size * props.radius, out); return; }
+    if (p->kind == CLOUD || p->kind == GLOW || p->kind == FLARE) { face_matrix(seen, at, size * props.radius, out); return; }
     if (p->kind == BELT) {              /* it has the planet's own size and tilt */
         static const float up[3] = {0, 1, 0};
         turn_matrix(up, belt_turn(time, p->spin), m);
@@ -2258,6 +2266,17 @@ static void colour_props(float time)
                        storm[3] = {0.012f, 0.014f, 0.03f}, bolt[3] = {0.7f, 0.8f, 1}, lava[3] = {1, 0.65f, 0.38f}, ember[3] = {1, 0.17f, 0.02f}, ice[3] = {1.05f, 1, 0.92f}, black[3] = {0};
     float along = time < NOVA_BLAST ? time / NOVA_BLAST : 1, heat;
     int i;
+    if (props.galaxy) {
+        float after = time - GALAXY_BLAST, build = time / GALAXY_BLAST, hot = after < 0 ? 1 : 1 + 3 * expf(-after * 0.9f), fade = left_of(time, GALAXY_BLAST + 3, GALAXY_BLAST + 45);
+        paint(L_BLUE, props.tint[0], 1.1f * fade * hot, 1);
+        paint(L_RED, props.tint[1], 0.9f * fade * hot, 1);
+        paint(L_GREEN, props.tint[2], 0.16f * fade * hot, 1);
+        paint(L_GLOW, white, after < 0 ? 0.2f + 1.8f * build * build : 2.2f * left_of(time, GALAXY_BLAST, GALAXY_BLAST + 14), 1);
+        paint(L_DISC, props.tint[0], 3.5f * left_of(time, GALAXY_BLAST, GALAXY_BLAST + 16), 1);
+        paint(L_DUST, props.tint[1], 2.2f * left_of(time, GALAXY_BLAST, GALAXY_BLAST + 11), 1);
+        paint(L_BEAM, white, 1.6f * left_of(time, GALAXY_BLAST + 2, GALAXY_BLAST + 20), 1);
+        return;
+    }
     if (props.star) {
         float fade = left_of(time, NOVA_BLAST + 4, NOVA_BLAST + 75), hot = 1 + 3 * expf(-(time - NOVA_BLAST) * 0.9f);
         if (time < NOVA_BLAST) fade = 0;
@@ -2639,7 +2658,7 @@ static int dress_gas(BYTE *planet, BYTE *like, const float *ring)
 static void clear_props(void)
 {
     static BYTE __attribute__((aligned(16))) step[0x1000];
-    BYTE *scene = props.count ? planet_scene() : NULL;
+    BYTE *scene = props.count ? props_scene() : NULL;
     int k;
     if (scene && scene == props.scene) {
         step_in(step, scene);
@@ -2690,7 +2709,7 @@ static void run_props(float seconds)
     int k, left = 0;
     if (!props.count || seconds <= 0) return;
     props.time += seconds;
-    scene = planet_scene();
+    scene = props_scene();
     pieces = scene ? objects(scene, TYPE_PIECE) : NULL;
     for (k = 0; k < props.count; k++) {
         Prop *p = &props.prop[k];
@@ -2721,6 +2740,7 @@ static void run_props(float seconds)
 static void stop_breaking(void)
 {
     if (rock.going) { rock.going = 0; mega->flash(0); }
+    if (ruin.going) { ruin.going = 0; mega->flash(0); if (!ruin.gone) mega->log("the galaxy stays, something else came first"); }
     clear_chunks();
     clear_props();
 }
@@ -2885,7 +2905,7 @@ static void follow_map(void)
     float now[COUNT(marks)][12];
     int k, i, lead = -1, agree = 0, against = 0, here[COUNT(marks)] = {0}, count = 0;
     unsigned n;
-    if (!props.count && !chunks.count && !nova.going && !rock.going && !dusk.going) { memset(marks, 0, sizeof marks); return; }
+    if ((!props.count || props.galaxy) && !chunks.count && !nova.going && !rock.going && !dusk.going) { memset(marks, 0, sizeof marks); return; }
     scene = planet_scene();
     planets = scene ? objects(scene, TYPE_PLANET) : NULL;
     if (!planets) return;
@@ -2912,10 +2932,11 @@ static void follow_map(void)
         if (agree >= against) {
             static DWORD said;              /* it can move many times a second */
             if (GetTickCount() - said > 5000) { said = GetTickCount(); mega->log("the map moved by %.1f %.1f %.1f, %d of %d planets agree", b[9] - a[9], b[10] - a[10], b[11] - a[11], agree + 1, count); }
-            map_place(a, b, props.middle); map_matrix(a, b, props.matrix); map_matrix(a, b, chunks.matrix);
+            if (!props.galaxy) { map_place(a, b, props.middle); map_matrix(a, b, props.matrix); }
+            map_matrix(a, b, chunks.matrix);
             map_place(a, b, nova.middle); map_place(a, b, nova.seen_from); map_place(a, b, rock.middle); map_place(a, b, rock.seen_from);
             map_place(a, b, dusk.at);
-            for (i = 0; i < props.count; i++) {
+            for (i = 0; !props.galaxy && i < props.count; i++) {
                 for (k = 0; k < 3; k++) map_turn(a, b, props.prop[i].base + k * 3);
                 map_turn(a, b, props.prop[i].way);
             }
@@ -3141,6 +3162,274 @@ static void run_trip(BYTE *player)
     }
 }
 
+/* ---- destroying a galaxy. From outside you see it as one of the points in those 2 clouds. Hold the left mouse button while
+ * you look at it: its middle flares up, it bursts, and its stars fly apart along the arms. The game has no way to take a
+ * galaxy away, so its point is moved far off and the clouds are made again. They must keep their number of points: with
+ * fewer, the game reads past the end and draws a ghost. */
+#define GALAXY_RADIUS    1.7f
+#define GALAXY_NEAREST   0x20c          /* the galaxy the player is closest to: where, then how it looks (+0xc) and how it's tilted (+0xd) */
+#define TILTS            0xa8c200
+#define NOT_A_PLACE      0xa0f634
+#define ROUND_MODEL      0xa8c1b8       /* the ball that planets are drawn with */
+#define GALAXY_REACH     14.0f
+#define GALAXY_HOLD      3.0f           /* seconds */
+
+static BYTE *galaxies_object(void)
+{
+    BYTE *scene = first_scene();
+    List *list = scene ? objects(scene, TYPE_GALAXIES) : NULL;
+    return list && list->count ? list->items[0] : NULL;
+}
+static unsigned galaxy_points(BYTE *space, int cloud, float **points)
+{
+    BYTE *model = *(BYTE **)(space + 0x238 + cloud * 4), *part_of = model ? *(BYTE **)(model + 0x294) : NULL;
+    unsigned count;
+    *points = model ? *(float **)(model + 0x1c) : NULL;
+    if (!part_of || !*points) return 0;
+    count = *(unsigned *)(part_of + 0x10);
+    return count > *(unsigned *)(model + 0x20) ? *(unsigned *)(model + 0x20) : count;
+}
+static int same_galaxy(const float *a, const float *b) { return fabsf(a[0] - b[0]) + fabsf(a[1] - b[1]) + fabsf(a[2] - b[2]) < 0.02f; }
+
+/* The Milky Way is at 0 0 0, and all places with a name are in it. */
+static int home_gone(void)
+{
+    static const float home[3] = {0};
+    BYTE *space = galaxies_object();
+    unsigned i, count, all = 0;
+    float *p;
+    int k;
+    for (k = 0; space && k < 2; k++) {
+        count = galaxy_points(space, k, &p);
+        all += count;
+        for (i = 0; i < count; i++) if (same_galaxy(p + i * 3, home)) return 0;
+    }
+    return all > 0;
+}
+
+/* The galaxy you look at, when you're outside it and not too far. */
+static int aimed_galaxy(const float *eye, const float *look, float *at)
+{
+    BYTE *space = galaxies_object();
+    float best = 0.6f, *p, d[3], away, straight;
+    unsigned i, count;
+    int k, found = 0;
+    for (k = 0; space && k < 2; k++) {
+        count = galaxy_points(space, k, &p);
+        for (i = 0; i < count; i++) {
+            d[0] = p[i * 3] - eye[0]; d[1] = p[i * 3 + 1] - eye[1]; d[2] = p[i * 3 + 2] - eye[2];
+            if (fabsf(d[0]) > GALAXY_REACH || fabsf(d[1]) > GALAXY_REACH || fabsf(d[2]) > GALAXY_REACH) continue;
+            away = sqrtf(dot(d, d));
+            if (away > GALAXY_REACH || away < GALAXY_RADIUS * 1.2f) continue;
+            straight = dot(d, look) / away;
+            if (straight <= best || away * sqrtf(1 - (straight > 1 ? 1 : straight * straight)) > GALAXY_RADIUS * 1.5f) continue;     /* you have to look at it, not past it */
+            best = straight;
+            memcpy(at, p + i * 3, 12);
+            found = 1;
+        }
+    }
+    return found;
+}
+
+static void rebuild_points(BYTE **model, void *list) { ((void (__cdecl *)(BYTE **, void *, float))AT(0x613420))(model, list, GLOBAL(float, 0xa104a8)); }
+static void (*do_rebuild)(BYTE **, void *) = rebuild_points;    /* tests replace this */
+static int remove_galaxy(const float *at)
+{
+    BYTE *space = galaxies_object();
+    struct { float *p; unsigned count, room; } list;
+    float *from;
+    unsigned i;
+    int k, moved = 0;
+    for (k = 0; space && k < 2; k++) {
+        int here = 0;
+        list.count = list.room = galaxy_points(space, k, &from);
+        for (i = 0; i < list.count; i++) if (same_galaxy(from + i * 3, at)) here++;
+        if (!here || !(list.p = malloc(list.count * 12))) continue;
+        memcpy(list.p, from, list.count * 12);
+        for (i = 0; i < list.count; i++) if (same_galaxy(from + i * 3, at)) list.p[i * 3 + 1] += 100000;
+        do_rebuild((BYTE **)(space + 0x238 + k * 4), &list);
+        free(list.p);
+        moved += here;
+    }
+    if (moved) {                /* the game looks again which galaxies are near, but it keeps the last one when there are none */
+        if (same_galaxy((float *)(space + GALAXY_NEAREST), at)) ((float *)(space + GALAXY_NEAREST))[1] += 100000;
+        memcpy(space + 0x220, AT(NOT_A_PLACE), 12);
+        memcpy(space + 0x22c, AT(NOT_A_PLACE), 12);
+    }
+    return moved;
+}
+
+/* Stars or puffs along the arms of a spiral that lies flat around y. */
+static int make_swirl(Heap *heap, int arms, int count, float inner, float outer, float puff, const float *box)
+{
+    int i, k;
+    for (i = 0; i < count; i++) {
+        float along = sqrtf(chance(0, 1)), out = inner + (outer - inner) * along, turn = 6.2831853f * (i % arms) / arms + out * 3.2f + chance(-0.5f, 0.5f) * (1.1f - 0.5f * along);
+        float at[3] = {cosf(turn) * out, chance(-0.07f, 0.07f) * (1.3f - along), sinf(turn) * out}, right[3], up[3], away[3], light[4], size = puff * chance(0.5f, 1.5f);
+        do for (k = 0; k < 3; k++) away[k] = chance(-1, 1); while (!make_unit(away));
+        do for (k = 0; k < 3; k++) right[k] = chance(-1, 1); while (!make_unit(right));
+        for (k = 0; k < 3; k++) up[k] = away[(k + 1) % 3] * right[(k + 2) % 3] - away[(k + 2) % 3] * right[(k + 1) % 3];
+        if (!make_unit(up)) { i--; continue; }
+        for (k = 0; k < 3; k++) right[k] = up[(k + 1) % 3] * away[(k + 2) % 3] - up[(k + 2) % 3] * away[(k + 1) % 3];
+        for (k = 0; k < 3; k++) { right[k] *= size; up[k] *= size; }
+        light[0] = light[1] = light[2] = light[3] = chance(0.3f, 1);
+        if (!put_picture(heap, at, right, up, box, light)) return 0;
+    }
+    return 1;
+}
+
+static BYTE *model_with_pictures(void)
+{
+    BYTE *model = GLOBAL(BYTE *, ROUND_MODEL), *scene;
+    List *planets;
+    if (model && *(unsigned *)(model + 0x20) && *(unsigned *)(model + 0x50)) return model;
+    scene = planet_scene();
+    planets = scene ? objects(scene, TYPE_PLANET) : NULL;
+    model = planets && planets->count ? *(BYTE **)(planets->items[0] + 0x110) : NULL;
+    return model && *(unsigned *)(model + 0x20) && *(unsigned *)(model + 0x50) ? model : NULL;
+}
+/* Called inside the outermost scene. */
+static void dress_galaxy(BYTE *scene, const float *at)
+{
+    static const float flat[3] = {0}, big_right[3] = {1, 0, 0}, big_up[3] = {0, 1, 0}, full[4] = {1, 1, 1, 1},
+        colours[3][3][3] = {{{0.45f, 0.65f, 1}, {1, 0.55f, 0.25f}, {0.75f, 0.3f, 1}}, {{0.35f, 0.9f, 1}, {1, 0.4f, 0.6f}, {0.3f, 0.5f, 1}}, {{0.7f, 0.6f, 1}, {1, 0.7f, 0.35f}, {1, 0.3f, 0.35f}}};
+    BYTE *space = galaxies_object(), *like = model_with_pictures();
+    float axes[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    DWORD start = GetTickCount();
+    Layer l[1];
+    Prop *p;
+    int i, k;
+    memset(&props, 0, sizeof props);
+    props.galaxy = 1;
+    memcpy(props.middle, at, sizeof props.middle);
+    props.radius = GALAXY_RADIUS;
+    props.now = 1;
+    props.dice = rand();
+    props.scene = scene;
+    light_above = 0.002f;
+    if (!like || !make_prop_looks()) { mega->log("no effects for a galaxy: model %p", (void *)like); return; }
+    if (space && same_galaxy((float *)(space + GALAXY_NEAREST), at)) {
+        float tilt[16];
+        memcpy(tilt, AT(TILTS) + space[GALAXY_NEAREST + 0xd] * 64, sizeof tilt);
+        for (i = 0; i < 3; i++) for (k = 0; k < 3; k++) axes[i * 3 + k] = tilt[i * 4 + k];
+        for (i = 0; i < 3; i++) if (!make_unit(axes + i * 3)) { memset(axes, 0, sizeof axes); axes[0] = axes[4] = axes[8] = 1; }
+        mega->log("the galaxy looks like %d, tilt %d, its top is %.2f %.2f %.2f", space[GALAXY_NEAREST + 0xc], space[GALAXY_NEAREST + 0xd], axes[3], axes[4], axes[5]);
+    }
+    memcpy(props.tint, colours[rand() % 3], sizeof colours[0]);
+    memset(l, 0, sizeof l);
+    l[0].look = L_GLOW; l[0].heat = as_it_is;
+    if (put_picture(&l[0].heap, flat, big_right, big_up, glow_box, full)) add_prop(FLARE, l, 1, like, 0, GALAXY_BLAST + 14);
+    for (i = 0; i < 6; i++) {           /* stars in 2 colours, and gas between them, in parts that go at their own speeds */
+        static const int looks[3] = {L_BLUE, L_RED, L_GREEN};
+        int gas = i % 3 == 2;
+        memset(l, 0, sizeof l);
+        l[0].look = looks[i % 3]; l[0].heat = as_it_is;
+        if (!make_swirl(&l[0].heap, 2 + i % 2, gas ? 130 : 420, 0.05f, 1, gas ? 0.17f : 0.022f, puff_box)) continue;
+        if (!(p = add_prop(SWARM, l, 1, like, GALAXY_BLAST, GALAXY_BLAST + 45))) continue;
+        p->size = 0.85f; p->speed = 0.22f + 0.13f * i; p->spin = 0.1f - 0.012f * i; p->lean = chance(-0.08f, 0.08f);
+        memcpy(p->base, axes, sizeof axes);
+    }
+    for (i = 0; i < 2; i++) {           /* the shock wave, and one more across it */
+        memset(l, 0, sizeof l);
+        l[0].look = i ? L_DUST : L_DISC; l[0].heat = as_it_is;
+        if (!(i ? make_swirl(&l[0].heap, 40, 400, 0.93f, 1.02f, 0.05f, puff_box) : make_disc(&l[0].heap, 0.72f, 1, 9))) continue;
+        if (!(p = add_prop(SHOCK, l, 1, like, GALAXY_BLAST, GALAXY_BLAST + 16))) continue;
+        p->size = 0.15f; p->speed = i ? 1.1f : 1.7f; p->spin = 0.05f; p->lean = i ? 1.1f : 0;
+        memcpy(p->base, axes, sizeof axes);
+    }
+    memset(l, 0, sizeof l);
+    l[0].look = L_BEAM; l[0].heat = as_it_is;
+    if (make_beams(&l[0].heap) && (p = add_prop(JET, l, 1, like, GALAXY_BLAST, GALAXY_BLAST + 20))) { p->size = 2.4f; p->spin = 0.8f; memcpy(p->base, axes, sizeof axes); }
+    colour_props(0);
+    mega->log("%d parts made for the galaxy in %lu ms", props.count, GetTickCount() - start);
+}
+static void (*do_dress_galaxy)(BYTE *, const float *) = dress_galaxy;
+
+static void start_ruin(const float *at)
+{
+    static BYTE __attribute__((aligned(16))) step[0x1000];
+    BYTE *scene = first_scene();
+    stop_breaking();
+    memset(&ruin, 0, sizeof ruin);
+    memcpy(ruin.at, at, sizeof ruin.at);
+    ruin.going = 1;
+    mega->log("destroying the galaxy at %.2f %.2f %.2f", at[0], at[1], at[2]);
+    step_in(step, scene);
+    do_dress_galaxy(scene, at);
+    step_out(step);
+}
+
+static void run_ruin(BYTE *player, float seconds)
+{
+    static BYTE __attribute__((aligned(16))) step[0x1000];
+    BYTE *scene = first_scene();
+    float white;
+    if (!ruin.going || seconds <= 0) return;
+    ruin.time += seconds;
+    if (!ruin.gone && *(BYTE **)(player + PLAYER_SCENE) != scene) {
+        mega->log("you went into a galaxy, so it stays");
+        say("You have to stay outside the galaxy");
+        ruin.going = 0;
+        mega->flash(0);
+        clear_props();
+        return;
+    }
+    if (ruin.time >= ruin.next && ruin.time < GALAXY_BLAST + 5) {       /* only the sound of the game's effect */
+        ruin.next = ruin.time < GALAXY_BLAST ? ruin.time + 1.2f - 0.15f * ruin.time : ruin.time + 1.5f;
+        if (ruin.next > GALAXY_BLAST && ruin.time < GALAXY_BLAST) ruin.next = GALAXY_BLAST;
+        step_in(step, scene);
+        do_play(ERUPTION, ruin.at, GALAXY_RADIUS * 28, 3, 2 | 4);
+        step_out(step);
+    }
+    if (!ruin.gone && ruin.time >= GALAXY_BLAST) {
+        int n;
+        ruin.gone = 1;
+        step_in(step, scene);
+        n = remove_galaxy(ruin.at);
+        step_out(step);
+        mega->log("the galaxy is gone, %d points moved", n);
+        say(home_gone() ? "The Milky Way is gone, and everything in it" : "The galaxy is gone");
+    }
+    white = ruin.time < GALAXY_BLAST - 0.5f ? 0 : ruin.time < GALAXY_BLAST ? (ruin.time - GALAXY_BLAST + 0.5f) * 2 : 1 - (ruin.time - GALAXY_BLAST) / 2;
+    mega->flash(white < 0 ? 0 : white);
+    if (ruin.time > GALAXY_BLAST + 5) ruin.going = 0;
+}
+
+/* The game doesn't let you charge a megaton out there, so the mod looks at the mouse button itself. */
+static int mouse_held(void)
+{
+    DWORD owner = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &owner);
+    return owner == GetCurrentProcessId() && (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000) != 0;
+}
+static int (*is_firing)(void) = mouse_held;
+static float galaxy_hold;
+static int typing;
+static void watch_galaxies(BYTE *player, float seconds)
+{
+    static DWORD told_at;
+    static int spent;
+    float look[3], at[3], *eye = (float *)(player + 0x194);
+    int firing = !typing && is_firing();
+    if (!firing) spent = 0;
+    if (ruin.going || trip_next || push.planet[0] || *(BYTE **)(player + PLAYER_SCENE) != first_scene()) { galaxy_hold = 0; return; }
+    memcpy(look, player + LOOKS_AT, sizeof look);
+    if (!make_unit(look) || !aimed_galaxy(eye, look, at)) {
+        if (galaxy_hold > 0) mega->log("no galaxy in front: you are at %.2f %.2f %.2f, looking %.2f %.2f %.2f", eye[0], eye[1], eye[2], look[0], look[1], look[2]);
+        galaxy_hold = 0;
+        if (firing && !spent) { spent = 1; mega->log("firing at no galaxy: you are at %.2f %.2f %.2f, looking %.2f %.2f %.2f", eye[0], eye[1], eye[2], look[0], look[1], look[2]); }
+        return;
+    }
+    if (!told_at || GetTickCount() - told_at > 60000) { told_at = GetTickCount() | 1; say("Look at the galaxy and hold the left mouse button to destroy it"); }
+    if (!firing || spent) { galaxy_hold = 0; return; }
+    if (galaxy_hold <= 0) say("Keep holding...");
+    galaxy_hold += seconds;
+    if (galaxy_hold < GALAXY_HOLD) return;
+    galaxy_hold = 0;
+    spent = 1;
+    start_ruin(at);
+}
+
 static int push_then_break(BYTE *planet)
 {
     int kind = *(int *)(planet + PLANET_KIND);
@@ -3337,8 +3626,8 @@ static void leave_free_mode(void)
         mega->log("left Free Mode, explosions are normal again");
     }
     effect_left = 0;
-    if (rock.going) mega->flash(0);
-    trip_next = 0;
+    if (rock.going || ruin.going) mega->flash(0);
+    trip_next = ruin.going = 0;
     dusk.going = nova.going = rock.going = chunks.count = props.count = 0;
     breaking_until = 0;
     charge = 0;
@@ -3387,15 +3676,17 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     run_nova(seconds);
     run_rock(seconds);
     run_chunks(seconds);
+    run_ruin(player, seconds);
     run_props(seconds);
     do_jobs();
     run_push(player);
     run_trip(player);
+    watch_galaxies(player, seconds);
     watch_game(player, before);
 }
 
 /* --------------------------------------------------------- menu and keys */
-static int menu_open, typing, closing, was_playing;
+static int menu_open, closing, was_playing;
 static DWORD held_since[256], last_repeat[256];
 
 /* True when a key goes down, and again while it's held. */
