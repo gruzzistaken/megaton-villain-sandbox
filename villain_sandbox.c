@@ -3809,9 +3809,8 @@ static void lift_pieces(void)
 #define PULL_AIM         0.2f           /* how far off you can aim, as a slope */
 #define PULL_GAP         10.0f          /* its middle is its longest side and this far from you, the way the game puts down a car */
 #define PULL_LEAST       30.0f          /* and as far as a car at least */
-#define GLOW_EVERY       200            /* ms */
-#define GLOW_FITS        8.0f           /* the glow at size 1 is about this big */
-#define VIEW             0x470          /* in the camera: the matrix from the world to the screen */
+#define GLOW_EVERY       70             /* ms */
+#define VIEW             0x470          /* in the camera: the matrix from the world to a place on the screen */
 #define WIDE             (16 / 9.0f)
 #define ARROW_TIME       20000          /* ms that the arrow points at a piece that was just cut off */
 static struct { BYTE *piece, *last; int asked, held; DWORD glow; } pull;
@@ -3860,12 +3859,21 @@ static BYTE *aimed_piece(BYTE *player)
     return best;
 }
 
-static void game_glow(const float *at, float size)
+/* The same as the game does to a car. The glow draws the piece once more in purple and fades out in 0.3 s, so it's played
+ * over and over. The other one is the sound. */
+static void game_glow(BYTE *piece, int sound)
 {
-    play_effect("disintegrator_petal", at, size, 0, 0);
-    play_effect("Telek", at, size, 0, 0);
+    static const float straight[4] = {0, 0, 0, 1};
+    static const char *const names[2] = {"disintegrator_petal", "Telek"};
+    int i;
+    for (i = 0; i <= sound; i++) {
+        BYTE *effect = NULL;
+        ((char (__thiscall *)(BYTE **, const char *, int))AT(0x892a50))(&effect, names[i], 0);
+        if (effect) ((void *(__thiscall *)(BYTE **, void *, const float *, const float *, float, void *, int, float))AT(0x892ac0))
+            (&effect, piece, place_of(piece), straight, 1, NULL, 1, 1);
+    }
 }
-static void (*do_glow)(const float *, float) = game_glow;
+static void (*do_glow)(BYTE *, int) = game_glow;
 
 static void (__thiscall *find_cars)(BYTE *, void *, void *, void *, int, unsigned, int);
 static void __attribute__((thiscall, force_align_arg_pointer)) my_find_cars(BYTE *scene, void *list, void *where, void *out, int types, unsigned flag, int one)
@@ -3889,6 +3897,8 @@ static int aim_arrow(const float *at, float *x, float *y, float *turn)
     a = at[0] * view[0] + at[1] * view[4] + at[2] * view[8] + view[12];
     b = at[0] * view[1] + at[1] * view[5] + at[2] * view[9] + view[13];
     c = at[0] * view[3] + at[1] * view[7] + at[2] * view[11] + view[15];
+    a = 2 * a - c;                      /* it gives 0 to 1 from the left and from the top; now -1 to 1 from the left and from the bottom */
+    b = c - 2 * b;
     if (c > 0.1f && fabsf(a / c) < 0.9f && fabsf(b / c) < 0.8f) {
         *x = 0.5f + a / c / 2;
         *y = 0.5f - b / c / 2;
@@ -3931,18 +3941,14 @@ static void pull_pieces(BYTE *player)
             memcpy(part + 0x28, to, sizeof to);
             *(float *)(part + 0x58) = LIFT_TIME;
         }
-        if (!pull.held) pull.glow = now - GLOW_EVERY - 1;       /* at once */
+        if (!pull.held) { do_glow(pull.piece, 1); pull.glow = now; }
         pull.held = 1;
         shown = pull.last = pull.piece;
     }
     /* it glows until it stops floating */
     if (pull.last && (!is_loose_piece(pull.last) || !part_of(pull.last, PART_LIFTED)) && pull.last != pull.piece) pull.last = NULL;
     if (pull.last && now - pull.glow > GLOW_EVERY) {
-        float size;
-        box = box_of(pull.last);
-        for (k = 0; k < 3; k++) middle[k] = (box[k] + box[k + 3]) / 2;
-        size = fmaxf(fmaxf(box[3] - box[0], box[4] - box[1]), box[5] - box[2]) / GLOW_FITS;
-        do_glow(middle, size < 1 ? 1 : size);
+        do_glow(pull.last, 0);
         pull.glow = now;
     }
     /* remember when each piece came off */

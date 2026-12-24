@@ -217,7 +217,7 @@ static void test_galaxy(void)
 
 /* travelling away from scenes that aren't on the map, and a trip that never ends */
 static int lifts; static BYTE*lifted_piece; static float lifted_to[3]; static void fake_lift(BYTE*p,const float*to){ lifts++; lifted_piece=p; memcpy(lifted_to,to,12); }
-static int finds,glows; static void fake_glow(const float*a,float z){ (void)a; CHECK(z>=1); glows++; }
+static int finds,glows; static void fake_glow(BYTE*a,int z){ CHECK(a!=NULL); (void)z; glows++; }
 static void __thiscall fake_find(BYTE*a,void*b,void*c,void*d,int e,unsigned f,int g){ (void)a;(void)b;(void)c;(void)d;(void)e;(void)f;(void)g; finds++; }
 static void test_lift(void)
 {
@@ -233,7 +233,7 @@ static void test_lift(void)
   /* pulling: aim, hold, arrow, let go */
   { static BYTE pl[0x1000],eye[0x300]; BYTE*op=GLOBAL(BYTE*,PLAYER),*oc=GLOBAL(BYTE*,CAMERA),of=GLOBAL(BYTE,FREE_MODE); float*e=(float*)(pl+EYES),*l=(float*)(pl+LOOK),*q=(float*)(held+0x28); static BYTE part[0x80]; BYTE*lp[2]={loose,part}; float at[3],x,y,t; int n=lifts;
     GLOBAL(BYTE*,PLAYER)=pl; GLOBAL(BYTE*,CAMERA)=eye; GLOBAL(BYTE,FREE_MODE)=1; GLOBAL(BYTE*,CURRENT_SCENE)=scene; *(int*)(part+8)=32; (void)q; do_glow=fake_glow; find_cars=fake_find; li[14].count=1; *(BYTE***)(pc[0]+0x20)=with; ((float*)(pc[0]+BOX))[0]=110; ((float*)(pc[0]+BOX))[1]=5; ((float*)(pc[0]+BOX))[2]=-70; ((float*)(pc[0]+BOX))[3]=130; ((float*)(pc[0]+BOX))[4]=45; ((float*)(pc[0]+BOX))[5]=-50;
-    { float*m=(float*)(eye+VIEW); m[8]=1; m[12]=60; m[5]=1.7f; m[13]=-25*1.7f; m[3]=1; } e[0]=0; e[1]=25; e[2]=-60; l[1]=1; memcpy(eye+0x200,e,12);
+    { float*m=(float*)(eye+VIEW); m[8]=.5f; m[12]=30; m[0]=.5f; m[5]=-.85f; m[13]=25*.85f; m[1]=.5f; m[3]=1; } e[0]=0; e[1]=25; e[2]=-60; l[1]=1; memcpy(eye+0x200,e,12);
     CHECK(!aimed_piece(pl)); my_find_cars(scene,0,0,0,-1,0,1); CHECK(finds==1&&!pull.piece); pull_pieces(pl); CHECK(arrow_size>0&&arrow_x==.5f&&arrow_turn>1.5f&&arrow_turn<1.6f);          /* aimed up: a car search; the arrow is on the piece in front of the camera */
     l[1]=0; l[0]=1; *(BYTE**)(pl+0x854)=pl; my_find_cars(scene,0,0,0,-1,0,1); CHECK(finds==2&&!pull.piece); *(BYTE**)(pl+0x854)=NULL; my_find_cars(scene,0,0,0,-1,0,1); CHECK(finds==2&&pull.piece==pc[0]);
     pull_pieces(pl); CHECK(lifts==n+1&&glows==1&&pull.held&&fabsf(lifted_to[0]-(120-120+40+PULL_GAP))<.01f&&fabsf(lifted_to[1]-3)<.01f&&fabsf(lifted_to[2]+60)<.01f);   /* its longest side and 10 m away */
