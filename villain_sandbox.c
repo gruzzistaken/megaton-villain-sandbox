@@ -4517,7 +4517,139 @@ static int game_buildings(const float *ball, unsigned *found, int most)
     return n;
 }
 
-static BYTE *game_smoke(const float *at, float size) { return start_effect(SMOKE, at, size, 2, 1); }
+/* The wind blows the same way for all smoke, and another way each time the game starts. Every column of smoke gets one of a few
+ * looks: a copy of the smoke's settings with other numbers in it. The puffs keep reading the settings of their own copy. */
+#define COPY_PART        0x8d2c80       /* cdecl(part): a copy of the settings of one part of an effect, */
+#define READY_PART       0x8a3dc0       /* thiscall(part): which has to be made ready like after loading */
+#define PART_RADIUS      0x28           /* where the puffs start */
+#define PART_FORCE       0x80
+#define PART_FORCE_RANDOM 0x8c
+#define PART_LIFE        0xd4
+#define PART_OFTEN       0xf0
+#define PART_COLOUR      0x11c
+#define PART_ALPHA       0x138
+#define PART_SIZE        0x14c
+#define SMOKE_KINDS      8
+#define WIND             3.5f           /* as strong as in the game */
+static BYTE *smoke_kinds[SMOKE_KINDS], *smoke_model;
+static float wind[2];                   /* x and z */
+static int wind_blows;
+static float calm[2][2];                /* what the game's own two parts had */
+
+static float luck(float low, float high)
+{
+    static unsigned long long state;
+    if (!state) { LARGE_INTEGER now; QueryPerformanceCounter(&now); state = now.QuadPart * 2654435761u ^ GetTickCount(); }
+    state = state * 6364136223846793005ull + 1442695040888963407ull;
+    return low + (high - low) * (float)(state >> 40) / 16777215.0f;
+}
+
+/* A curve that is one number, and one that goes from the first point to the last; the other points are multiplied. */
+static void set_number(BYTE *part, int offset, float value)
+{
+    float *points = *(float **)(part + offset + 8);
+    int i, count = *(int *)(part + offset + 12);
+    *(float *)(part + offset) = value;
+    for (i = 0; i < count; i++) points[i * 2 + 1] = value;
+}
+static void multiply_curve(BYTE *part, int offset, float first, float last)
+{
+    float *points = *(float **)(part + offset + 8);
+    int i, count = *(int *)(part + offset + 12);
+    *(float *)(part + offset) *= first;
+    for (i = 0; i < count; i++) points[i * 2 + 1] *= i == count - 1 ? last : first;
+}
+
+static void set_wind(BYTE *part)
+{
+    ((float *)(part + PART_FORCE))[0] = wind[0];
+    ((float *)(part + PART_FORCE))[2] = wind[1];
+}
+
+static void vary_smoke(BYTE *part)
+{
+    float *colour = (float *)(part + PART_COLOUR), *points = *(float **)(part + PART_COLOUR + 16), grey = luck(0.12f, 0.5f);
+    int i, k, count = *(int *)(part + PART_COLOUR + 20);
+    set_wind(part);
+    ((float *)(part + PART_FORCE))[1] *= luck(0.7f, 1.35f);
+    *(float *)(part + PART_FORCE_RANDOM) *= luck(0.7f, 1.8f);
+    set_number(part, PART_RADIUS, luck(2, 4.5f));
+    set_number(part, PART_LIFE, luck(32, 55));
+    set_number(part, PART_OFTEN, luck(1.1f, 2.1f));
+    multiply_curve(part, PART_ALPHA, luck(0.55f, 1), 0);
+    multiply_curve(part, PART_SIZE, luck(0.75f, 1.3f), luck(0.65f, 1.3f));
+    for (k = 0; k < 3; k++) {
+        colour[k] = grey;
+        for (i = 0; i < count; i++) points[i * 5 + 1 + k] = grey;
+    }
+}
+
+static BYTE *game_copy_part(BYTE *part) { return ((BYTE *(__cdecl *)(BYTE *))AT(COPY_PART))(part); }
+static void game_ready_part(BYTE *part) { ((void (__thiscall *)(BYTE *))AT(READY_PART))(part); }
+static BYTE *(*do_copy_part)(BYTE *) = game_copy_part;
+static void (*do_ready_part)(BYTE *) = game_ready_part;
+
+static void start_wind(void)
+{
+    int i;
+    if (!wind[0] && !wind[1]) {
+        float way = luck(0, 6.2832f);
+        wind[0] = cosf(way) * WIND;
+        wind[1] = sinf(way) * WIND;
+        mega->log("the wind blows to %.1f %.1f", wind[0], wind[1]);
+    }
+    for (i = 0; !wind_blows && i < 2; i++) {
+        BYTE *part = get_part(SMOKE, 2, i, BITS);
+        if (!part) return;
+        calm[i][0] = ((float *)(part + PART_FORCE))[0];
+        calm[i][1] = ((float *)(part + PART_FORCE))[2];
+    }
+    for (i = 0; !wind_blows && i < 2; i++) set_wind(get_part(SMOKE, 2, i, BITS));
+    wind_blows = 1;
+}
+static void stop_wind(void)
+{
+    int i;
+    for (i = 0; wind_blows && i < 2; i++) {
+        BYTE *part = get_part(SMOKE, 2, i, BITS);
+        if (!part) continue;
+        ((float *)(part + PART_FORCE))[0] = calm[i][0];
+        ((float *)(part + PART_FORCE))[2] = calm[i][1];
+    }
+    wind_blows = 0;
+}
+
+/* The settings for the next column. NULL: the game's own. */
+static BYTE *smoke_kind(void)
+{
+    BYTE *model;
+    int i;
+    start_wind();
+    model = get_part(SMOKE, 2, 1, BITS);
+    if (!model) return NULL;
+    if (model != smoke_model) {         /* the first time, or the game has loaded its effects again */
+        memset(smoke_kinds, 0, sizeof smoke_kinds);
+        smoke_model = model;
+    }
+    i = (int)luck(0, SMOKE_KINDS - 0.01f);
+    if (!smoke_kinds[i] && (smoke_kinds[i] = do_copy_part(model))) {
+        vary_smoke(smoke_kinds[i]);
+        do_ready_part(smoke_kinds[i]);
+    }
+    return smoke_kinds[i];
+}
+
+static BYTE *game_smoke(const float *at, float size)
+{
+    BYTE *kind = smoke_kind(), *effect = NULL, *made, *own;
+    ((char (__thiscall *)(BYTE **, const char *, int))AT(0x892a50))(&effect, SMOKE, 0);
+    if (!kind || !effect) return start_effect(SMOKE, at, size, 2, 1);
+    own = (*(BYTE ***)(effect + 0x20))[1];
+    (*(BYTE ***)(effect + 0x20))[1] = kind;
+    made = start_effect(SMOKE, at, size * luck(0.8f, 1.25f), 2, 1);
+    (*(BYTE ***)(effect + 0x20))[1] = own;
+    return made;
+}
 
 static void game_clear_smoke(BYTE *object)
 {
@@ -4618,6 +4750,7 @@ static void forget_smoke(void)
 {
     memset(smokes, 0, sizeof smokes);
     hit_count = 0;
+    stop_wind();
 }
 
 static void note_hit(const float *at, float radius, float hole)
