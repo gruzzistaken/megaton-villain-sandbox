@@ -1653,7 +1653,7 @@ static float model_size(BYTE *model, float *middle)
 /* ---- the cutter. Each chunk is everything closest to its own centre, a random spot in the planet. All of it
  * happens in a slightly bent copy of the planet, so the breaks come out rough, and two neighbours still fit together. */
 typedef struct { float q[3], at[3], face[3], uv[2], deep; unsigned from; } Corner;
-typedef struct { Corner *corner; unsigned count, room; } Heap;         /* 3 corners for every triangle */
+typedef struct { Corner *corner; unsigned count, room; unsigned *index, corners; } Heap;     /* 3 corners for every triangle, or 3 numbers in index after weld() */
 #define MAX_PARTS        6
 typedef struct { Heap ground[MAX_PARTS], rock, hot, bright; float middle[3]; } Chunkful;
 typedef struct { const float *at; const DWORD *facing, *uv; const unsigned *index; unsigned count, corners, parts, end[MAX_PARTS]; } Ball;
@@ -1759,6 +1759,37 @@ static int put_triangle(Heap *heap, const Corner *a, const Corner *b, const Corn
     return 1;
 }
 
+/* Triangles next to each other have the same corners. This keeps one of each, so there's a lot less to draw. */
+static void weld(Heap *heap)
+{
+    unsigned size = 64, kept = 0, i, *table, *index;
+    if (!heap->count || heap->index) return;
+    while (size < heap->count * 2) size *= 2;
+    table = calloc(size, sizeof *table);
+    index = malloc(heap->count * sizeof *index);
+    if (!table || !index) { free(table); free(index); return; }        /* it works without */
+    for (i = 0; i < heap->count; i++) {
+        const DWORD *bits = (const DWORD *)&heap->corner[i];
+        unsigned h = 0, k, at;
+        for (k = 0; k < sizeof(Corner) / 4; k++) h = (h ^ bits[k]) * 16777619u;
+        for (at = (h ^ h >> 15) & (size - 1); table[at] && memcmp(&heap->corner[table[at] - 1], bits, sizeof(Corner)); at = (at + 1) & (size - 1)) {}
+        if (!table[at]) { heap->corner[kept] = heap->corner[i]; table[at] = ++kept; }
+        index[i] = table[at] - 1;
+    }
+    free(table);
+    heap->index = index;
+    heap->corners = heap->count;
+    heap->count = heap->room = kept;
+    index = realloc(heap->corner, kept * sizeof *heap->corner);
+    if (index) heap->corner = (Corner *)index;
+}
+static void drop_heap(Heap *heap)
+{
+    free(heap->corner);
+    free(heap->index);
+    memset(heap, 0, sizeof *heap);
+}
+
 #define MAX_SIDES        24
 /* Keep the part of a flat shape that's closer to centre a than to centre b. */
 static int clip(Corner *shape, int sides, const float *a, const float *b)
@@ -1785,7 +1816,7 @@ static int clip(Corner *shape, int sides, const float *a, const float *b)
 }
 
 /* Which chunks there are, and the pieces each of them splits into later. */
-typedef struct { int chunks, first[CHUNKS + 1]; float centre[CHUNKS][3], middle[CHUNKS][3], part[PIECES][3]; } Plan;
+typedef struct { int chunks, first[CHUNKS + 1]; float centre[CHUNKS][3], middle[CHUNKS][3], part[PIECES][3]; unsigned seed; } Plan;
 
 static int nearest_centre(const float *q, const float (*centre)[3], int count)
 {
@@ -2030,10 +2061,10 @@ static void drop_chunkfuls(Chunkful *it, int count)
 {
     int i, k;
     for (i = 0; i < count; i++) {
-        for (k = 0; k < MAX_PARTS; k++) free(it[i].ground[k].corner);
-        free(it[i].hot.corner);
-        free(it[i].bright.corner);
-        free(it[i].rock.corner);
+        for (k = 0; k < MAX_PARTS; k++) drop_heap(&it[i].ground[k]);
+        drop_heap(&it[i].hot);
+        drop_heap(&it[i].bright);
+        drop_heap(&it[i].rock);
     }
 }
 
@@ -2091,22 +2122,108 @@ static void make_plan(Plan *plan)
     plan->first[CHUNKS] = total;
 }
 
-static int cut_ball(const Ball *ball, float size, Plan *plan, Chunkful *into)
+static int cut_rock(float size, Plan *plan, Chunkful *into)
 {
-    int i, j, ok, count;
+    int i, j, a, b, ok = 1, count;
     bend_seed = rand() * 32768u + rand();
     memset(known, 0, sizeof known);
     make_plan(plan);
+    plan->seed = bend_seed;
     count = plan->first[CHUNKS];
     memset(into, 0, count * sizeof *into);
-    ok = share_ground(ball, size, plan, into);
     for (i = 0; ok && i < CHUNKS; i++) for (j = i + 1; ok && j < CHUNKS; j++) ok = share_face(size, plan, i, j, 0, 0, into);
-    for (i = 0; ok && i < CHUNKS; i++) {
-        int a, b;
+    for (i = 0; ok && i < CHUNKS; i++)
         for (a = plan->first[i]; ok && a < plan->first[i + 1]; a++) for (b = a + 1; ok && b < plan->first[i + 1]; b++) ok = share_face(size, plan, i, i, a, b, into);
-    }
+    for (i = 0; ok && i < count; i++) { weld(&into[i].rock); weld(&into[i].hot); weld(&into[i].bright); }
     if (!ok) drop_chunkfuls(into, count);
     return ok;
+}
+static int cut_ground(const Ball *ball, float size, const Plan *plan, Chunkful *into)
+{
+    int i, k, count = plan->first[CHUNKS];
+    bend_seed = plan->seed;             /* a star or gas planet may have used another one meanwhile */
+    for (i = 0; i < count; i++) for (k = 0; k < MAX_PARTS; k++) drop_heap(&into[i].ground[k]);
+    if (!share_ground(ball, size, plan, into)) { drop_chunkfuls(into, count); return 0; }
+    for (i = 0; i < count; i++) for (k = 0; k < MAX_PARTS; k++) weld(&into[i].ground[k]);
+    return 1;
+}
+
+/* Cutting takes a while, so the next planet gets cut ahead of time, on another thread, while you play. The rock is the same
+ * for every planet. So is the ground, nearly always: the shape of the last planet is kept, and if the next one is different,
+ * its ground is cut when it's needed. The main thread only touches any of this when the other one is done. */
+static struct { HANDLE thread; int ready, has_ground; DWORD seed; Plan plan; Chunkful into[PIECES]; Ball ball; float size; } ahead = {.size = 1};
+
+static DWORD WINAPI cut_ahead(void *unused)
+{
+    (void)unused;
+    srand(ahead.seed);                  /* every thread has its own */
+    ahead.ready = cut_rock(ahead.size, &ahead.plan, ahead.into);
+    if (ahead.ready && ahead.ball.at) ahead.has_ground = ahead.ready = cut_ground(&ahead.ball, ahead.size, &ahead.plan, ahead.into);
+    return 0;
+}
+/* Every frame of play: starts on the next one after a planet is used up. */
+static void prepare_cut(void)
+{
+    if (ahead.thread || ahead.ready) return;
+    ahead.has_ground = 0;
+    ahead.seed = rand() * 32768u + rand() + GetTickCount();
+    if ((ahead.thread = CreateThread(NULL, 0, cut_ahead, NULL, 0, NULL))) SetThreadPriority(ahead.thread, THREAD_PRIORITY_BELOW_NORMAL);
+}
+static void finish_cut(void)
+{
+    if (!ahead.thread) return;
+    WaitForSingleObject(ahead.thread, INFINITE);
+    CloseHandle(ahead.thread);
+    ahead.thread = NULL;
+}
+static int same_list(const void *a, const void *b, unsigned bytes) { return a && b && !memcmp(a, b, bytes); }
+static int same_ball(const Ball *a, const Ball *b)
+{
+    return a->at && a->count == b->count && a->corners == b->corners && a->parts == b->parts && !memcmp(a->end, b->end, a->parts * sizeof *a->end) &&
+           same_list(a->at, b->at, a->count * 12) && same_list(a->facing, b->facing, a->count * 4) && same_list(a->uv, b->uv, a->count * 4) && same_list(a->index, b->index, a->corners * 4);
+}
+static void *copy_list(const void *from, unsigned bytes) { void *to = malloc(bytes); if (to) memcpy(to, from, bytes); return to; }
+static void keep_ball(const Ball *ball)
+{
+    Ball *mine = &ahead.ball;
+    if (same_ball(mine, ball)) return;
+    free((void *)mine->at); free((void *)mine->facing); free((void *)mine->uv); free((void *)mine->index);
+    *mine = *ball;
+    mine->at = copy_list(ball->at, ball->count * 12);
+    mine->facing = copy_list(ball->facing, ball->count * 4);
+    mine->uv = copy_list(ball->uv, ball->count * 4);
+    mine->index = copy_list(ball->index, ball->corners * 4);
+    if (mine->at && mine->facing && mine->uv && mine->index) return;
+    free((void *)mine->at); free((void *)mine->facing); free((void *)mine->uv); free((void *)mine->index);
+    memset(mine, 0, sizeof *mine);
+}
+static void scale_heap(Heap *heap, float by)
+{
+    unsigned i;
+    for (i = 0; i < heap->count; i++) { heap->corner[i].at[0] *= by; heap->corner[i].at[1] *= by; heap->corner[i].at[2] *= by; }
+}
+
+/* Leaves the pieces in ahead.into and ahead.plan. Says what was still to do: 0 nothing, 1 the ground, 2 all of it, -1 if it failed. */
+static int cut_ball(const Ball *ball, float size)
+{
+    int i, left = 0;
+    finish_cut();
+    if (!ahead.ready) {
+        if (!cut_rock(size, &ahead.plan, ahead.into)) return -1;
+        ahead.has_ground = 0;
+        left = 2;
+    } else if (size != ahead.size) {
+        for (i = 0; i < ahead.plan.first[CHUNKS]; i++) { scale_heap(&ahead.into[i].rock, size / ahead.size); scale_heap(&ahead.into[i].hot, size / ahead.size); scale_heap(&ahead.into[i].bright, size / ahead.size); }
+        ahead.has_ground = 0;
+    }
+    ahead.ready = 0;                    /* used up, whatever happens now */
+    if (!ahead.has_ground || !same_ball(&ahead.ball, ball)) {
+        if (!cut_ground(ball, size, &ahead.plan, ahead.into)) return -1;
+        if (!left) left = 1;
+    }
+    ahead.size = size;
+    keep_ball(ball);
+    return left;
 }
 
 /* Our own looks: the game's rock but darker, with light added on top. The veins are the game's lava picture, the embers
@@ -2198,12 +2315,12 @@ static float light_above;               /* how far the added light is off the ro
 static void add_to_model(BYTE **model, const Heap *heap, BYTE *look, BYTE *planet, int ground, float (*heat)(float))
 {
     BYTE *m = *model, yes = 1;
-    unsigned points = *(unsigned *)(m + 0x20), corners = *(unsigned *)(m + 0x80), now, i, list;
+    unsigned points = *(unsigned *)(m + 0x20), corners = *(unsigned *)(m + 0x80), more = heap->index ? heap->corners : heap->count, now, i, list;
     if (!heap->count) return;
     now = points + heap->count;
     ((void (__thiscall *)(BYTE *, unsigned, BYTE *, int))AT(0x7d72d0))(m + 0x1c, now, planet + 0x1c, 1);
     ((void (__thiscall *)(BYTE *, unsigned *, BYTE *))AT(0x4a37c0))(m + 0x40, &now, &yes);        /* rocky planets have no colours, but the light needs them */
-    now = corners + heap->count;
+    now = corners + more;
     ((void (__thiscall *)(BYTE *, unsigned *, BYTE *))AT(0x4a37c0))(m + 0x7c, &now, &yes);
     for (i = 0; i < heap->count; i++) {
         const Corner *c = &heap->corner[i];
@@ -2222,8 +2339,8 @@ static void add_to_model(BYTE **model, const Heap *heap, BYTE *look, BYTE *plane
         }
         if (*(unsigned *)(m + 0x74) >= points + heap->count && *(unsigned *)(planet + 0x74) > c->from)
             memcpy(*(BYTE **)(m + 0x70) + (points + i) * 12, *(BYTE **)(planet + 0x70) + c->from * 12, 12);
-        (*(unsigned **)(m + 0x7c))[corners + i] = points + i;
     }
+    for (i = 0; i < more; i++) (*(unsigned **)(m + 0x7c))[corners + i] = points + (heap->index ? heap->index[i] : i);
     ((void (__thiscall *)(BYTE **, BYTE **, int, int))AT(0x85fea0))(model, &look, 0, 0);
 }
 
@@ -2326,13 +2443,13 @@ static int make_core(Heap *heap, float size)
 /* Leaves 0 pieces when the model can't be cut. */
 static int cut_planet(BYTE **model, const float *matrix)
 {
-    static Chunkful into[PIECES];
-    static Plan plan;
+    Chunkful *into = ahead.into;
+    Plan *plan = &ahead.plan;
     Chunk like;
     BYTE *planet = *model, *parts;
     float middle[3], size;
     unsigned k;
-    int i, n;
+    int i, n, left;
     Ball ball;
     Heap core = {0};
     BYTE *ground[MAX_PARTS];
@@ -2361,11 +2478,11 @@ static int cut_planet(BYTE **model, const float *matrix)
     chunks.size = size / sqrtf(3);              /* a ball's radius from its box */
     light_above = chunks.size * 0.002f;
     if (!make_looks()) { mega->log("no rock for the cuts"); return 0; }
-    if (!cut_ball(&ball, chunks.size, &plan, into)) { mega->log("cutting the planet failed"); return 0; }
+    if ((left = cut_ball(&ball, chunks.size)) < 0) { mega->log("cutting the planet failed"); return 0; }
     cutting = GetTickCount();
-    for (n = i = 0; i < plan.first[CHUNKS]; i++) {
+    for (n = i = 0; i < plan->first[CHUNKS]; i++) {
         BYTE *piece = NULL;
-        if (i == plan.first[n]) { plan_chunk(&like, plan.middle[n], chunks.size, plan.first[n + 1] - i); like.leader = 1; n++; }
+        if (i == plan->first[n]) { plan_chunk(&like, plan->middle[n], chunks.size, plan->first[n + 1] - i); like.leader = 1; n++; }
         ((BYTE **(__thiscall *)(BYTE **, const char *))AT(0x464cc0))(&piece, (const char *)AT(0xa5c66b));
         if (!piece) continue;
         for (k = 0; k < ball.parts; k++) add_to_model(&piece, &into[i].ground[k], ground[k], planet, 1, NULL);
@@ -2376,7 +2493,7 @@ static int cut_planet(BYTE **model, const float *matrix)
         if (model_size(piece, middle)) { new_chunk(&piece, &like, middle); like.leader = 0; }
         drop_model(&piece);
     }
-    drop_chunkfuls(into, plan.first[CHUNKS]);
+    drop_chunkfuls(into, plan->first[CHUNKS]);
     if (chunks.count && make_core(&core, chunks.size * 0.87f)) {
         BYTE *piece = NULL;
         ((BYTE **(__thiscall *)(BYTE **, const char *))AT(0x464cc0))(&piece, (const char *)AT(0xa5c66b));
@@ -2392,9 +2509,10 @@ static int cut_planet(BYTE **model, const float *matrix)
             drop_model(&piece);
         }
     }
-    free(core.corner);
+    drop_heap(&core);
     chunks.scene = GLOBAL(BYTE *, 0xa97f04);
-    mega->log("cut into %d chunks, %d pieces in %u + %u ms, %u points, %u parts, radius %.2f", CHUNKS, chunks.count, (unsigned)(cutting - start), (unsigned)(GetTickCount() - cutting),
+    mega->log("cut into %d chunks, %d pieces in %u + %u ms (%s), %u points, %u parts, radius %.2f", CHUNKS, chunks.count, (unsigned)(cutting - start), (unsigned)(GetTickCount() - cutting),
+              left == 0 ? "all cut ahead" : left == 1 ? "the rock was cut ahead" : "nothing was cut ahead",
               ball.count, ball.parts, chunks.size);
     return chunks.count;
 }
@@ -2821,8 +2939,9 @@ static Prop *add_prop(int kind, Layer *layer, int layers, BYTE *like, float born
     Prop *p = props.count < MAX_PROPS ? &props.prop[props.count] : NULL;
     int i;
     if (p) ((BYTE **(__thiscall *)(BYTE **, const char *))AT(0x464cc0))(&model, (const char *)AT(0xa5c66b));
+    for (i = 0; model && i < layers; i++) weld(&layer[i].heap);
     if (model) for (i = 0; i < layers; i++) add_to_model(&model, &layer[i].heap, layer[i].real ? layer[i].real : look_of[layer[i].look], like, layer[i].real != NULL, layer[i].heat);
-    for (i = 0; i < layers; i++) free(layer[i].heap.corner);
+    for (i = 0; i < layers; i++) drop_heap(&layer[i].heap);
     if (!model) return NULL;
     memset(p, 0, sizeof *p);
     if (model_size(model, middle)) p->object = new_object(&model);
@@ -3007,6 +3126,7 @@ static int dress(BYTE *scene, BYTE *planet, const float *ring)
     props.scene = scene;
     props.star = *(int *)(planet + PLANET_KIND) == 2;
     props.hole = props.star && nova.look == &star_looks[BLUE];     /* the big hot ones are blue */
+    finish_cut();                       /* it needs the seed too */
     bend_seed = rand() * 32768u + rand();
     light_above = 0.002f;
     if (!like || !(props.radius > 0) || !make_prop_looks()) return 0;
@@ -4014,12 +4134,14 @@ static int reloads_changed;
 
 /* The missions use the same cooldowns and explosions, so they get the game's own back. */
 static void stop_pulling(void);
+static void tell_costs(void);
 static void leave_free_mode(void)
 {
     stop_pulling();
     if (reloads_changed) {
         memcpy(&GLOBAL(float, POWER_RELOADS), normal_reloads, sizeof normal_reloads);
         reloads_changed = 0;
+        tell_costs();
         mega->log("left Free Mode, cooldowns are normal again");
     }
     if (changes) {
@@ -4978,6 +5100,7 @@ static int __cdecl my_slice(const float *ball, BYTE **piece, void *matrix, BYTE 
 #define TUNNEL_STEP      8.0f
 #define TUNNEL_MOST      160.0f
 #define TUNNEL_WAIT      0.03f
+#define NO_BUILDINGS     2000.0f        /* m up: the tallest building is 828 */
 #define BUILDING_BLAST   "model_explosion_test"     /* what the game plays, with sound, where a blast hits a building */
 #define BLAST_SIZE       2.0f
 #define BLASTS_AT_ONCE   3
@@ -5068,7 +5191,7 @@ static void fly_through(const float *at, float seconds)
     if (sqrtf(dot(before, before)) > FAST && sqrtf(dot(step, step)) > FAST / 2 && dot(before, step) < 0.8f * sqrtf(dot(before, before) * dot(step, step)) && turns++ < 100)
         mega->log("a sharp turn at %.0f %.0f %.0f, from %.0f %.0f %.0f to %.0f %.0f %.0f m/s", at[0], at[1], at[2], before[0], before[1], before[2], step[0], step[1], step[2]);
     memcpy(before, step, sizeof before);
-    if (fast < FAST || flight.wait > 0 || !make_unit(way)) return;
+    if (fast < FAST || flight.wait > 0 || at[1] > NO_BUILDINGS || !make_unit(way)) return;
     flight.wait = TUNNEL_WAIT;
     ahead = fmaxf(fast * 0.12f, 3 * fast * seconds) + TUNNEL;
     if (ahead > TUNNEL_MOST) ahead = TUNNEL_MOST;
@@ -5107,6 +5230,46 @@ static void fly_through(const float *at, float seconds)
     }
 }
 
+/* ---- what everything costs, for the log. One look at the clock after each part. */
+enum { T_GAME, T_PLANETS, T_TRIPS, T_PIECES, T_THROWN, T_FLYING, T_SMOKE, T_REST, T_PARTS };
+static struct { LONGLONG last, frame_at, part[T_PARTS], most[T_PARTS], longest; unsigned frames, slow; float per_ms; } costs;
+static LONGLONG clock_now(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
+static void lap(int part)
+{
+    LONGLONG now = clock_now(), took = now - costs.last;
+    costs.part[part] += took;
+    if (took > costs.most[part]) costs.most[part] = took;
+    costs.last = now;
+}
+static void tell_costs(void)
+{
+    static const char *const names[T_PARTS] = {"the game", "planets", "trips", "pieces", "thrown", "flying", "smoke", "rest"};
+    char text[400];
+    int i, n = 0;
+    LONGLONG all = 0;
+    if (costs.frames > 100) {
+        for (i = 0; i < T_PARTS; i++) {
+            if (i) all += costs.part[i];
+            n += snprintf(text + n, sizeof text - n, ", %s %.3f (most %.1f)", names[i], costs.part[i] / costs.per_ms / costs.frames, costs.most[i] / costs.per_ms);
+        }
+        mega->log("speed: %u frames, %u slower than 25 ms, longest %.0f ms. The mod's own work takes %.3f ms a frame%s", costs.frames, costs.slow, costs.longest / costs.per_ms, all / costs.per_ms / costs.frames, text);
+    }
+    memset(&costs, 0, sizeof costs);
+}
+static void next_frame(void)
+{
+    LARGE_INTEGER f;
+    LONGLONG now = clock_now(), took = now - costs.frame_at;
+    if (!costs.per_ms) { QueryPerformanceFrequency(&f); costs.per_ms = f.QuadPart / 1000.0f; }
+    if (costs.frame_at && took < costs.per_ms * 2000) {         /* not a pause */
+        costs.frames++;
+        if (took > costs.per_ms * 25) costs.slow++;
+        if (took > costs.longest) costs.longest = took;
+    }
+    costs.frame_at = costs.last = now;
+    if (costs.frames >= 3600) { tell_costs(); }
+}
+
 static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *player, void *unused, float seconds)
 {
     static float left_before[COUNT(powers)];
@@ -5115,10 +5278,13 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     (void)unused;
     if (!in_free_mode()) leave_free_mode();
     if (trip_fake) fill_new_places("before an update");
+    if (player == GLOBAL(BYTE *, PLAYER)) next_frame();
     real_update(player, seconds);
     if (player != GLOBAL(BYTE *, PLAYER)) return;
     if (!in_free_mode()) return;
+    lap(T_GAME);
     if (seconds > 0) last_update = GetTickCount();
+    prepare_cut();
     if (!reloads_changed) {
         memcpy(normal_reloads, &GLOBAL(float, POWER_RELOADS), sizeof normal_reloads);
         reloads_changed = 1;
@@ -5133,24 +5299,32 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
         left_before[i] = *left;
     }
     watch_restart(player);
+    lap(T_REST);
     follow_map();
     run_nova(seconds);
     run_rock(seconds);
     run_chunks(seconds);
     run_ruin(player, seconds);
     run_props(seconds);
+    lap(T_PLANETS);
     do_jobs();
     run_push(player);
     run_trip(player);
     watch_galaxies(player, seconds);
+    lap(T_TRIPS);
     lift_pieces();
     pull_pieces(player, seconds);
     watch_held_car(player);
     let_go(player);
+    lap(T_PIECES);
     follow_thrown(seconds);
+    lap(T_THROWN);
     fly_through((float *)(player + 0x194), seconds);
+    lap(T_FLYING);
     run_smoke((float *)(player + 0x194), seconds);
+    lap(T_SMOKE);
     watch_game(player, before);
+    lap(T_REST);
 }
 
 /* --------------------------------------------------------- menu and keys */
