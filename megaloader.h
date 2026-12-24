@@ -5,7 +5,7 @@
  * Return 1 if the mod started, 0 if it can't run. */
 #ifndef MEGALOADER_H
 #define MEGALOADER_H
-#define MEGA_API_VERSION 3
+#define MEGA_API_VERSION 4
 
 typedef struct MegaApi {
     int version;
@@ -24,5 +24,8 @@ typedef struct MegaApi {
     void (*hide_key)(int key, int on);
     /* Version 3. Whites out the whole screen: 0 is not at all, 1 is completely. Stays until changed. */
     void (*flash)(float amount);
+    /* Version 4. A purple arrow. Its tip is at x, y (0 to 1 from the left and from the top of the screen), it points
+     * turn radians clockwise from right, and it's size of the screen's height long. Size 0 removes it. */
+    void (*show_arrow)(float x, float y, float turn, float size);
 } MegaApi;
 #endif

@@ -3689,8 +3689,10 @@ static float normal_reloads[COUNT(powers)];
 static int reloads_changed;
 
 /* The missions use the same cooldowns and explosions, so they get the game's own back. */
+static void stop_pulling(void);
 static void leave_free_mode(void)
 {
+    stop_pulling();
     if (reloads_changed) {
         memcpy(&GLOBAL(float, POWER_RELOADS), normal_reloads, sizeof normal_reloads);
         reloads_changed = 0;
@@ -3725,7 +3727,7 @@ static float charged(float before, float after, float times)
 /* ------------------------------------------------ lifting building pieces */
 /* Telekinesis puts a lifting spot where you aim, and the game floats the cars around it. The top of a building
  * that was cut off is a loose object too, but the game leaves those out. This gives them the same "being lifted"
- * part as a car gets, so they float, and marks them so that holding the right button pulls them to you like a car. */
+ * part as a car gets, so they float. */
 #define TYPE_LIFT_SPOT   0xa73778
 #define PART_LOOSE       0xa7376c       /* it moves and falls by itself. Buildings that still stand don't have it */
 #define PART_LIFTED      0xa73770
@@ -3733,7 +3735,6 @@ static float charged(float before, float after, float times)
 #define LIFT_HEIGHT      25.0f          /* how far above the spot its lowest point goes */
 #define LIFT_TIME        15.0f          /* seconds until it sinks again */
 #define CAN_THROW        0x10000000
-#define CAN_PULL         0x80000000u    /* holding the right button pulls it to you. Cars have it */
 #define BOX              0x12c          /* smallest x, y, z, then the largest */
 
 static BYTE *part_of(BYTE *object, unsigned type)
@@ -3768,7 +3769,6 @@ static void lift_pieces(void)
     static unsigned next_done;
     unsigned i, j, d;
     int k;
-    for (j = 0; pieces && j < pieces->count; j++) if (part_of(pieces->items[j], PART_LOOSE)) *(DWORD *)(pieces->items[j] + 0x10c) |= CAN_PULL;
     if (!spots || !spots->count) { memset(done, 0, sizeof done); return; }
     for (i = 0; pieces && i < spots->count; i++) {
         float spot[3];
@@ -3795,6 +3795,186 @@ static void lift_pieces(void)
             do_lift(piece, to);
         }
     }
+}
+
+/* Holding the right button pulls a car to you: a burst of purple, then it hangs 30 m in front of your hands until you
+ * let go or throw it with the left button. This is the same for a building piece, but it hangs so that its near side is
+ * close to you, however big it is, it keeps glowing, and an arrow points at it. The game looks for cars while the button is
+ * held, and doesn't get any while a piece is pulled. */
+#define FIND_CARS        0x455b00
+#define FINDS_CARS       0x5c4bf8       /* the place in the player's update that calls it */
+#define EYES             0x194          /* in the player: where he is, and which way he looks */
+#define LOOK             0xaa8
+#define PULL_REACH       400.0f
+#define PULL_AIM         0.2f           /* how far off you can aim, as a slope */
+#define PULL_GAP         18.0f          /* from you to its near side */
+#define GLOW_EVERY       200            /* ms */
+#define GLOW_FITS        8.0f           /* the glow at size 1 is about this big */
+#define VIEW             0x470          /* in the camera: the matrix from the world to the screen */
+#define WIDE             (16 / 9.0f)
+#define ARROW_TIME       20000          /* ms that the arrow points at a piece that was just cut off */
+static struct { BYTE *piece, *last; int asked, held; DWORD glow; } pull;
+static struct { BYTE *piece; DWORD since; } cut_off[32];
+
+static int is_loose_piece(BYTE *piece)
+{
+    BYTE *scene = GLOBAL(BYTE *, CURRENT_SCENE);
+    List *pieces = scene ? objects(scene, TYPE_PIECE) : NULL;
+    unsigned i;
+    for (i = 0; piece && pieces && i < pieces->count; i++)
+        if (pieces->items[i] == piece)
+            return !(piece[0x1c] & 8) && *(BYTE **)(piece + 0x110) && (part_of(piece, PART_LOOSE) || part_of(piece, PART_LIFTED));
+    return 0;
+}
+
+static const float *box_of(BYTE *piece)
+{
+    if (*(int *)(piece + BOX) == -1) ((void (__thiscall *)(BYTE *))AT(0x44b6c0))(piece);
+    return (float *)(piece + BOX);
+}
+
+/* The piece he aims at, or NULL. */
+static BYTE *aimed_piece(BYTE *player)
+{
+    BYTE *scene = GLOBAL(BYTE *, CURRENT_SCENE), *best = NULL;
+    List *pieces = scene ? objects(scene, TYPE_PIECE) : NULL;
+    const float *eyes = (float *)(player + EYES), *look = (float *)(player + LOOK);
+    float least = PULL_AIM;
+    unsigned i;
+    int k;
+    for (i = 0; pieces && i < pieces->count; i++) {
+        const float *box;
+        float along = 0, off = 0;
+        if (!is_loose_piece(pieces->items[i])) continue;
+        box = box_of(pieces->items[i]);
+        for (k = 0; k < 3; k++) along += ((box[k] + box[k + 3]) / 2 - eyes[k]) * look[k];
+        if (!(along > 1 && along < PULL_REACH)) continue;
+        for (k = 0; k < 3; k++) {
+            float at = eyes[k] + look[k] * along, away = at < box[k] ? box[k] - at : at > box[k + 3] ? at - box[k + 3] : 0;
+            off += away * away;
+        }
+        off = sqrtf(off) / along + along * 1e-5f;       /* of two that you aim right at, the near one */
+        if (off < least) { least = off; best = pieces->items[i]; }
+    }
+    return best;
+}
+
+static void game_glow(const float *at, float size)
+{
+    play_effect("disintegrator_petal", at, size, 0, 0);
+    play_effect("Telek", at, size, 0, 0);
+}
+static void (*do_glow)(const float *, float) = game_glow;
+
+static void (__thiscall *find_cars)(BYTE *, void *, void *, void *, int, unsigned, int);
+static void __attribute__((thiscall, force_align_arg_pointer)) my_find_cars(BYTE *scene, void *list, void *where, void *out, int types, unsigned flag, int one)
+{
+    BYTE *player = GLOBAL(BYTE *, PLAYER);
+    if (player && in_free_mode()) {
+        pull.asked = 1;
+        if (!pull.piece && !*(BYTE **)(player + 0x854)) { pull.piece = aimed_piece(player); pull.held = 0; }
+        if (pull.piece) return;         /* the list stays empty */
+    }
+    find_cars(scene, list, where, out, types, flag, one);
+}
+
+/* Where the arrow goes for something at this place: on it, or at the edge of the screen on its side. 0 if there's no camera. */
+static int aim_arrow(const float *at, float *x, float *y, float *turn)
+{
+    const BYTE *camera = GLOBAL(const BYTE *, CAMERA);
+    const float *view = (float *)(camera + VIEW);
+    float a, b, c, longest;
+    if (!camera) return 0;
+    a = at[0] * view[0] + at[1] * view[4] + at[2] * view[8] + view[12];
+    b = at[0] * view[1] + at[1] * view[5] + at[2] * view[9] + view[13];
+    c = at[0] * view[3] + at[1] * view[7] + at[2] * view[11] + view[15];
+    if (c > 0.1f && fabsf(a / c) < 0.9f && fabsf(b / c) < 0.8f) {
+        *x = 0.5f + a / c / 2;
+        *y = 0.5f - b / c / 2;
+        *turn = 1.5708f;                /* on the screen: points down at it */
+        return 1;
+    }
+    longest = fmaxf(fabsf(a) / 0.9f, fabsf(b) / 0.8f);
+    if (longest < 0.001f) { b = -1; longest = 1 / 0.8f; }
+    *x = 0.5f + a / longest / 2;
+    *y = 0.5f - b / longest / 2;
+    *turn = atan2f(*y - 0.5f, (*x - 0.5f) * WIDE);
+    return 1;
+}
+
+static void pull_pieces(BYTE *player)
+{
+    DWORD now = GetTickCount();
+    BYTE *scene = GLOBAL(BYTE *, CURRENT_SCENE), *shown = NULL;
+    List *pieces = scene ? objects(scene, TYPE_PIECE) : NULL;
+    const float *eyes = (float *)(player + EYES), *look = (float *)(player + LOOK), *box;
+    float nearest = PULL_REACH, x = 0, y = 0, turn = 0, middle[3];
+    unsigned i, d, oldest;
+    int k, asked = pull.asked;
+    pull.asked = 0;
+    if (pull.piece && (!asked || !is_loose_piece(pull.piece))) {
+        mega->log(asked ? "the building piece broke" : "let go of the building piece");
+        pull.piece = NULL;
+    }
+    if (pull.piece) {
+        BYTE *part;
+        float to[3], half = 0;
+        box = box_of(pull.piece);
+        for (k = 0; k < 3; k++) { middle[k] = (box[k] + box[k + 3]) / 2; half += fabsf(look[k]) * (box[k + 3] - box[k]) / 2; }
+        for (k = 0; k < 3; k++) to[k] = place_of(pull.piece)[k] - middle[k] + eyes[k] + look[k] * (PULL_GAP + half);
+        if (!pull.held) mega->log("pulling a building piece, %.0f x %.0f x %.0f, from %.0f away", box[3] - box[0], box[4] - box[1], box[5] - box[2],
+                                  sqrtf(powf(middle[0] - eyes[0], 2) + powf(middle[1] - eyes[1], 2) + powf(middle[2] - eyes[2], 2)));
+        part = part_of(pull.piece, PART_LIFTED);
+        if (!pull.held || !part) do_lift(pull.piece, to);
+        else {
+            memcpy(part + 0x28, to, sizeof to);
+            *(float *)(part + 0x58) = LIFT_TIME;
+        }
+        if (!pull.held) pull.glow = now - GLOW_EVERY - 1;       /* at once */
+        pull.held = 1;
+        shown = pull.last = pull.piece;
+    }
+    /* it glows until it stops floating */
+    if (pull.last && (!is_loose_piece(pull.last) || !part_of(pull.last, PART_LIFTED)) && pull.last != pull.piece) pull.last = NULL;
+    if (pull.last && now - pull.glow > GLOW_EVERY) {
+        float size;
+        box = box_of(pull.last);
+        for (k = 0; k < 3; k++) middle[k] = (box[k] + box[k + 3]) / 2;
+        size = fmaxf(fmaxf(box[3] - box[0], box[4] - box[1]), box[5] - box[2]) / GLOW_FITS;
+        do_glow(middle, size < 1 ? 1 : size);
+        pull.glow = now;
+    }
+    /* remember when each piece came off */
+    for (d = 0; d < COUNT(cut_off); d++) if (cut_off[d].piece && !is_loose_piece(cut_off[d].piece)) cut_off[d].piece = NULL;
+    for (i = 0; pieces && i < pieces->count; i++) {
+        BYTE *piece = pieces->items[i];
+        float far_off = 0;
+        if (!is_loose_piece(piece)) continue;
+        for (d = oldest = 0; d < COUNT(cut_off) && cut_off[d].piece != piece; d++)
+            if (cut_off[oldest].piece && (!cut_off[d].piece || now - cut_off[d].since > now - cut_off[oldest].since)) oldest = d;
+        if (d == COUNT(cut_off)) { d = oldest; cut_off[d].piece = piece; cut_off[d].since = now; }
+        if (part_of(piece, PART_LIFTED)) cut_off[d].since = now;
+        if (pull.piece || now - cut_off[d].since > ARROW_TIME) continue;
+        box = box_of(piece);
+        for (k = 0; k < 3; k++) far_off += powf((box[k] + box[k + 3]) / 2 - eyes[k], 2);
+        far_off = piece == pull.last ? 0 : sqrtf(far_off);      /* the one he pulled goes first */
+        if (far_off < nearest) { nearest = far_off; shown = piece; }
+    }
+    if (mega->version < 4) return;
+    if (shown) {
+        box = box_of(shown);
+        for (k = 0; k < 3; k++) middle[k] = (box[k] + box[k + 3]) / 2;
+        middle[1] = box[4];             /* its top */
+    }
+    if (shown && aim_arrow(middle, &x, &y, &turn)) mega->show_arrow(x, y, turn, 0.07f);
+    else mega->show_arrow(0, 0, 0, 0);
+}
+
+static void stop_pulling(void)
+{
+    pull.piece = pull.last = NULL;
+    memset(cut_off, 0, sizeof cut_off);
+    if (mega->version >= 4) mega->show_arrow(0, 0, 0, 0);
 }
 
 static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *player, void *unused, float seconds)
@@ -3833,6 +4013,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     run_trip(player);
     watch_galaxies(player, seconds);
     lift_pieces();
+    pull_pieces(player);
     watch_game(player, before);
 }
 
@@ -4510,6 +4691,8 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
     if (!connect_menu()) mega->log("Free Mode may stay locked until a menu is opened and closed");
     if (!connect_light()) mega->log("planets stay dark when their star is gone");
     real_travel_step = (void (__thiscall *)(BYTE *, float))AT(UPDATE_SCENE);
+    find_cars = (void (__thiscall *)(BYTE *, void *, void *, void *, int, unsigned, int))AT(FIND_CARS);
+    if (!change_call(FINDS_CARS, FIND_CARS, my_find_cars)) mega->log("building pieces can't be pulled");
     if (!change_call(TRAVEL_STEP, UPDATE_SCENE, my_travel_step)) mega->log("a trip that never ends can still hang the game");
     if (!connect_blast()) mega->log("multishot doesn't work for the blasts");
     if (!connect_beams()) mega->log("multishot doesn't work for heat vision");
