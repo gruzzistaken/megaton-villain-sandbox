@@ -422,7 +422,7 @@ static int wave_at_once(int n) { return (n <= LAST_WAVE ? smaller(1 + (n + 1) / 
 static float wave_speed(int n) { return (float)(n <= LAST_WAVE ? smaller(110 + 30 * n, 360) : smaller(360 + 10 * (n - LAST_WAVE), 500)); }       /* m/s, of those that ram him */
 /* How many times as much their hits take. */
 static float wave_harder(int n) { return n <= 1 ? 1 : n <= LAST_WAVE ? 1 + 0.05f * (n - 1) : fminf(1.95f * powf(1.1f, (float)(n - LAST_WAVE)), 10); }
-static const int boss_kinds[] = {17, 14, 10};       /* in enemies[], see run_hunter */
+static const int boss_kinds[] = {6, 17, 14, 10};       /* in enemies[], see run_hunter */
 static int wave_bonus(int n) { return 100 + 100 * n; }
 /* The harder wave you can pick in the shop: half as many enemies more, hits that hurt more, and twice the points. */
 #define RISK_MORE        3 / 2
@@ -6592,6 +6592,7 @@ static void forget_smoke(void)
     stop_wind();
 }
 
+static int worm_did_it(const float *at);
 /* Gives back 1 when it's new. */
 static int note_hit_on(const float *at, float radius, float hole, unsigned building)
 {
@@ -6607,7 +6608,7 @@ static int note_hit_on(const float *at, float radius, float hole, unsigned build
     hits[hit_count].building = building;
     hits[hit_count].wait = smoke_delay;
     hits[hit_count++].hole = hole;
-    earn(HIT_BUILDING);
+    if (!worm_did_it(at)) earn(HIT_BUILDING);
     return 1;
 }
 static void note_hit(const float *at, float radius, float hole) { note_hit_on(at, radius, hole, 0); }
@@ -7207,9 +7208,20 @@ static char __attribute__((fastcall, force_align_arg_pointer)) my_ufo_states(BYT
 #define SLAM_FALLS       500.0f         /* m/s */
 #define SLAM_WIDE        150.0f
 #define SLAM_HURTS       30.0f
+#define WORM_DEEP        70.0f          /* a Drill: a sand worm. Under the ground it comes after him, this deep */
+#define WORM_THICK       18.0f          /* m, from the middle of its head. The game says less */
+#define WORM_STARTS      1100.0f        /* m from him */
+#define WORM_SPEED       330.0f         /* m/s */
+#define WORM_NEAR        260.0f         /* over the ground, from where it jumps */
+#define WORM_RESTS       2.0f           /* s under the ground, at least */
+#define WORM_WARNS       0.9f           /* s, the ground shakes where it will come out */
+#define WORM_PULL        75.0f          /* m/s each second, all that moves it in the air */
+#define WORM_HIGHEST     1400.0f        /* m, as high as it can jump */
+#define WORM_ACROSS      320.0f         /* m/s */
+#define WORM_HURTS       30.0f
 #define RAM_PUSH         5.0f           /* the game's own megaton pushes you as hard */
 #define SMASH_SPEED      200.0f         /* m/s. When you fly at least this fast, you go through them */
-enum { RAMS, WALKS, SHOOTS, SPINS, PULLS, BLINKS, CHARGES, BEAMS, SLAMS };      /* the last three are bosses */
+enum { RAMS, WALKS, SHOOTS, SPINS, PULLS, BLINKS, CHARGES, BEAMS, SLAMS, BURROWS };      /* the last four are bosses */
 static int job_of(int kind)
 {
     switch (kind) {
@@ -7221,10 +7233,11 @@ static int job_of(int kind)
     case 17: return CHARGES;
     case 14: return BEAMS;
     case 10: return SLAMS;
+    case 6: return BURROWS;
     }
     return RAMS;
 }
-static struct { BYTE *ufo; int kind, job, boss, soft; float rest; int laser, shoots, burst, chases, on, steered, pulled, dazed; float age, leaves, place[3], speed[3], half, time, end[3], burnt, turn[4], hit_at; int faces, tough, lives, struck, doses; float poison; BYTE *dot; } hunters[16];
+static struct { BYTE *ufo; int kind, job, boss, soft, jumped; float rest; int laser, shoots, burst, chases, on, steered, pulled, dazed; float age, leaves, place[3], speed[3], half, time, end[3], burnt, turn[4], hit_at; int faces, tough, lives, struck, doses; float poison, out[3]; BYTE *dot; } hunters[16];
 static struct { float place[3], speed[3], left; } bolts[48];
 static struct { BYTE *was[64]; int count, kind; float left; } spawned = {.kind = -1};
 
@@ -7616,6 +7629,7 @@ static void __attribute__((thiscall, force_align_arg_pointer)) my_kill(BYTE *ufo
 }
 
 /* A boss has no red dots, or hides them, and the game thinks nothing of a shot anywhere else. So the mod counts those itself. */
+static int worm_body(BYTE *ufo, BYTE ***pieces);
 static void hit_boss(int i, int many)
 {
     BYTE *dots[16];
@@ -7671,6 +7685,11 @@ static void shot_landed(BYTE *shot)
         for (in = in_there = 1, k = 0; k < 3; k++) {
             if (at[k] < box[k] - BOSS_NEAR || at[k] > box[k + 3] + BOSS_NEAR) in = 0;
             if (there[k] < box[k] - BOSS_NEAR || there[k] > box[k + 3] + BOSS_NEAR) in_there = 0;
+        }
+        if (!in && !in_there && hunters[i].job == BURROWS) {        /* its body counts too */
+            BYTE **body;
+            int n = worm_body(hunters[i].ufo, &body), b;
+            for (b = 0; b < n && !in; b++) if (body[b]) for (box = box_of(body[b]), in = 1, k = 0; k < 3; k++) if (at[k] < box[k] - BOSS_NEAR || at[k] > box[k + 3] + BOSS_NEAR) in = 0;
         }
         if (in || in_there) { hit_boss(i, *(int *)(shot + SHOT_KIND) == 1 ? 3 : soft_blast() ? soft_hit(i) : 1); return; }
     }
@@ -7933,6 +7952,109 @@ static float run_slam(BYTE *player, int i, const float *place, float *way, float
     return 0;
 }
 
+/* A Drill's body follows its head by itself, that's a part of the game's own. */
+#define WORM_TABLE       0xa03204       /* CUfoDrill */
+#define WORM_BODY        0x14           /* in it: the pieces, and how many */
+static int worm_body(BYTE *ufo, BYTE ***pieces)
+{
+    BYTE **parts = *(BYTE ***)(ufo + 0x20);
+    unsigned i, count = *(unsigned *)(ufo + 0x24), n;
+    for (i = 0; parts && count <= 64 && i < count; i++) if (parts[i] && *(BYTE **)parts[i] == AT(WORM_TABLE)) {
+        *pieces = *(BYTE ***)(parts[i] + WORM_BODY);
+        n = *(unsigned *)(parts[i] + WORM_BODY + 4);
+        return *pieces && n <= 64 ? n : 0;
+    }
+    return 0;
+}
+
+/* How fast it has to jump to go through him, with nothing but its weight after that. It aims at where he will be, but not all of the way. */
+static void aim_jump(const float *place, const float *at, const float *his_speed, float *speed)
+{
+    float up = fminf(fmaxf(at[1] - place[1], 60), WORM_HIGHEST), time, side;
+    speed[1] = sqrtf(2 * WORM_PULL * (up + 25));
+    time = (speed[1] - sqrtf(speed[1] * speed[1] - 2 * WORM_PULL * up)) / WORM_PULL;
+    speed[0] = (at[0] + his_speed[0] * time * BOLT_LEADS - place[0]) / time;
+    speed[2] = (at[2] + his_speed[2] * time * BOLT_LEADS - place[2]) / time;
+    side = sqrtf(speed[0] * speed[0] + speed[2] * speed[2]);
+    if (side > WORM_ACROSS) { speed[0] *= WORM_ACROSS / side; speed[2] *= WORM_ACROSS / side; }
+}
+
+/* What it breaks where it comes out or goes in isn't his work. */
+static int worm_did_it(const float *at)
+{
+    int i;
+    for (i = 0; i < COUNT(hunters); i++) if (hunters[i].ufo && hunters[i].job == BURROWS && hunters[i].steered && hunters[i].time < 1.5f && hunters[i].burst != 1 && apart(hunters[i].out, at) < 90) return 1;
+    return 0;
+}
+
+/* burst: 0 under the ground, 1 about to jump, 2 in the air */
+static void run_worm(BYTE *player, int i, float *place, const float *his_speed, float seconds)
+{
+    static const float nose[3] = {0, 1, 0};
+    const float *at = (float *)(player + 0x194);
+    float *speed = hunters[i].speed, high = do_height(place), was, way[3], want[3], away, fast = WORM_SPEED, top[3];
+    int k;
+    hunters[i].half = fmaxf(hunters[i].half, WORM_THICK);
+    if (!hunters[i].steered) {              /* the game puts it kilometres away in the air. It's under the ground from the start */
+        float turn = rand() % 628 * 0.01f;
+        place[0] = at[0] + cosf(turn) * WORM_STARTS;
+        place[1] = at[1];
+        place[2] = at[2] + sinf(turn) * WORM_STARTS;
+        place[1] -= do_height(place) + WORM_DEEP + hunters[i].half;
+        high = -(WORM_DEEP + hunters[i].half);
+        mega->log("the worm %p starts under the ground, %.0f m thick", hunters[i].ufo, hunters[i].half * 2);
+    }
+    was = hunters[i].time;
+    hunters[i].time += seconds;
+    memcpy(top, place, 12);
+    top[1] -= high;                         /* on the ground above it */
+    for (k = 0; k < 3; k++) way[k] = at[k] - place[k];
+    away = sqrtf(way[0] * way[0] + way[2] * way[2]);
+    if (hunters[i].burst == 2) {
+        speed[1] -= WORM_PULL * seconds;
+        if (high < 0 && speed[1] < 0) {
+            hunters[i].burst = 0;
+            hunters[i].time = 0;
+            memcpy(hunters[i].out, place, 12);
+            land_hard(player, hunters[i].ufo, place, fmaxf(hunters[i].half, 25), sqrtf(dot(speed, speed)));
+            mega->log("the worm %p goes into the ground at %.0f m/s, %.0f m from him", hunters[i].ufo, sqrtf(dot(speed, speed)), away);
+        }
+    } else {
+        if (rogue.on && away < FIELD_REACH) fast *= gives(BUY_SLOW) / 100.0f;
+        if (hunters[i].leaves || health.beaten > 0) fast = 0;
+        want[0] = away > 1 ? way[0] / away * fminf(fast, away * 2) : 0;
+        want[2] = away > 1 ? way[2] / away * fminf(fast, away * 2) : 0;
+        if (hunters[i].jumped && hunters[i].time < WORM_RESTS && fast > 0) {       /* on the way it went in, or it would come straight up under him */
+            float side = sqrtf(speed[0] * speed[0] + speed[2] * speed[2]);
+            if (side < 5) { want[0] = fast; want[2] = 0; }
+            else { want[0] = speed[0] / side * fast; want[2] = speed[2] / side * fast; }
+        }
+        want[1] = fminf(fmaxf((-(WORM_DEEP + hunters[i].half) * (hunters[i].leaves ? 6 : 1) - high) * 2, -200), 200);
+        if (hunters[i].burst == 1) want[0] = want[2] = 0;
+        for (k = 0; k < 3; k++) speed[k] += (want[k] - speed[k]) * (1 - expf(-3 * seconds));
+        if (high < 0 && high > -400 && (int)(hunters[i].time * 5) != (int)(was * 5)) do_play(DUST_FLIES, top, hunters[i].burst ? 0.5f : 0.25f, 0, 0);       /* you can see where it is */
+        if (!hunters[i].leaves && !(health.beaten > 0)) {
+            if (hunters[i].burst == 0 && hunters[i].time > WORM_RESTS && away < WORM_NEAR && high < 0) {
+                hunters[i].burst = 1;
+                hunters[i].time = 0;
+                shake_view(player, SHAKE_MOST / 3);
+                mega->log("the worm %p is about to jump, %.0f m from him", hunters[i].ufo, away);
+            } else if (hunters[i].burst == 1 && hunters[i].time > WORM_WARNS) {
+                hunters[i].burst = 2;
+                hunters[i].jumped = 1;
+                hunters[i].time = 0;
+                memcpy(hunters[i].out, top, 12);
+                aim_jump(place, at, his_speed, speed);
+                land_hard(player, hunters[i].ufo, top, fmaxf(hunters[i].half, 25), sqrtf(dot(speed, speed)));
+                mega->log("the worm %p jumps at %.0f m/s, he is %.0f m up and %.0f m away", hunters[i].ufo, sqrtf(dot(speed, speed)), at[1] - top[1], away);
+            }
+        }
+    }
+    for (k = 0; k < 3; k++) place[k] += speed[k] * seconds;
+    memcpy(way, speed, 12);
+    if (make_unit(way)) { turn_between(nose, way, hunters[i].turn); hunters[i].faces = 1; }
+}
+
 /* It's gone without being beaten, so another one comes. */
 static void comes_again(int i)
 {
@@ -7988,7 +8110,7 @@ static int run_hunter(BYTE *player, int i, float fast, const float *his_speed, f
             snprintf(text, sizeof text, "The %s rammed you!", enemies[hunters[i].kind].name);
             hunters[i].rest = BOSS_RESTS;
             if (fast >= SMASH_SPEED) do_kill(ufo, place);
-            knock(player, place, RAM_PUSH, job == CHARGES ? 30 : 15, text);
+            knock(player, place, RAM_PUSH, job == CHARGES ? 30 : job == BURROWS ? WORM_HURTS : 15, text);
             return 1;
         }
     } else if (!hunters[i].laser && !hunters[i].leaves && away < half + 6 && (!keeps || job == PULLS || fast >= SMASH_SPEED)) {
@@ -7997,6 +8119,16 @@ static int run_hunter(BYTE *player, int i, float fast, const float *his_speed, f
         do_play(BUILDING_BLAST, place, 5, 0, 0);
         do_kill(ufo, place);
         return 0;
+    }
+    if (job == BURROWS) {
+        static const float down[4] = {0, 0, 0, 1};
+        run_worm(player, i, place, his_speed, seconds);
+        memcpy(ufo + UFO_PLACE, place, 12);
+        for (k = 0; k < 3; k++) ((float *)(ufo + UFO_SPEED))[k] = hunters[i].speed[k] * seconds;
+        memcpy(hunters[i].place, place, 12);
+        hunters[i].steered = 1;
+        do_move(ufo, place, hunters[i].faces ? hunters[i].turn : down);
+        return 1;
     }
     want = fmaxf(wave_speed(waves.number), fminf(away / 3, 1500));
     if (hunters[i].shoots) want = away > BOLT_FAR ? want : away < BOLT_NEAR ? -BOLT_BACKS : 0;
@@ -8892,6 +9024,13 @@ static void draw_lasers(BYTE *player)
             do_shine(place_of(hunters[i].ufo), green, 0.5f + 0.2f * sinf(hunters[i].poison * 9));
         }
         if ((hunters[i].shoots || hunters[i].job == BLINKS) && lit > 0) do_shine(place_of(hunters[i].ufo), glow, 0.9f * fminf(lit, 1));
+        if (hunters[i].job == BURROWS && hunters[i].burst == 1) {       /* there it comes out */
+            static const float amber[4] = {1, 0.5f, 0.1f, 1};
+            float top[3];
+            memcpy(top, place_of(hunters[i].ufo), 12);
+            top[1] += 8 - do_height(top);
+            do_shine(top, amber, hunters[i].time / WORM_WARNS);
+        }
         if (hunters[i].job == SPINS) draw_spin(player, i);
         if (hunters[i].job == PULLS && hunters[i].time > MAGNET_RESTS && !hunters[i].burst) {
             static const float blue[4] = {0.15f, 0.4f, 1, 1};
