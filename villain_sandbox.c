@@ -6637,6 +6637,186 @@ static void fly_through(const float *at, float seconds)
     }
 }
 
+/* ---- what a heavy thing does where it lands: the view shakes, earth flies up, and there's a crater */
+#define VIEW_SHAKES      0xf2c          /* CPlayer: two of these, for up and sideways. How far, then two for how it moves, and at +0x14 whether it does */
+#define VIEW_SHAKES_TOO  0xf60
+#define SHAKE_MOST       0.09f          /* the game's own strongest is about 0.02 to 0.04 */
+#define EARTH_FLIES      "explosion_terrain"    /* with a yellow light, so only one */
+#define DUST_FLIES       "debris_expansive"     /* a dark cloud, about 100 m for each size of 1 */
+#define PITS             8
+#define PIT_ROUND        56
+#define PIT_RINGS        9
+#define PIT_FLATTENS     0.05f          /* s between the places where it flattens what stands there */
+#define PIT_GROWS        0.45f          /* s */
+#define PIT_LASTS        90.0f          /* s, then it sinks away in PIT_SINKS */
+#define PIT_SINKS        4.0f
+#define PIT_LEAST        12.0f          /* m */
+#define PIT_HIGH         0.13f          /* of how wide it is, and at most PIT_HIGHEST */
+#define PIT_HIGHEST      50.0f          /* m */
+static struct { BYTE *object; float at[3], seconds, wide, wait; int flat, all; } pits[PITS];
+static BYTE *pits_scene, *pit_look;
+#define NEXT_CHILD       0x184
+#define FIRST_CHILD      0x180
+#define HEIGHT_AT        0x464fc0       /* cdecl(place): meters above the ground */
+static float game_height(const float *at) { return ((float (__cdecl *)(const float *))AT(HEIGHT_AT))(at); }
+static float (*do_height)(const float *) = game_height;
+
+static void shake_view(BYTE *player, float far_)
+{
+    static const int two[2] = {VIEW_SHAKES, VIEW_SHAKES_TOO};
+    int i;
+    if (!player || !(far_ > 0.001f)) return;
+    if (GLOBAL(BYTE *, GAME)[0x1880]) far_ *= 0.25f;         /* it makes you sick in VR */
+    far_ = fminf(far_, SHAKE_MOST);
+    for (i = 0; i < 2; i++) {
+        float *v = (float *)(player + two[i]);
+        v[0] = fmaxf(v[0], far_);
+        v[1] = v[0] * v[0] * 0.04f;
+        v[2] = fmaxf(v[2], v[0] * 0.1f);
+        ((BYTE *)v)[0x14] = 1;
+    }
+}
+/* How much of it he feels: bigger, faster and closer is more. */
+static float shake_of(float wide, float fast, float away) { return SHAKE_MOST * sqrtf(fminf(wide / 300, 1)) * fminf(fast / 70, 1) / (1 + away / (wide * 4 + 100)); }
+
+/* A wall of earth around a flat middle, 1 wide and 1 high, with lumps. The ground can't have a real hole in the middle of a city. */
+static int make_pit(Heap *heap, float wide)
+{
+    static const float out[PIT_RINGS] = {0, 0.35f, 0.6f, 0.75f, 0.86f, 0.95f, 1.06f, 1.22f, 1.45f}, high[PIT_RINGS] = {0.03f, 0.04f, 0.16f, 0.5f, 0.92f, 1, 0.62f, 0.22f, -0.12f};
+    static float at[PIT_RINGS][PIT_ROUND][3];
+    float lump[PIT_ROUND];
+    int i, j, k, n;
+    for (i = 0; i < PIT_ROUND; i++) lump[i] = chance(0.55f, 1.35f);
+    for (j = 0; j < PIT_RINGS; j++) for (i = 0; i < PIT_ROUND; i++) {
+        float turn = (i + chance(-0.3f, 0.3f) * (j > 1)) * 6.2831853f / PIT_ROUND, o = out[j] * (j > 1 ? chance(0.95f, 1.05f) * (0.9f + 0.1f * lump[i]) : 1);
+        at[j][i][0] = cosf(turn) * o;
+        at[j][i][2] = sinf(turn) * o;
+        at[j][i][1] = high[j] * (j > 1 && j < PIT_RINGS - 1 ? (lump[i] + lump[(i + 1) % PIT_ROUND]) / 2 * chance(0.85f, 1.15f) : 1);
+    }
+    for (j = 0; j + 1 < PIT_RINGS; j++) for (i = 0; i < PIT_ROUND; i++) {
+        const float *q[4] = {at[j][i], at[j][(i + 1) % PIT_ROUND], at[j + 1][(i + 1) % PIT_ROUND], at[j + 1][i]};
+        static const int side[2][3] = {{0, 1, 2}, {0, 2, 3}};
+        for (n = j ? 0 : 1; n < 2; n++) {
+            Corner c[3];
+            float a[3], b[3], face[3];
+            memset(c, 0, sizeof c);
+            for (k = 0; k < 3; k++) { a[k] = q[side[n][1]][k] - q[side[n][0]][k]; b[k] = q[side[n][2]][k] - q[side[n][0]][k]; }
+            a[1] *= PIT_HIGH; b[1] *= PIT_HIGH;
+            cross(face, a, b);
+            if (!make_unit(face)) continue;
+            if (face[1] < 0) for (k = 0; k < 3; k++) face[k] = -face[k];
+            for (k = 0; k < 3; k++) {
+                memcpy(c[k].at, q[side[n][k]], 12);
+                memcpy(c[k].face, face, 12);
+                c[k].uv[0] = c[k].at[0] * wide / 40; c[k].uv[1] = c[k].at[2] * wide / 40;
+            }
+            if (!put_triangle(heap, &c[0], &c[1], &c[2]) || !put_triangle(heap, &c[0], &c[2], &c[1])) return 0;      /* seen from both sides */
+        }
+    }
+    return 1;
+}
+static BYTE *new_pit(BYTE *like, float wide)
+{
+    static BYTE __attribute__((aligned(16))) step[0x1000];
+    BYTE *model = NULL, *object = NULL;
+    Heap heap = {0};
+    float middle[3];
+    if (!pit_look && (pit_look = copy_look("rocks", "VillainPit"))) colour_look(pit_look, 0.85f, 0.68f, 0.54f, 1);
+    if (!pit_look || !like || !make_pit(&heap, wide)) { drop_heap(&heap); return NULL; }
+    step_in(step, pits_scene);
+    ((BYTE **(__thiscall *)(BYTE **, const char *))AT(0x464cc0))(&model, (const char *)AT(0xa5c66b));
+    if (model) { weld(&heap); add_to_model(&model, &heap, pit_look, like, 0, NULL); }
+    drop_heap(&heap);
+    if (model && model_size(model, middle)) { finish_shape(&model, 0); object = new_object(&model); }
+    if (model) drop_model(&model);
+    step_out(step);
+    return object;
+}
+static BYTE *(*do_new_pit)(BYTE *, float) = new_pit;
+
+static void drop_pit(int i, int there)
+{
+    static BYTE __attribute__((aligned(16))) step[0x1000];
+    if (there && pits[i].object) { step_in(step, pits_scene); remove_piece(pits_scene, pits[i].object); step_out(step); }
+    pits[i].object = NULL;
+}
+
+/* A model that hangs somewhere on this object: the crater is made the way that one is. */
+static BYTE *some_model(BYTE *object, int deep)
+{
+    BYTE *model = *(BYTE **)(object + 0x110), *child;
+    int many = 0;
+    if (model && *(float **)(model + 0x1c) && *(unsigned *)(model + 0x20)) return model;
+    for (child = *(BYTE **)(object + FIRST_CHILD); child && deep < 6 && many++ < 100; child = *(BYTE **)(child + NEXT_CHILD)) if ((model = some_model(child, deep + 1))) return model;
+    return NULL;
+}
+
+/* Something so many metres wide (from its middle) comes down here. */
+static void land_hard(BYTE *player, BYTE *object, const float *where, float wide, float fast)
+{
+    float at[3] = {where[0], where[1] - do_height(where), where[2]}, spot[3], start = chance(0, 6.28f);
+    int i, k, n = 0;
+    if (!player) return;
+    shake_view(player, shake_of(wide, fast, apart((float *)(player + 0x194), at)));
+    do_play(EARTH_FLIES, at, fminf(fmaxf(wide / 150, 0.2f), 1.5f), 0, 0);
+    do_play(DUST_FLIES, at, fminf(fmaxf(wide / 100, 0.15f), 3), 0, 0);
+    if (wide < PIT_LEAST) return;
+    n = wide > 200 ? 12 : 7;
+    for (i = 0; i < n; i++) {
+        float turn = start + i * 6.2831853f / n;
+        spot[0] = at[0] + cosf(turn) * wide; spot[1] = at[1]; spot[2] = at[2] + sinf(turn) * wide;
+        do_play(DUST_FLIES, spot, fminf(fmaxf(wide / 100, 0.15f), 5), 0, 0);
+    }
+    n = 0;
+    if (pits_scene != *(BYTE **)(player + 0x610)) { for (i = 0; i < PITS; i++) pits[i].object = NULL; pits_scene = *(BYTE **)(player + 0x610); }
+    for (i = 0; i < PITS; i++) {
+        if (!pits[i].object) { n = i; break; }
+        if (pits[i].seconds > pits[n].seconds) n = i;
+    }
+    drop_pit(n, 1);
+    if (!(pits[n].object = do_new_pit(object ? some_model(object, 0) : NULL, wide))) { mega->log("no crater"); return; }
+    mega->log("a crater of %.0f m at %.0f %.0f %.0f", wide * 2, at[0], at[1], at[2]);
+    for (k = 0; k < 3; k++) pits[n].at[k] = at[k];
+    pits[n].seconds = pits[n].wait = 0;
+    pits[n].flat = 0;
+    pits[n].all = (int)fminf(wide * wide / 1400 + 1, 70);
+    pits[n].wide = wide;
+}
+
+static void run_pits(BYTE *player, float seconds)
+{
+    List *pieces = NULL;
+    unsigned j;
+    int i;
+    for (i = 0; i < PITS; i++) {
+        float __attribute__((aligned(16))) m[16] = {0};
+        float grown, high;
+        if (!pits[i].object) continue;
+        if (*(BYTE **)(player + 0x610) != pits_scene) { pits[i].object = NULL; continue; }
+        if (!pieces) pieces = objects(pits_scene, TYPE_PIECE);
+        for (j = 0; pieces && j < pieces->count && pieces->items[j] != pits[i].object; j++) {}
+        pits[i].seconds += seconds;
+        if (!pieces || j == pieces->count) { if (pits[i].seconds > 0.3f) pits[i].object = NULL; continue; }     /* a new one is only listed in the next frame */
+        if (pits[i].seconds > PIT_LASTS + PIT_SINKS) { drop_pit(i, 1); pieces = NULL; continue; }
+        if (pits[i].flat < pits[i].all && (pits[i].wait -= seconds) <= 0) {        /* from the middle out */
+            float turn = pits[i].flat * 2.399963f, out = sqrtf((pits[i].flat + 0.5f) / pits[i].all) * pits[i].wide;
+            float ball[4] = {pits[i].at[0] + cosf(turn) * out, pits[i].at[1] + 15, pits[i].at[2] + sinf(turn) * out, fminf(fmaxf(pits[i].wide * 0.6f, 14), 45)};
+            pits[i].flat++;
+            pits[i].wait = PIT_FLATTENS;
+            quiet++;
+            do_crash(ball, NULL, 0.7f);
+            quiet--;
+        }
+        grown = fminf(pits[i].seconds / PIT_GROWS, 1);
+        grown = 1 - (1 - grown) * (1 - grown);
+        high = grown * fminf(1, (PIT_LASTS + PIT_SINKS - pits[i].seconds) / PIT_SINKS);
+        m[0] = m[10] = pits[i].wide * (0.4f + 0.6f * grown);
+        m[5] = fmaxf(fminf(pits[i].wide * PIT_HIGH, PIT_HIGHEST) * high, 0.01f);
+        m[12] = pits[i].at[0]; m[13] = pits[i].at[1]; m[14] = pits[i].at[2]; m[15] = 1;
+        do_place_prop(pits[i].object, m);
+    }
+}
+
 /* ---- enemies that fall out of the sky. The game has a state for dying enemies, where they drift for 1.5 s and then blow up,
  * wherever they are. Some even do that at once. One that dies high up now falls, and blows up where it hits the ground or a building. */
 #define UFO_STATES_SLOT  0xa0a19c       /* CUfo's states: thiscall(ufo + 0x190, what, state, 2 more). 1 when it handled it */
@@ -6649,7 +6829,6 @@ static void fly_through(const float *at, float seconds)
 #define UFO_SPEED        0x5dc          /* a frame */
 #define UFO_PUSH         0x5e8          /* what comes on top each frame */
 #define UFO_SPIN         0x5f4          /* a turn each frame, 4 numbers */
-#define HEIGHT_AT        0x464fc0       /* cdecl(place): meters above the ground */
 #define MOVE_OBJECT      0x47ee20       /* thiscall(object, place, turn) */
 #define TURN_OF          0x4816b0       /* thiscall(object): its turn, 4 numbers */
 #define FALL_FROM        20.0f          /* m from its underside to the ground; lower ones die like before */
@@ -6662,7 +6841,6 @@ static void fly_through(const float *at, float seconds)
 typedef char (__thiscall *StatesFn)(BYTE *, int, int, void *, void *);
 static StatesFn real_ufo_states;
 static struct { BYTE *ufo; float speed[3], half, seconds, fire; int big; DWORD seen; } falling[24];
-static float game_height(const float *at) { return ((float (__cdecl *)(const float *))AT(HEIGHT_AT))(at); }
 static void game_move(BYTE *object, const float *at, const float *spin)
 {
     const float *q = ((const float *(__thiscall *)(BYTE *))AT(TURN_OF))(object);
@@ -6673,7 +6851,6 @@ static void game_move(BYTE *object, const float *at, const float *spin)
         spin[3] * q[3] - spin[0] * q[0] - spin[1] * q[1] - spin[2] * q[2]};
     ((void (__thiscall *)(BYTE *, const float *, const float *))AT(MOVE_OBJECT))(object, at, turn);
 }
-static float (*do_height)(const float *) = game_height;
 static void (*do_move)(BYTE *, const float *, const float *) = game_move;
 
 static void start_fall(BYTE *ufo)
@@ -6753,6 +6930,7 @@ static char fall_down(unsigned i, int state, void *more, void *most)
         do_crash(ball, inside, 0.7f);
         quiet--;
         do_play(BUILDING_BLAST, ball, fminf(fmaxf(falling[i].half / 5, 4), 10), 0, 0);
+        if (end[4] == 'g') land_hard(GLOBAL(BYTE *, PLAYER), ufo, at, falling[i].half * 1.1f, fast);
     }
     falling[i].ufo = NULL;
     return answer;
@@ -7127,8 +7305,6 @@ static void connect_attacks(void)
 #define DOT_YELLOW       0x18           /* two bytes: these need more than an ordinary shot */
 #define DOT_LEFT         0x20
 #define DOT_FULL         0x24
-#define FIRST_CHILD      0x180
-#define NEXT_CHILD       0x184
 #define WALKER_LIVES     6              /* hits */
 #define TURNS_TO_YOU     5.0f
 static int find_dots(BYTE *object, BYTE **out, int room, int n, int deep)
@@ -7576,14 +7752,15 @@ static void __attribute__((thiscall, force_align_arg_pointer)) my_move_object(BY
 #define HALVES_TURN      1.2f           /* radians/s at most */
 #define HALVES_LIGHT     30.0f          /* m from its middle. Bigger ones turn slower */
 #define HALVES_FLASH     "planetary_explosion"  /* a glow that gets brighter for 6 s, then a flash */
-#define HALVES_DUST      "debris_expansive"     /* a dark cloud, about 100 m for each size of 1 */
 #define HALVES_LIE       6.0f           /* s, that a huge one lies on the ground before it blows up */
 #define HALVES_CRUSH     0.25f          /* s, between the places it crushes */
+#define HALVES_PIT       1.05f          /* of its size: the crater of a huge one, or it would hide it */
+#define HALVES_DIG       0.09f          /* of its size, how deep a huge one goes into the ground */
 #define HALVES_WAIT      0.35f          /* s, before they really fall */
 typedef struct { BYTE *object; float m[16]; } HalfPart;
 typedef struct { HalfPart part[HALF_PARTS]; int parts; float middle[3], move[3], speed[3], half, seconds, fire;
     float way[3], turn[16], swing[3];       /* out of the side where it was cut, how it's turned, and how fast it turns around what */
-    float point[HALVES_POINTS][3], reach, mass, landed, crush; int points; } EnemyHalf;       /* the points are from its middle, before it turned */
+    float point[HALVES_POINTS][3], reach, mass, landed, crush, dug; int points; } EnemyHalf;       /* the points are from its middle, before it turned */
 static EnemyHalf halves[12];
 static BYTE *halves_scene, *hot_look;
 static struct { BYTE *ufo, *killed; float first[3], last[3], wide, waits; int letting; } slice;
@@ -7915,14 +8092,18 @@ static void bump_halves(void)
         for (k = 0; k < 3; k++) push[k] = -push[k];
         push_half(a, spot[0], push);
         if (into > 3 && (int)(a->seconds * 4) != (int)(a->seconds * 4 - 0.1f)) mega->log("two halves bump into each other at %.0f m/s, %.1f m deep", into, deep);
+        if (into > 8 && a->reach > HALVES_HUGE && b->reach > HALVES_HUGE && GLOBAL(BYTE *, PLAYER)) {
+            float at[3] = {a->middle[0] + a->move[0], a->middle[1] + a->move[1], a->middle[2] + a->move[2]};
+            shake_view(GLOBAL(BYTE *, PLAYER), 0.7f * shake_of(a->reach * 0.5f, into * 2, apart((float *)(GLOBAL(BYTE *, PLAYER) + 0x194), at)));
+        }
     }
 }
 
 /* A huge one comes down on the ground and lies there for a while, on the buildings, before it blows up. Leaves 1 when that's over. */
-static int lie_down(EnemyHalf *h, const float *at, float seconds)
+static int lie_down(BYTE *player, EnemyHalf *h, const float *at, float seconds)
 {
     static const float up[3] = {0, 1, 0};
-    float ground = -do_height(at), least = 1e30f, place[HALVES_POINTS][3], spot[3] = {0}, turn[3], slip[3], push[3], hit, into, slide;
+    float ground = -do_height(at) - h->dug, least = 1e30f, place[HALVES_POINTS][3], spot[3] = {0}, turn[3], slip[3], push[3], hit, into, slide;
     int i, k, many = 0, low[HALVES_POINTS], lows = 0;
     for (i = 0; i < HALVES_POINTS; i++) { turned(h, h->point[i], place[i]); least = fminf(least, place[i][1]); }
     if (least < ground) {
@@ -7935,9 +8116,11 @@ static int lie_down(EnemyHalf *h, const float *at, float seconds)
         if (!(h->landed > 0)) { h->landed = 0.01f; h->crush = 0;
             mega->log("half an enemy comes down after %.1f s, at %.0f m/s, and lies there", h->seconds, into);
             for (k = 0; k < 3; k++) push[k] = at[k] + spot[k];
-            do_play(HALVES_DUST, push, fminf(h->reach / 400, 3), 0, 0);
             for (i = 0; i < COUNT(halves) && (&halves[i] == h || !halves[i].parts || !(halves[i].landed > 0)); i++) {}
-            if (i == COUNT(halves)) do_play(HALVES_FLASH, at, 1, 0, 0);        /* one for both */
+            if (i == COUNT(halves)) {                       /* one for both */
+                do_play(HALVES_FLASH, at, 1, 0, 0);
+                land_hard(player, h->part[0].object, push, h->reach * HALVES_PIT, into);
+            }
         }
         if (into > 0) {
             hit = into * 1.05f / spot_gives(h, spot, up);
@@ -7952,9 +8135,12 @@ static int lie_down(EnemyHalf *h, const float *at, float seconds)
     if (!(h->landed > 0)) return 0;
     h->landed += seconds;
     h->crush -= seconds;
+    h->dug += (h->reach * HALVES_DIG - h->dug) * (1 - expf(-3 * seconds));
+    ground = -do_height(at);
     if (h->crush <= 0) {                    /* what's under it breaks, one place after the other */
         for (i = 0; i < HALVES_POINTS; i++) if (place[i][1] < ground + h->reach * 0.15f) low[lows++] = i;
-        h->crush = HALVES_CRUSH;
+        h->crush = h->landed < 1 ? HALVES_CRUSH / 3 : HALVES_CRUSH;
+        shake_view(player, 0.2f * shake_of(h->reach * 0.5f, 70, apart((float *)(player + 0x194), at)));
         if (lows) {
             const float *p = place[low[rand() % lows]];
             float ball[4] = {at[0] + p[0] * chance(0.3f, 1), at[1] + ground + 15, at[2] + p[2] * chance(0.3f, 1), 45};
@@ -7973,7 +8159,8 @@ static int lie_down(EnemyHalf *h, const float *at, float seconds)
         for (k = 0; k < 3; k++) ball[k] = at[k] + p[k] * out;
         do_play(BUILDING_BLAST, ball, 10, 0, 0);
     }
-    do_play(HALVES_DUST, at, fminf(h->reach / 200, 5), 0, 0);
+    do_play(DUST_FLIES, at, fminf(h->reach / 200, 5), 0, 0);
+    shake_view(player, shake_of(h->reach * 0.5f, 70, apart((float *)(player + 0x194), at)));
     mega->log("half an enemy blows up where it lies");
     return 1;
 }
@@ -8075,7 +8262,7 @@ static void run_halves(BYTE *player, float seconds)
         for (n = 0; n < h->parts; n++) { times(h->part[n].m, turn, matrix); do_place_prop(h->part[n].object, matrix); }
         if (h->points && h->reach > HALVES_HUGE && h->seconds < FALL_LASTS * 2) {
             left++;
-            if (lie_down(h, at, seconds)) { drop_half(h, 1); left--; continue; }
+            if (lie_down(player, h, at, seconds)) { drop_half(h, 1); left--; continue; }
             if ((h->fire -= seconds) <= 0) {
                 h->fire = FALL_FIRE * 2.5f;
                 for (k = 0; k < 3; k++) inside[k] = at[k] + chance(-0.4f, 0.4f) * h->reach;
@@ -8108,6 +8295,7 @@ static void run_halves(BYTE *player, float seconds)
             if (took > 100) mega->log("that landing took %lu ms", took);
             quiet--;
             do_play(BUILDING_BLAST, at, fminf(fmaxf(h->half / 5, 4), 10), 0, 0);
+            if (end[4] == 'g') land_hard(player, h->part[0].object, at, fminf(h->points ? h->reach * 0.8f : h->half, HALVES_HUGE), fast);
         }
         drop_half(h, 1);
         left--;
@@ -8159,6 +8347,7 @@ static void run_slice(BYTE *player, float seconds)
     List *list;
     unsigned i;
     run_halves(player, seconds);
+    if (seconds > 0) run_pits(player, seconds);
     if (!may_slice(player) || !(seconds > 0) || !(list = enemies_here(player))) { slice.ufo = slice.killed = NULL; return; }
     if (slice.ufo && !is_listed(list, slice.ufo)) slice.ufo = slice.killed = NULL;
     if (*(float *)(player + BEAM_ON) > 0) {

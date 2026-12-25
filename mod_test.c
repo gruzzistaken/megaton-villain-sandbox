@@ -382,6 +382,7 @@ static void test_waves(BYTE *pl, List *list, BYTE **all, float d)
 /* bosses that are hit, and enemies cut in half */
 static int sl_kills,sl_removes,sl_steps,sl_made,sl_whole,sl_cut,sl_x; static BYTE sl_obj[64][0x200]; static BYTE*sl_all[64]; static float sl_last[16];
 static void sl_kill(BYTE*u,const float*w){ (void)u;(void)w; sl_kills++; }
+static BYTE pit_piece[0x400]; static int pit_there,pits_made; static BYTE*no_pit(BYTE*like,float wide){ (void)like; pits_made++; return pit_there&&wide>0?pit_piece:NULL; }
 static void sl_remove(BYTE*s,BYTE*u){ (void)s;(void)u; sl_removes++; }
 static void sl_in(BYTE*a,BYTE*b){ (void)a;(void)b; sl_steps++; }
 static void sl_out(BYTE*a){ (void)a; sl_steps--; }
@@ -389,7 +390,7 @@ static BYTE*sl_new(void){ BYTE*o; CHECK(sl_steps==1&&sl_made<64); o=sl_obj[sl_ma
 static BYTE*sl_w(BYTE*m){ (void)m; sl_whole++; return sl_new(); }
 static BYTE*sl_c(BYTE*m,const float*w,float off,float side,float size){ (void)m; CHECK(fabsf(dot(w,w)-1)<1e-3f&&size>0&&fabsf(side)==1&&fabsf(off)<100); sl_cut++; return sl_new(); }
 static void sl_mat(BYTE*o,float*m){ memset(m,0,64); m[0]=m[5]=m[10]=m[15]=1; memcpy(m+12,o+0x70,12); }
-static void sl_play(const char*n,const float*at,float size,unsigned p,unsigned q){ plays++; CHECK(!strcmp(n,BUILDING_BLAST)&&isfinite(at[1])&&size>=.5f&&size<=10&&!p&&!q); }
+static void sl_play(const char*n,const float*at,float size,unsigned p,unsigned q){ plays++; CHECK((!strcmp(n,BUILDING_BLAST)||!strcmp(n,EARTH_FLIES)||!strcmp(n,DUST_FLIES))&&isfinite(at[1])&&size>=.15f&&size<=10&&!p&&!q); }
 static void sl_place(BYTE*o,const float*m){ (void)o; memcpy(sl_last,m,64); }
 static void test_slice(void)
 {
@@ -426,9 +427,15 @@ static void test_slice(void)
         for(n=0;n<400;n++){ for(q=0;q<2;q++){ EnemyHalf*h=&halves[q]; float ax[3],t[16],old[16],f=sqrtf(dot(h->swing,h->swing)); h->seconds+=d; for(x=0;x<3;x++) h->move[x]+=h->speed[x]*d; memcpy(ax,h->swing,12); if(make_unit(ax)){ turn_matrix(ax,f*d,t); memcpy(old,h->turn,64); times(old,t,h->turn); } } deep=halves_touch(&halves[0],&halves[1],w,sp); touched+=deep>0; bump_halves(); deep=halves_touch(&halves[0],&halves[1],w,sp); if(n>5&&deep>worst) worst=deep; for(power=0,q=0;q<2;q++){ EnemyHalf*h=&halves[q]; CHECK(isfinite(h->move[1])&&sqrtf(dot(h->swing,h->swing))<=HALVES_TURN*1.001f); power+=h->mass*(dot(h->speed,h->speed)+0.3f*h->reach*h->reach*dot(h->swing,h->swing)); } if(!n) first=power; CHECK(power<=first*1.02f); } printf("  halves %d: %.0f and %.0f high, power %.2f, touched %d, worst %.1f\n",round,halves[0].move[1],halves[1].move[1],power/first,touched,worst); } CHECK(touched>4&&worst<25);
         /* a huge one lies on the ground for a while, doesn't sink into it, and blows up */
         { float hh; int over=0; fall_crashes=0; plays=0; do_play=w_play; for(hh=0;hh<2;hh++){ EnemyHalf*h=&halves[0]; float at[4]={0},low=0; memset(halves,0,sizeof halves); fall_crashes=0; h->parts=1; h->points=HALVES_POINTS; h->mass=1e7f; h->turn[0]=h->turn[5]=h->turn[10]=h->turn[15]=1; for(n=0;n<HALVES_POINTS;n++){ float t=n*6.2832f/32; h->point[n][0]=500*cosf(t); h->point[n][1]=n<32?-50:50; h->point[n][2]=500*sinf(t); } h->reach=502.5f; h->move[1]=400; h->swing[0]=hh*0.1f; over=0;
-            for(n=0;n<1500&&!over;n++){ float ax[3],t[16],old[16],f; h->seconds+=d; h->speed[1]-=HALVES_PULL*d; for(x=0;x<3;x++) h->move[x]+=h->speed[x]*d; memcpy(ax,h->swing,12); f=sqrtf(dot(ax,ax)); if(make_unit(ax)){ turn_matrix(ax,f*d,t); memcpy(old,h->turn,64); times(old,t,h->turn); } for(x=0;x<3;x++) at[x]=h->move[x]; over=lie_down(h,at,d); if(h->landed>1){ float p[3]; for(x=0;x<HALVES_POINTS;x++){ turned(h,h->point[x],p); low=fminf(low,p[1]+h->move[1]); } } }
-            CHECK(over&&fall_crashes>12&&fall_crashes<28&&low>-15&&h->landed>=HALVES_LIE&&sqrtf(dot(h->speed,h->speed))<20); printf("  lies: %d hits, low %.1f, high %.1f\n",fall_crashes,low,h->move[1]); } } memset(halves,0,sizeof halves); }
+            for(n=0;n<1500&&!over;n++){ float ax[3],t[16],old[16],f; h->seconds+=d; h->speed[1]-=HALVES_PULL*d; for(x=0;x<3;x++) h->move[x]+=h->speed[x]*d; memcpy(ax,h->swing,12); f=sqrtf(dot(ax,ax)); if(make_unit(ax)){ turn_matrix(ax,f*d,t); memcpy(old,h->turn,64); times(old,t,h->turn); } for(x=0;x<3;x++) at[x]=h->move[x]; over=lie_down(pl,h,at,d); if(h->landed>1){ float p[3]; for(x=0;x<HALVES_POINTS;x++){ turned(h,h->point[x],p); low=fminf(low,p[1]+h->move[1]); } } }
+            CHECK(over&&fall_crashes>12&&fall_crashes<34&&low>-15-502.5f*HALVES_DIG&&low<-10&&h->landed>=HALVES_LIE&&sqrtf(dot(h->speed,h->speed))<20); printf("  lies: %d hits, low %.1f, high %.1f\n",fall_crashes,low,h->move[1]); } } memset(halves,0,sizeof halves); }
     { float b[6]={-1,-1,-1,1,1,1},f0[3]={0,0,-10},w[3]={0,0,1},side[3]={1,0,0},in[3]={0}; CHECK(meets_box(f0,w,b,0)==9&&meets_box(f0,side,b,0)<0&&meets_box(in,w,b,0)==0); w[2]=-1; CHECK(meets_box(f0,w,b,0)<0); }
+    { Heap h={0}; float lo=9,hi=-9,o=0; unsigned t; CHECK(make_pit(&h,200)&&h.count>PIT_ROUND*60); for(t=0;t<h.count;t++){ float*p=h.corner[t].at; lo=fminf(lo,p[1]); hi=fmaxf(hi,p[1]); o=fmaxf(o,hypotf(p[0],p[2])); CHECK(fabsf(dot(h.corner[t].face,h.corner[t].face)-1)<0.01f); if(hypotf(p[0],p[2])<0.3f) CHECK(p[1]>0&&p[1]<0.1f); } CHECK(lo<0&&lo>-0.2f&&hi>0.9f&&hi<1.8f&&o>1.3f&&o<1.8f); free(h.corner); }
+    CHECK(shake_of(300,70,0)>shake_of(300,70,2000)&&shake_of(300,70,0)>shake_of(20,70,0)&&shake_of(5000,900,0)<=SHAKE_MOST); { float*v=(float*)(pl+VIEW_SHAKES); memset(v,0,24); shake_view(pl,9); CHECK(v[0]<=SHAKE_MOST&&v[0]>0.01f&&((BYTE*)v)[0x14]); shake_view(NULL,1); memset(v,0,24); memset(pl+VIEW_SHAKES_TOO,0,24); }
+    /* a crater comes, flattens what stands there, and is taken away in the end. A small thing makes none */
+    { BYTE*one[1]={pit_piece}; List op=lists_i[14]; int otp=GLOBAL(int,TYPE_PIECE); float at[3]={0,30,0}; GLOBAL(int,TYPE_PIECE)=14; lists_i[14].items=one; lists_i[14].count=1; *(BYTE**)(pl+0x610)=inner; pit_there=1; pits_made=0; fall_crashes=0; memset(u[0],0,sizeof u[0]);
+      do_play=w_play; land_hard(pl,u[0],at,5,50); CHECK(!pits_made); land_hard(pl,u[0],at,100,50); CHECK(pits_made==1&&pits[0].object==pit_piece); for(n=0;n<600;n++) run_pits(pl,d); CHECK(fall_crashes==pits[0].all&&fall_crashes==8); lists_i[14].count=0; run_pits(pl,d); CHECK(!pits[0].object); lists_i[14].count=0; land_hard(pl,u[0],at,100,50); run_pits(pl,d); CHECK(pits[0].object); lists_i[14].count=1; run_pits(pl,d); CHECK(pits[0].object); for(n=0;n<6000&&pits[0].object;n++) run_pits(pl,d); CHECK(!pits[0].object&&n>5500);
+      lists_i[14]=op; GLOBAL(int,TYPE_PIECE)=otp; pit_there=0; memset(pits,0,sizeof pits); memset(pl+VIEW_SHAKES,0,24); memset(pl+VIEW_SHAKES_TOO,0,24); }
     do_kill=dk; do_remove=dr; do_place_prop=pp; do_crash=dc; do_buildings=db; do_height=game_height; do_play=play_effect; step_in=si; step_out=so; do_read_matrix=game_box; do_cut_model=cut_model; do_whole_model=whole_model; hot_look=NULL; halves_scene=NULL; memset(halves,0,sizeof halves); halves_going=0; memset(&slice,0,sizeof slice);
     cut_enemies=0; rogue.on=0; plays=0; GLOBAL(BYTE*,PLAYER)=oldp; GLOBAL(BYTE,FREE_MODE)=mode; memset(&score,0,sizeof score); message[0]=0; message_until=0; forget_enemies();
 }
@@ -714,7 +721,7 @@ static void test_light(void)
     GLOBAL(BYTE*,NEAREST_STAR)=NULL; my_nearest(); CHECK(!light_star); GLOBAL(BYTE*,CAMERA)=oldeye;
 }
 
-int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_game(v[1])){puts("could not map the game");return 1;} printf("game code mapped at %p\n",base); mega=&t_api;
+int main(int c,char**v){ do_new_pit=no_pit; int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_game(v[1])){puts("could not map the game");return 1;} printf("game code mapped at %p\n",base); mega=&t_api;
   CHECK(right_game()); test_light(); test_trip(); test_travel(); test_found(); test_cutter(); test_blast(); test_beams(); test_balls();
   /* the reader, with the game's code */
   { Reader r={{(char*)AT(EMPTY_TEXT),1,1},NULL,0,-1}; const char*s="  // note\n  CScriptX { }"; 

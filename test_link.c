@@ -301,6 +301,32 @@ static void test_do(BYTE *player, float seconds)
             do_crash(n, NULL, 0.7f);
             mega->log("test: %d buildings hit in %lu ms", many, GetTickCount() - start);
         }
+        else if (!strcmp(word, "hole")) {       /* a hole in the ground, so wide, so many metres ahead */
+            static BYTE __attribute__((aligned(16))) step[0x1000];
+            float wide = 60, off = 500, spot[4];
+            int k;
+            sscanf(rest, "%f %f", &wide, &off);
+            for (k = 0; k < 3; k++) spot[k] = ((float *)(player + 0x194))[k] + ((float *)(player + LOOKS_AT))[k] * off;
+            spot[1] -= do_height(spot);
+            step_in(step, *(BYTE **)(player + 0x610));
+            ((void (__thiscall *)(void *, const float *, float, int, int))AT(0x664dc0))(GLOBAL(void *, 0xa8b7e4), spot, wide, 0, 1);
+            step_out(step);
+        }
+        else if (!strcmp(word, "pit")) {        /* to the newest crater, so many times its width up and away */
+            float up = 1, off = 1; int n = 0;
+            sscanf(rest, "%f %f", &up, &off);
+            for (k = 1; k < PITS; k++) if (pits[k].object && (!pits[n].object || pits[k].seconds < pits[n].seconds)) n = k;
+            mega->log("test: crater %d of %.0f m, %.1f s old, flat %d of %d, object %p", n, pits[n].wide, pits[n].seconds, pits[n].flat, pits[n].all, pits[n].object);
+{ float to[3] = {pits[n].at[0] - off * pits[n].wide, pits[n].at[1] + up * pits[n].wide, pits[n].at[2]}; move_player(player, to); }
+        }
+        else if (!strcmp(word, "land")) {       /* as if something so wide and fast came down so many metres ahead */
+            static BYTE __attribute__((aligned(16))) step[0x1000];
+            List *list = enemies_here(player);
+            float wide = 100, fast = 70, off = 500, spot[3];
+            sscanf(rest, "%f %f %f", &wide, &fast, &off);
+            for (k = 0; k < 3; k++) spot[k] = ((float *)(player + 0x194))[k] + ((float *)(player + LOOKS_AT))[k] * off;
+            if (list && list->count) { step_in(step, *(BYTE **)(player + 0x610)); land_hard(player, list->items[0], spot, wide, fast); step_out(step); }
+        }
         else if (!strcmp(word, "play")) {       /* an effect of the game, so big and so many metres ahead */
             char name[64] = ""; float big = 1, far_ = 500, spot[3];
             sscanf(rest, "%63s %f %f", name, &big, &far_);
