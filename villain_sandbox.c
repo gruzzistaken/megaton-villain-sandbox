@@ -178,14 +178,13 @@ enum { PAD0 = 0x52, PAD_DOT = 0x53, PAD7 = 0x47, PAD8 = 0x48, PAD9 = 0x49, PAD5 
        UP = 0xC8, DOWN = 0xD0, LEFT = 0xCB, RIGHT = 0xCD, ENTER = 0x1C, PAD_ENTER = 0x9C, BACKSPACE = 0x0E };
 static const BYTE own_keys[] = {PAD0, PAD_DOT, PAD7, PAD8, PAD9, PAD5, KEY_K, PAD1, PAD3};
 static const BYTE menu_keys[] = {UP, DOWN, LEFT, RIGHT};     /* the mod's only while its menu is open */
-enum { ROW_SPEED, ROW_RELOADS, ROW_SHOTS = ROW_RELOADS + COUNT(powers), ROW_SPREAD, ROW_CUT, ROW_WANTED, ROW_ENEMY, ROWS };
+enum { ROW_SPEED, ROW_RELOADS, ROW_SHOTS = ROW_RELOADS + COUNT(powers), ROW_SPREAD, ROW_CUT, ROW_ENEMY, ROWS };
 /* The simple blast, megaton and heat vision: how many at once, and the degrees between two of them. */
 static const int shot_counts[] = {1, 2, 3, 4, 5, 7, 9};
 static const float spreads[] = {1, 2, 3, 5, 10, 15, 20, 30};
 static int shots, spread = 3;
 static const int off_on[] = {0, 1};
 static int cut_planets;                 /* heat vision cuts planets and stars in half */
-static int wanted_on = 1;               /* destroying things sends enemies after you */
 static int row;
 
 /* ----------------------------------------------------------------- cities */
@@ -332,18 +331,7 @@ static int fighting;
 static char message[160];
 
 static int in_free_mode(void);
-/* The wanted level, further down. Everything that destroys something calls add_heat. */
-static struct { float heat, calm, wait, burst; int level, quiet; } wanted;
-static void add_heat(float points)
-{
-    if (!wanted_on || wanted.quiet || !in_free_mode()) return;
-    if (points < 10) {                      /* one blast can hit hundreds of buildings */
-        if (wanted.burst >= 20) { wanted.calm = 0; return; }
-        wanted.burst += points;
-    }
-    wanted.heat = fminf(wanted.heat + points, 900);
-    wanted.calm = 0;
-}
+static int quiet;                       /* what the mod breaks itself, like with an enemy that falls down, earns nothing */
 #define HEALTH_FULL      100.0f
 #define HEALTH_RESTS     6.0f           /* s after a hit, then it grows back */
 #define HEALTH_GROWS     10.0f          /* a second */
@@ -374,7 +362,7 @@ static const struct { const char *name, *step[SHOP_STEPS]; int cost[SHOP_STEPS],
     {"Fly through buildings", {"locked", "yes"}, {0, 800}, {0, 1}},
     {"Heat vision cuts planets", {"locked", "yes"}, {0, 5000}, {0, 1}},
     {"Planet and galaxy breaker", {"locked", "yes"}, {0, 8000}, {0, 1}}};
-static struct { int picked, on, level[SHOP], row, before[7]; } rogue;     /* picked in the main menu; it starts once you're in the game */
+static struct { int picked, on, level[SHOP], row, before[6]; } rogue;     /* picked in the main menu; it starts once you're in the game */
 
 static int gives(int what) { return shop[what].gives[rogue.level[what]]; }
 static float full_health(void) { return rogue.on ? (float)gives(BUY_HEALTH) : HEALTH_FULL; }
@@ -387,7 +375,46 @@ static void use_run(void)
     reload[0] = gives(BUY_MEGATON); reload[1] = gives(BUY_HEAT); reload[2] = gives(BUY_PARALYZE);
     shots = gives(BUY_SHOTS);
     cut_planets = gives(BUY_CUT);
-    wanted_on = 1;
+}
+static int menu_open;
+/* The enemies come in waves. After each one the shop opens, and closing it starts the next. */
+#define WAVE_COMES       4.0f           /* s before the first enemy */
+#define BANNER_LASTS     2200           /* thousandths of a second */
+static struct { int number, to_come, alive, shop, bonus; float wait, away; } waves;
+static struct { char big[32], small[96]; DWORD until; } banner;
+static int smaller(int a, int b) { return a < b ? a : b; }
+static int wave_size(int n) { return smaller(2 + n, 14); }
+static int wave_at_once(int n) { return smaller(1 + (n + 1) / 2, 6); }
+static float wave_speed(int n) { return (float)smaller(110 + 30 * n, 360); }       /* m/s, of those that ram him */
+static int wave_bonus(int n) { return 100 + 100 * n; }
+static int enemies_left(void) { return waves.to_come + waves.alive; }
+static int wave_runs(void) { return rogue.on && waves.number && !waves.shop && !(health.beaten > 0); }
+static void show_banner(const char *big, const char *small, int time)
+{
+    snprintf(banner.big, sizeof banner.big, "%s", big);
+    snprintf(banner.small, sizeof banner.small, "%s", small);
+    banner.until = GetTickCount() + time;
+}
+static void start_wave(int n)
+{
+    char big[32], small[96];
+    memset(&waves, 0, sizeof waves);
+    waves.number = n;
+    waves.to_come = wave_size(n);
+    waves.wait = WAVE_COMES;
+    snprintf(big, sizeof big, "WAVE %d", n);
+    snprintf(small, sizeof small, "%d enemies", waves.to_come);
+    show_banner(big, small, BANNER_LASTS);
+    mega->log("wave %d starts, %d enemies", n, waves.to_come);
+}
+static void end_wave(void)
+{
+    waves.shop = 1;
+    waves.bonus = wave_bonus(waves.number);
+    score.points += waves.bonus;
+    score.all += waves.bonus;
+    rogue.row = 0;
+    mega->log("wave %d is over, %d points", waves.number, score.points);
 }
 static void new_run(void)
 {
@@ -397,21 +424,25 @@ static void new_run(void)
 }
 static void start_run(void)
 {
-    int now[7] = {speed, reload[0], reload[1], reload[2], shots, cut_planets, wanted_on};
+    int now[6] = {speed, reload[0], reload[1], reload[2], shots, cut_planets};
     memcpy(rogue.before, now, sizeof now);
     rogue.on = 1;
     rogue.row = 0;
     new_run();
     health.left = full_health();
-    say("Roguelike: destroy things to earn points. Keypad 0 opens the shop");
+    say("Roguelike: beat the wave to get to the shop. Everything you destroy earns points");
     mega->log("a new run starts");
+    start_wave(1);
 }
 static void stop_run(void)
 {
     if (!rogue.on) return;
     rogue.on = 0;
+    memset(&waves, 0, sizeof waves);
+    banner.until = 0;
     speed = rogue.before[0]; reload[0] = rogue.before[1]; reload[1] = rogue.before[2]; reload[2] = rogue.before[3];
-    shots = rogue.before[4]; cut_planets = rogue.before[5]; wanted_on = rogue.before[6];
+    shots = rogue.before[4]; cut_planets = rogue.before[5];
+    menu_open = 0;
     mega->log("the run is over, the sandbox has its own settings back");
 }
 static int price(int what) { int next = rogue.level[what] + 1; return next < SHOP_STEPS ? shop[what].cost[next] : 0; }    /* 0: you have the best one */
@@ -431,7 +462,7 @@ static void buy(int what)
 
 static void earn(int kind)
 {
-    if (wanted.quiet || !in_free_mode()) return;
+    if (quiet || !in_free_mode()) return;
     if (score.kind != kind || (int)(score.until - GetTickCount()) <= 0) score.many = 0;
     score.kind = kind;
     score.many++;
@@ -452,8 +483,8 @@ static void earn_planet(BYTE *planet, int kind)
     earn(kind == 2 ? HIT_STAR : HIT_PLANET);
 }
 static void before_spawn(int kind);
-static void forget_wanted(void);
-static int wanted_kind = -1;            /* what want_spawn makes instead of the enemy you picked */
+static void forget_enemies(void);
+static int next_kind = -1;            /* what want_spawn makes instead of the enemy you picked */
 
 static void say(const char *format, ...)
 {
@@ -1022,10 +1053,10 @@ static void do_jobs_once(void)
     if (want_spawn) {
         char text[512];
         int n = want_spawn, i, chosen = enemy;
-        int enemy = wanted_kind >= 0 ? wanted_kind : chosen;
+        int enemy = next_kind >= 0 ? next_kind : chosen;
         want_spawn = 0;
-        before_spawn(wanted_kind);
-        wanted_kind = -1;
+        before_spawn(next_kind);
+        next_kind = -1;
         mega->log("spawning %d x %s", n, enemies[enemy].name);
         run_commands("CScriptSetVariable { \"in_mission\" \"yes\" } CScriptSetVariable { \"ufo_spawn\" \"\" } CScriptSetVariable { \"ia\" \"enabled\" }");
         if (enemy == COUNT(enemies) - 1)
@@ -1039,7 +1070,7 @@ static void do_jobs_once(void)
     if (want_clear) {
         int n;
         want_clear = 0;
-        forget_wanted();
+        forget_enemies();
         n = remove_everywhere(TYPE_UFO);
         n += remove_everywhere(TYPE_BOMB) + remove_everywhere(TYPE_GRAVITY_BOMB) + remove_everywhere(TYPE_DRILL_BOMB);
         run_commands("CScriptRemoveObject { type \"DISINTEGRATOR_WAVES\" } CScriptSetVariable { \"in_mission\" \"no\" }");
@@ -3977,9 +4008,7 @@ static int break_from_space(BYTE *planet)
 
 static int break_and_tell(BYTE *planet)
 {
-    int star = *(int *)(planet + PLANET_KIND) == 2, broke = break_from_space(planet);
-    if (broke) add_heat(star ? 300 : 150);
-    return broke;
+    return break_from_space(planet);
 }
 static int (*do_break)(BYTE *) = break_and_tell;       /* tests replace this */
 
@@ -4673,7 +4702,7 @@ static void run_ruin(BYTE *player, float seconds)
         n = remove_galaxy(ruin.at);
         step_out(step);
         mega->log("the galaxy is gone, %d points moved", n);
-        if (n) { add_heat(600); earn(HIT_GALAXY); }
+        if (n) earn(HIT_GALAXY);
         say(home_gone() ? "The Milky Way is gone, and everything in it" : "The galaxy is gone");
     }
     white = ruin.time < GALAXY_BLAST - 0.5f ? 0 : ruin.time < GALAXY_BLAST ? (ruin.time - GALAXY_BLAST + 0.5f) * 2 : 1 - (ruin.time - GALAXY_BLAST) / 2;
@@ -5252,7 +5281,7 @@ static void photo_keys(void)
     mega->log("photo: hidden %d, speed x%g", photo, slowness[slow]);
 }
 
-static void forget_wanted(void);
+static void forget_enemies(void);
 static void leave_free_mode(void)
 {
     set_time(1);
@@ -5277,7 +5306,7 @@ static void leave_free_mode(void)
     charge = 0;
     stop_run();
     memset(&score, 0, sizeof score);
-    forget_wanted();
+    forget_enemies();
 }
 
 /* What the extra charge should be, given the time held before and after one
@@ -6190,7 +6219,6 @@ static int note_hit_on(const float *at, float radius, float hole, unsigned build
     hits[hit_count].building = building;
     hits[hit_count].wait = smoke_delay;
     hits[hit_count++].hole = hole;
-    add_heat(1);
     earn(HIT_BUILDING);
     return 1;
 }
@@ -6509,9 +6537,9 @@ static char fall_down(unsigned i, int state, void *more, void *most)
     mega->log("enemy %p hits %s after %.1f s, at %.0f m/s", ufo, end, falling[i].seconds, fast);
     if (*end != 'n') {
         ball[3] = fminf(fmaxf(falling[i].half + 10, 18), 45);
-        wanted.quiet++;
+        quiet++;
         do_crash(ball, inside, 0.7f);
-        wanted.quiet--;
+        quiet--;
         do_play(BUILDING_BLAST, ball, fminf(fmaxf(falling[i].half / 5, 4), 10), 0, 0);
     }
     falling[i].ufo = NULL;
@@ -6533,8 +6561,8 @@ static char __attribute__((fastcall, force_align_arg_pointer)) my_ufo_states(BYT
     return answer;
 }
 
-/* ---- the wanted level. The game's enemies only care about cities. So the more you destroy, the more enemies the mod sends that
- * it steers itself: they fly after you and ram you. The ones with a ray stay at a distance and fire at you. The game's own ray
+/* ---- the enemies that come after you. The game's own only care about cities, so the mod steers these itself: they fly after you
+ * and ram you. The ones with a ray stay at a distance and fire at you. The game's own ray
  * is part of how that enemy moves, so the mod draws one of its own. */
 #define KILL_ENEMY       0x6dc460       /* thiscall(ufo, place, way, 0, effect) */
 #define UFO_STATE_NOW    0x1b0
@@ -6553,9 +6581,7 @@ static char __attribute__((fastcall, force_align_arg_pointer)) my_ufo_states(BYT
 #define LASER_TURNS      2.2f           /* how fast the end of the ray follows you */
 #define RAM_PUSH         5.0f           /* the game's own megaton pushes you as hard */
 #define SMASH_SPEED      200.0f         /* m/s. When you fly at least this fast, you go through them */
-static const float wanted_from[] = {8, 40, 120, 300, 600};
-static const struct { int most; float wait, speed; } wanted_does[] = {{0, 0, 0}, {1, 10, 140}, {2, 8, 180}, {3, 6, 220}, {4, 5, 280}, {6, 4, 360}};      /* the speed, m/s, is for those that ram him */
-static const int wanted_kinds[] = {5, 0, 1, 0, 4, 11};
+static const int wave_kinds[] = {5, 0, 1, 4, 11};           /* in enemies[]. A wave has as many of these as its number */
 static struct { BYTE *ufo; int laser, chases, on, steered, pulled, dazed; float age, leaves, place[3], speed[3], half, time, end[3], burnt, turn[4], hit_at; int faces, tough, lives; BYTE *dot; } hunters[16];
 static struct { BYTE *was[64]; int count, kind; float left; } spawned = {.kind = -1};
 
@@ -6600,22 +6626,21 @@ static void find_spawned(List *list, float seconds)
         hunters[k].ufo = ufo;
         hunters[k].chases = spawned.kind < COUNT(enemies);
         hunters[k].laser = !hunters[k].chases || spawned.kind == LASER_KIND;
+        if (hunters[k].chases && waves.to_come > 0) waves.to_come--;
         mega->log("enemy %p %s", ufo, !hunters[k].chases ? "fires at you" : hunters[k].laser ? "comes to fire at you" : "comes to ram you");
     }
     if ((spawned.left -= seconds) <= 0) spawned.kind = -1;
 }
 
-static void forget_wanted(void)
+static void forget_enemies(void)
 {
-    int quiet = wanted.quiet;
-    memset(&wanted, 0, sizeof wanted);
-    wanted.quiet = quiet;
+    if (rogue.on) waves.alive = 0;
     if (health.beaten > 0) mega->flash(0);
     health.left = full_health();
     health.calm = health.beaten = 0;
     memset(hunters, 0, sizeof hunters);
     spawned.kind = -1;
-    wanted_kind = -1;
+    next_kind = -1;
 }
 
 static void game_kill(BYTE *ufo, const float *at)
@@ -6624,25 +6649,24 @@ static void game_kill(BYTE *ufo, const float *at)
 }
 static void (*do_kill)(BYTE *, const float *) = game_kill;
 
-/* The game has no health for the player, so this is the mod's own. When it's empty they have won: the wanted level is gone, and
- * they leave. */
+/* The game has no health for the player, so this is the mod's own. When it's empty the run is over, and they leave. */
 static int hurt(float points)
 {
     if (health.beaten > 0) return 0;
     health.left -= points;
     health.calm = 0;
     if (health.left > 0) return 0;
-    mega->log("beaten at wanted level %d", wanted.level);
     health.left = 0;
     health.beaten = BEATEN_LASTS;
-    wanted.heat = wanted.burst = 0;
-    wanted.level = 0;
     if (rogue.on) {
-        int all = score.all;
-        mega->log("the run ends with %d points", all);
+        char text[96];
+        snprintf(text, sizeof text, "You got to wave %d with %d points", waves.number, score.all);
+        mega->log("the run ends at wave %d with %d points", waves.number, score.all);
         new_run();
-        say("They beat you! This run got %d points. You start again with nothing", all);
-    } else say("They beat you! You lost your wanted level");
+        start_wave(1);                      /* the old enemies need a moment to leave */
+        waves.wait = 9;
+        show_banner("THEY BEAT YOU", text, 4500);
+    } else say("They beat you!");
     return 1;
 }
 
@@ -6734,7 +6758,7 @@ static void (*do_remove)(BYTE *, BYTE *) = game_remove;
 /* What an enemy does to a city is a part of its own, that the game runs every frame. The ones after you are after you only, so
  * the game doesn't get to run it for them. */
 typedef char (__thiscall *AttackFn)(BYTE *part, float seconds);
-static const DWORD attack_tables[] = {0xa03944, 0xa030c4, 0xa02f6c, 0xa03284, 0xa06564};     /* of the kinds in wanted_kinds */
+static const DWORD attack_tables[] = {0xa03944, 0xa030c4, 0xa02f6c, 0xa03284, 0xa06564};     /* of the kinds in wave_kinds */
 #define ATTACK_RUNS      0x10           /* in those */
 #define ATTACK_OF        4              /* in the part: the enemy */
 static AttackFn real_attacks[COUNT(attack_tables)];
@@ -6923,7 +6947,8 @@ static int run_hunter(BYTE *player, int i, float fast, float seconds)
     for (k = 0; k < 3; k++) way[k] = at[k] - place[k];
     away = sqrtf(dot(way, way));
     if (!hunters[i].chases && !(away < HUNT_LOST)) return 0;
-    if (!hunters[i].leaves && hunters[i].chases && (!wanted.level || !(away < HUNT_LOST))) {
+    if (!hunters[i].leaves && hunters[i].chases && (!wave_runs() || !(away < HUNT_LOST))) {
+        if (wave_runs()) waves.to_come++;    /* you flew away from it, so another one comes */
         hunters[i].leaves = 0.001f;
         hunters[i].on = 0;
         mega->log("enemy %p flies away", ufo);
@@ -6935,12 +6960,12 @@ static int run_hunter(BYTE *player, int i, float fast, float seconds)
     if (!hunters[i].chases || hunters[i].age < 1) return 1;
     if (!hunters[i].laser && !hunters[i].leaves && away < half + 6) {
         if (fast < SMASH_SPEED) knock(player, place, RAM_PUSH, 25, "An enemy rammed you!");
-        else { mega->log("he flew through enemy %p at %.0f m/s", ufo, fast); add_heat(10); earn(HIT_ENEMY); }
+        else { mega->log("he flew through enemy %p at %.0f m/s", ufo, fast); earn(HIT_ENEMY); }
         do_play(BUILDING_BLAST, place, 5, 0, 0);
         do_kill(ufo, place);
         return 0;
     }
-    want = fmaxf(wanted_does[wanted.level ? wanted.level : 1].speed, fminf(away / 3, 1500));
+    want = fmaxf(wave_speed(waves.number), fminf(away / 3, 1500));
     walks = hunters[i].laser && !hunters[i].leaves;
     if (walks) {
         way[1] = 0;
@@ -6990,41 +7015,34 @@ static void __attribute__((thiscall, force_align_arg_pointer)) my_move_object(BY
     move_it(object, place, turn);
 }
 
-static void run_wanted(BYTE *player, float seconds)
+static void run_enemies(BYTE *player, float seconds)
 {
     static float was[3];
     const float *at = (float *)(player + 0x194);
     BYTE *planet = *(BYTE **)(player + NEAR_PLANET);
     float moved, fast;
-    int level, i, chasing = 0, home;
+    int i, chasing = 0, lasers = 0, home;
     List *list;
     if (!(seconds > 0)) return;
     run_health(seconds);
-    if (!wanted_on) {                       /* the ones after you leave */
-        wanted.heat = wanted.level = 0;
-        spawned.kind = -1;
-        for (i = 0; i < COUNT(hunters); i++) if (!hunters[i].chases) hunters[i].ufo = NULL;
-    }
     moved = apart(was, at);
     fast = moved / seconds;
     memcpy(was, at, sizeof was);
-    wanted.burst = fmaxf(wanted.burst - 20 * seconds, 0);
-    wanted.calm += seconds;
-    if (wanted.calm > 20) wanted.heat = fmaxf(wanted.heat - (1 + wanted.heat * 0.04f) * seconds, 0);
-    for (level = 0; level < COUNT(wanted_from) && wanted.heat >= wanted_from[level]; level++) {}
-    if (level != wanted.level) {
-        mega->log("wanted level %d -> %d, %.0f points", wanted.level, level, wanted.heat);
-        if (level > wanted.level) { say(level == COUNT(wanted_from) ? "Wanted level %d! They're all after you" : "Wanted level %d", level); wanted.wait = 2; }
-        else if (!level) say("They lost you");
-        wanted.level = level;
-    }
     home = planet && planet == GLOBAL(BYTE *, EARTH) && !player[IN_SPACE] && fabsf(at[1]) < 20000 && !*(BYTE **)(player + GOING_TO) && !doomed();
     list = home ? enemies_here(player) : NULL;
-    if (!home) { for (i = 0; i < COUNT(hunters); i++) hunters[i].on = 0; return; }        /* they are still there when you get back */
+    if (!home) {                            /* they are still there when you get back */
+        for (i = 0; i < COUNT(hunters); i++) hunters[i].on = 0;
+        if (!wave_runs() || (waves.away -= seconds) > 0) return;
+        waves.away = 20;
+        if (!GLOBAL(BYTE *, EARTH) || doomed()) say("The Earth is gone, so no more waves come. Start a new run in the main menu");
+        else say("%d enemies are waiting for you on Earth", enemies_left());
+        return;
+    }
+    waves.away = 6;
     find_spawned(list, seconds);
     for (i = 0; i < COUNT(hunters); i++) {
         if (!hunters[i].ufo) continue;
-        if (!list || !is_listed(list, hunters[i].ufo)) { hunters[i].ufo = NULL; continue; }
+        if (!list || !is_listed(list, hunters[i].ufo)) { if (hunters[i].chases && !hunters[i].leaves && wave_runs()) waves.to_come++; hunters[i].ufo = NULL; continue; }     /* a trip to another city */
         if (is_dazed(hunters[i].ufo)) {         /* the game throws it around, and it comes after him again when that's over */
             if (!hunters[i].dazed) mega->log("enemy %p is hit but not dead", hunters[i].ufo);
             hunters[i].dazed = 1;
@@ -7039,16 +7057,19 @@ static void run_wanted(BYTE *player, float seconds)
             mega->log("the enemy after you is done for");
             earn(hunters[i].laser ? HIT_WALKER : HIT_ENEMY);
             hunters[i].ufo = NULL;
-            add_heat(10);
             continue;
         }
         if (!run_hunter(player, i, fast, seconds)) { hunters[i].ufo = NULL; continue; }
         chasing += hunters[i].chases && !hunters[i].leaves;
+        lasers += hunters[i].chases && !hunters[i].leaves && hunters[i].laser;
     }
-    if ((wanted.wait -= seconds) > 0 || !home || !wanted.level || want_spawn || spawned.kind >= 0) return;
-    wanted.wait = wanted_does[wanted.level].wait;
-    if (chasing >= wanted_does[wanted.level].most || !list || list->count >= 14) return;
-    wanted_kind = wanted_kinds[rand() % (wanted.level + 1)];
+    waves.alive = chasing;
+    if (!wave_runs() || (waves.wait -= seconds) > 0 || want_spawn || spawned.kind >= 0) return;
+    if (!enemies_left()) { end_wave(); return; }
+    if (!waves.to_come || chasing >= wave_at_once(waves.number) || !list || list->count >= 14) return;
+    waves.wait = fmaxf(3 - 0.3f * waves.number, 1);
+    next_kind = wave_kinds[rand() % smaller(waves.number, COUNT(wave_kinds))];
+    if (next_kind == LASER_KIND && lasers > waves.number / 4) next_kind = wave_kinds[0];
     want_spawn = 1;
 }
 
@@ -7174,7 +7195,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     lap(T_FLYING);
     run_smoke((float *)(player + 0x194), seconds);
     lap(T_SMOKE);
-    run_wanted(player, seconds);
+    run_enemies(player, seconds);
     watch_game(player, before);
     run_photo(player);          /* last: until here, seconds goes with the old speed */
     lap(T_REST);
@@ -7195,7 +7216,6 @@ static const Setting settings[] = {
     {"multishot", NULL, shot_counts, COUNT(shot_counts), &shots},
     {"multishot_spread", spreads, NULL, COUNT(spreads), &spread},
     {"heat_vision_cuts_planets", NULL, off_on, COUNT(off_on), &cut_planets},
-    {"wanted_level", NULL, off_on, COUNT(off_on), &wanted_on},
 };
 static float setting_value(const Setting *s, int i) { return s->whole ? s->whole[i] : s->from[i]; }
 
@@ -7287,7 +7307,7 @@ static unsigned vr_button(int key)
         case PAD0: return VR_BOTH_STICKS | (typing ? VR_UPPER : 0);
         case PAD_DOT: return menu_open ? VR_UPPER : 0;
         case PAD8: return menu_open ? VR_LOWER : 0;
-        case ENTER: return typing ? VR_TRIGGER : 0;
+        case ENTER: return typing || (rogue.on && menu_open) ? VR_TRIGGER : 0;
         case UP: return open ? VR_UP : 0;
         case DOWN: return open ? VR_DOWN : 0;
         case LEFT: return menu_open ? VR_LEFT : 0;
@@ -7310,16 +7330,12 @@ static int repeats(int key)
     return 0;
 }
 
-/* ---- the health bar and the stars, drawn as pictures here and shown by the loader in the corners of the screen. */
-#define STAR_ROOM        60
-#define STARS_W          (STAR_ROOM * 5 + 16)
-#define STARS_H          68
-#define SCORE_H          138            /* the stars, the points below them, and what the last ones were for */
+/* ---- the health bar, the points and the shop, drawn as pictures here and shown by the loader in the corners of the screen. */
+#define PANEL_W          316
+#define PANEL_H          140
 #define BAR_W            400
 #define BAR_H            36
 #define HUD_SCALE        (1 / 1300.0f)  /* a pixel, as a part of the screen's height */
-static float cover(float d) { return d < -0.5f ? 1 : d > 0.5f ? 0 : 0.5f - d; }     /* how much of a pixel is inside, from its distance to the edge */
-
 /* Puts a color over what's there. Everything is multiplied by its alpha. */
 static void dab(float *p, float r, float g, float b, float a)
 {
@@ -7334,56 +7350,18 @@ static unsigned pixel_of(const float *p)
     return c[3] << 24 | c[0] << 16 | c[1] << 8 | c[2];
 }
 
-/* The distance to the edge of a star with 5 points that reach r from the middle, below 0 inside. */
-static float star_edge(float x, float y, float r)
-{
-    const float fifth = 1.2566371f, inner = r * 0.45f;
-    float angle = atan2f(x, -y), away = sqrtf(x * x + y * y), px, py, ax = r, bx, by, ex, ey, t, dx, dy, d;
-    int point = (int)floorf(angle / fifth + 0.5f);
-    angle -= point * fifth;
-    angle = fabsf(angle);
-    px = away * cosf(angle); py = away * sinf(angle);       /* the point lies along x now */
-    bx = inner * cosf(fifth / 2); by = inner * sinf(fifth / 2);
-    ex = bx - ax; ey = by;
-    t = ((px - ax) * ex + py * ey) / (ex * ex + ey * ey);
-    t = t < 0 ? 0 : t > 1 ? 1 : t;
-    dx = px - ax - ex * t; dy = py - ey * t;
-    d = sqrtf(dx * dx + dy * dy);
-    return ex * py - ey * (px - ax) > 0 ? -d : d;
-}
-
-static void paint_stars(unsigned *out, int level)
-{
-    int x, y;
-    for (y = 0; y < STARS_H; y++) for (x = 0; x < STARS_W; x++) {
-        float p[4] = {0}, sx, sy = y - STARS_H / 2.0f - 1.5f, d;
-        int i = (x - 8) / STAR_ROOM;
-        if (i > 4) i = 4;
-        sx = x - 8 - (i + 0.5f) * STAR_ROOM + 0.5f;
-        d = star_edge(sx, sy, 26);
-        if (i < level) {
-            dab(p, 0, 0, 0, cover(d - 2.6f));
-            dab(p, 1, 1, 1, cover(d));
-        } else {
-            dab(p, 0, 0, 0, 0.45f * cover(d - 2.6f));
-            dab(p, 1, 1, 1, 0.55f * cover(fabsf(d + 0.2f) - 0.9f));
-        }
-        out[y * STARS_W + x] = pixel_of(p);
-    }
-}
-
 /* A line of text at the right side of that picture, white with a black edge. Windows draws the letters. */
 static void write_line(unsigned *out, const char *text, int top, int high)
 {
     static unsigned *drawn;
     static HDC to;
-    static BYTE wide[STARS_W * 40];
-    const RECT all = {0, 0, STARS_W, 40};
+    static BYTE wide[PANEL_W * 40];
+    const RECT all = {0, 0, PANEL_W, 40};
     HFONT font;
     HGDIOBJ was;
     int x, y, i, j;
     if (!to) {
-        BITMAPINFO info = {{sizeof info.bmiHeader, STARS_W, -40, 1, 32, BI_RGB, 0, 0, 0, 0, 0}, {{0}}};
+        BITMAPINFO info = {{sizeof info.bmiHeader, PANEL_W, -40, 1, 32, BI_RGB, 0, 0, 0, 0, 0}, {{0}}};
         HBITMAP picture;
         to = CreateCompatibleDC(NULL);
         picture = CreateDIBSection(to, &info, DIB_RGB_COLORS, (void **)&drawn, NULL, 0);
@@ -7397,21 +7375,21 @@ static void write_line(unsigned *out, const char *text, int top, int high)
     FillRect(to, &all, GetStockObject(BLACK_BRUSH));
     font = CreateFontA(-high, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Arial");
     was = SelectObject(to, font);
-    TextOutA(to, STARS_W - 12, 3, text, strlen(text));
+    TextOutA(to, PANEL_W - 12, 3, text, strlen(text));
     GdiFlush();
     DeleteObject(SelectObject(to, was));
     memset(wide, 0, sizeof wide);
-    for (y = 2; y < 38; y++) for (x = 2; x < STARS_W - 2; x++) {
-        BYTE v = drawn[y * STARS_W + x] >> 8;
+    for (y = 2; y < 38; y++) for (x = 2; x < PANEL_W - 2; x++) {
+        BYTE v = drawn[y * PANEL_W + x] >> 8;
         if (!v) continue;
-        for (j = -2; j <= 2; j++) for (i = -2; i <= 2; i++) if (i * i + j * j < 7 && wide[(y + j) * STARS_W + x + i] < v) wide[(y + j) * STARS_W + x + i] = v;
+        for (j = -2; j <= 2; j++) for (i = -2; i <= 2; i++) if (i * i + j * j < 7 && wide[(y + j) * PANEL_W + x + i] < v) wide[(y + j) * PANEL_W + x + i] = v;
     }
-    for (y = 0; y < 40 && top + y < SCORE_H; y++) for (x = 0; x < STARS_W; x++) {
+    for (y = 0; y < 40 && top + y < PANEL_H; y++) for (x = 0; x < PANEL_W; x++) {
         float p[4] = {0};
-        if (!wide[y * STARS_W + x]) continue;
-        dab(p, 0, 0, 0, wide[y * STARS_W + x] / 255.0f);
-        dab(p, 1, 1, 1, (drawn[y * STARS_W + x] >> 8 & 255) / 255.0f);
-        out[(top + y) * STARS_W + x] = pixel_of(p);
+        if (!wide[y * PANEL_W + x]) continue;
+        dab(p, 0, 0, 0, wide[y * PANEL_W + x] / 255.0f);
+        dab(p, 1, 1, 1, (drawn[y * PANEL_W + x] >> 8 & 255) / 255.0f);
+        out[(top + y) * PANEL_W + x] = pixel_of(p);
     }
 }
 
@@ -7427,38 +7405,269 @@ static void paint_bar(unsigned *out, float full)
     }
 }
 
-/* Only draws when something changed. */
+/* ---- the shop, and the big words at the start of a wave. Windows draws them twice as big as they get, which makes the edges
+ * smooth. */
+#define SHOP_W           1000
+#define SHOP_H           700
+#define SHOP_SIZE        0.76f          /* of the screen's height */
+#define CARDS            3              /* in a row */
+#define NEXT_WAVE        SHOP           /* the button below the cards */
+#define PURPLE           RGB(115, 0, 217)
+#define WHITE            RGB(255, 255, 255)
+#define DARK             RGB(16, 10, 26)
+#define CARD             RGB(38, 26, 60)
+#define GRAY             RGB(150, 140, 170)
+static HDC ink;
+static unsigned *inked, shop_pixels[SHOP_W * SHOP_H];
+static int start_ink(void)
+{
+    BITMAPINFO info = {{sizeof info.bmiHeader, SHOP_W * 2, -SHOP_H * 2, 1, 32, BI_RGB, 0, 0, 0, 0, 0}, {{0}}};
+    HBITMAP picture;
+    if (ink) return inked != NULL;
+    ink = CreateCompatibleDC(NULL);
+    picture = CreateDIBSection(ink, &info, DIB_RGB_COLORS, (void **)&inked, NULL, 0);
+    if (!picture) { inked = NULL; mega->log("the shop can't be drawn"); return 0; }
+    SelectObject(ink, picture);
+    SetBkMode(ink, TRANSPARENT);
+    return 1;
+}
+static void box(int x, int y, int w, int h, COLORREF color)
+{
+    const RECT all = {x * 2, y * 2, (x + w) * 2, (y + h) * 2};
+    HBRUSH brush = CreateSolidBrush(color);
+    FillRect(ink, &all, brush);
+    DeleteObject(brush);
+}
+/* White at the top, and all purple from halfway down, like the health bar. */
+static void purple_box(int x, int y, int w, int h)
+{
+    int i;
+    for (i = 0; i < h; i++) {
+        float down = fminf(i / (float)(h - 1) * 2, 1);
+        box(x, y + i, w, 1, RGB((int)(255 - 140 * down), (int)(255 - 255 * down), (int)(255 - 38 * down)));
+    }
+}
+static void words(const char *text, int x, int y, int high, COLORREF color, UINT where)
+{
+    WCHAR wide[128];
+    HFONT font = CreateFontA(-high * 2, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Arial");
+    HGDIOBJ was = SelectObject(ink, font);
+    int n = MultiByteToWideChar(CP_UTF8, 0, text, -1, wide, COUNT(wide));
+    SetTextColor(ink, color);
+    SetTextAlign(ink, where | TA_TOP);
+    if (n > 1) TextOutW(ink, x * 2, y * 2, wide, n - 1);
+    DeleteObject(SelectObject(ink, was));
+}
+
+static void shape(const float (*at)[2], int n, float x, float y, float r)      /* corners from -1 to 1 */
+{
+    POINT to[40];
+    int i;
+    for (i = 0; i < n; i++) { to[i].x = (int)((x + at[i][0] * r) * 2); to[i].y = (int)((y + at[i][1] * r) * 2); }
+    Polygon(ink, to, n);
+}
+static void line_to(float x, float y, float r, float ax, float ay, float bx, float by)
+{
+    MoveToEx(ink, (int)((x + ax * r) * 2), (int)((y + ay * r) * 2), NULL);
+    LineTo(ink, (int)((x + bx * r) * 2), (int)((y + by * r) * 2));
+}
+static void round_at(float x, float y, float r, float ax, float ay, float w, float h)
+{
+    Ellipse(ink, (int)((x + (ax - w) * r) * 2), (int)((y + (ay - h) * r) * 2), (int)((x + (ax + w) * r) * 2), (int)((y + (ay + h) * r) * 2));
+}
+/* A picture for each thing you can buy. */
+static void icon(int what, float x, float y, float r, COLORREF color, COLORREF behind)
+{
+    static const float bolt[][2] = {{0.25f, -1}, {-0.6f, 0.15f}, {-0.05f, 0.15f}, {-0.25f, 1}, {0.6f, -0.2f}, {0.05f, -0.2f}};
+    static const float cross_[][2] = {{-0.3f, -0.9f}, {0.3f, -0.9f}, {0.3f, -0.3f}, {0.9f, -0.3f}, {0.9f, 0.3f}, {0.3f, 0.3f}, {0.3f, 0.9f}, {-0.3f, 0.9f}, {-0.3f, 0.3f}, {-0.9f, 0.3f}, {-0.9f, -0.3f}, {-0.3f, -0.3f}};
+    static const float house[][2] = {{-0.45f, -0.95f}, {0.45f, -0.95f}, {0.45f, 0.95f}, {-0.45f, 0.95f}};
+    static const float arrow[][2] = {{-1, -0.13f}, {0.45f, -0.13f}, {0.45f, -0.45f}, {1, 0}, {0.45f, 0.45f}, {0.45f, 0.13f}, {-1, 0.13f}};
+    static const float upper[][2] = {{-0.95f, 0.35f}, {0.75f, -0.75f}, {0.85f, -0.6f}, {-0.85f, 0.5f}};
+    HPEN pen = CreatePen(PS_SOLID, 1, color), thick = CreatePen(PS_SOLID, (int)(r * 0.28f), color), gap = CreatePen(PS_SOLID, (int)(r * 0.2f), behind);
+    HBRUSH full = CreateSolidBrush(color), hole = CreateSolidBrush(behind);
+    HGDIOBJ old_pen = SelectObject(ink, pen), old_brush = SelectObject(ink, full);
+    int i;
+    switch (what) {
+    case BUY_CHARGE: shape(bolt, COUNT(bolt), x, y, r); break;
+    case BUY_MEGATON: {                     /* a blast */
+        float star[32][2];
+        for (i = 0; i < 24; i++) { float a = i * 0.2617994f, l = i & 1 ? 0.55f : i % 4 ? 0.8f : 1; star[i][0] = sinf(a) * l; star[i][1] = -cosf(a) * l; }
+        shape((const float (*)[2])star, 24, x, y, r);
+        SelectObject(ink, hole); SelectObject(ink, gap);
+        round_at(x, y, r, 0, 0, 0.22f, 0.22f);
+        break;
+    }
+    case BUY_HEAT:                          /* an eye with two rays */
+        round_at(x, y, r, 0, -0.3f, 0.95f, 0.5f);
+        SelectObject(ink, hole); round_at(x, y, r, 0, -0.3f, 0.36f, 0.36f);
+        SelectObject(ink, full); round_at(x, y, r, 0, -0.3f, 0.17f, 0.17f);
+        SelectObject(ink, thick); line_to(x, y, r, -0.35f, 0.4f, -0.6f, 0.95f); line_to(x, y, r, 0.35f, 0.4f, 0.6f, 0.95f);
+        break;
+    case BUY_PARALYZE:                      /* frozen */
+        SelectObject(ink, thick);
+        for (i = 0; i < 6; i++) {
+            float a = i * 1.0471976f, u = sinf(a), v = -cosf(a);
+            line_to(x, y, r, 0, 0, u * 0.92f, v * 0.92f);
+            line_to(x, y, r, u * 0.55f, v * 0.55f, u * 0.75f + v * 0.25f, v * 0.75f - u * 0.25f);
+            line_to(x, y, r, u * 0.55f, v * 0.55f, u * 0.75f - v * 0.25f, v * 0.75f + u * 0.25f);
+        }
+        break;
+    case BUY_SHOTS:
+        for (i = -1; i < 2; i++) {
+            round_at(x, y, r, i * 0.68f, i ? -0.1f : -0.45f, 0.27f, 0.27f);
+            SelectObject(ink, thick); line_to(x, y, r, i * 0.62f, i ? 0.35f : 0, i * 0.35f, 0.9f); SelectObject(ink, pen);
+        }
+        break;
+    case BUY_HEALTH: shape(cross_, COUNT(cross_), x, y, r); break;
+    case BUY_SMASH:
+        shape(house, COUNT(house), x, y, r);
+        SelectObject(ink, hole); SelectObject(ink, gap);
+        for (i = 0; i < 6; i++) round_at(x, y, r, i & 1 ? 0.2f : -0.2f, (i / 2 == 0 ? -0.7f : i / 2 == 1 ? 0.6f : 0.82f), 0.05f, 0.04f);
+        shape(arrow, COUNT(arrow), x, y, r);
+        SelectObject(ink, full); SelectObject(ink, pen);
+        shape(arrow, COUNT(arrow), x, y, r * 0.94f);
+        break;
+    case BUY_CUT:
+        round_at(x, y, r, 0, 0, 0.9f, 0.9f);
+        SelectObject(ink, hole); SelectObject(ink, gap);
+        shape(upper, COUNT(upper), x, y, r * 1.15f);
+        break;
+    case BUY_BREAKER:                       /* a planet with a ring, in pieces */
+        round_at(x, y, r, 0, 0, 0.68f, 0.68f);
+        SelectObject(ink, gap);
+        line_to(x, y, r, -0.1f, -0.75f, 0.12f, -0.2f); line_to(x, y, r, 0.12f, -0.2f, -0.18f, 0.1f); line_to(x, y, r, -0.18f, 0.1f, 0.1f, 0.75f);
+        line_to(x, y, r, 0.12f, -0.2f, 0.75f, -0.35f); line_to(x, y, r, -0.18f, 0.1f, -0.75f, 0.05f);
+        SelectObject(ink, thick); line_to(x, y, r, -1, 0.5f, -0.72f, 0.36f); line_to(x, y, r, 0.72f, -0.36f, 1, -0.5f);
+        break;
+    }
+    SelectObject(ink, old_pen); SelectObject(ink, old_brush);
+    DeleteObject(pen); DeleteObject(thick); DeleteObject(gap); DeleteObject(full); DeleteObject(hole);
+}
+
+static void finish_ink(int w, int h)
+{
+    int x, y, k;
+    GdiFlush();
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+        const unsigned *four = inked + y * 2 * SHOP_W * 2 + x * 2;
+        unsigned out = 0xff000000;
+        for (k = 0; k < 24; k += 8) out |= (((four[0] >> k & 255) + (four[1] >> k & 255) + (four[SHOP_W * 2] >> k & 255) + (four[SHOP_W * 2 + 1] >> k & 255) + 2) / 4) << k;
+        shop_pixels[y * w + x] = out;
+    }
+}
+
+static void frame_box(int x, int y, int w, int h, int thick, COLORREF color)
+{
+    box(x, y, w, thick, color); box(x, y + h - thick, w, thick, color);
+    box(x, y, thick, h, color); box(x + w - thick, y, thick, h, color);
+}
+
+static void paint_shop(const char *told)
+{
+    char text[160];
+    int i, k, n;
+    box(0, 0, SHOP_W, SHOP_H, DARK);
+    purple_box(0, 0, SHOP_W, 84);
+    words("SHOP", 32, 21, 48, WHITE, TA_LEFT);
+    snprintf(text, sizeof text, "%d points", score.points);
+    words(text, SHOP_W - 32, 25, 40, WHITE, TA_RIGHT);
+    snprintf(text, sizeof text, "Wave %d done: +%d points", waves.number, waves.bonus);
+    words(text, 32, 97, 20, WHITE, TA_LEFT);
+    for (n = 0, text[0] = 0, i = 0; i < HIT_KINDS && n < (int)sizeof text - 40; i++) if (score.count[i])
+        n += snprintf(text + n, sizeof text - n, "%s%d %s", n ? ",  " : "", score.count[i], score.count[i] == 1 ? destroyed[i].one : destroyed[i].many);
+    words(text, SHOP_W - 32, 99, 17, GRAY, TA_RIGHT);
+    for (i = 0; i < SHOP; i++) {
+        const int w = 304, h = 142, x = 32 + i % CARDS * (w + 12), y = 132 + i / CARDS * (h + 12), on = i == rogue.row, costs = price(i), can = costs && score.points >= costs;
+        const COLORREF back = on ? RGB(84, 20, 150) : CARD;
+        box(x, y, w, h, back);
+        frame_box(x, y, w, h, on ? 4 : 2, on ? WHITE : RGB(74, 52, 112));
+        icon(i, x + 46, y + 56, 30, WHITE, back);
+        words(shop[i].name, x + 90, y + 14, strlen(shop[i].name) > 22 ? 15 : 17, WHITE, TA_LEFT);
+        if (costs) snprintf(text, sizeof text, "%s  \xe2\x86\x92  %s", shop[i].step[rogue.level[i]], shop[i].step[rogue.level[i] + 1]);
+        else snprintf(text, sizeof text, "%s", shop[i].step[rogue.level[i]]);
+        words(text, x + 90, y + 44, 22, on ? WHITE : RGB(205, 170, 255), TA_LEFT);
+        for (n = 1; n < SHOP_STEPS && shop[i].cost[n]; n++) {}
+        for (k = 1; k < n; k++) box(x + 92 + (k - 1) * 26, y + 80, 20, 8, k <= rogue.level[i] ? WHITE : RGB(80, 62, 110));    /* how many of them you have */
+        if (can) purple_box(x + 12, y + h - 40, w - 24, 28);
+        else box(x + 12, y + h - 40, w - 24, 28, RGB(26, 18, 40));
+        if (costs) snprintf(text, sizeof text, "%d points", costs);
+        words(costs ? text : "You have the best one", x + w / 2, y + h - 36, 18, can ? WHITE : GRAY, TA_CENTER);
+    }
+    i = rogue.row == NEXT_WAVE;
+    if (i) purple_box(32, 598, SHOP_W - 64, 54);
+    else box(32, 598, SHOP_W - 64, 54, CARD);
+    frame_box(32, 598, SHOP_W - 64, 54, i ? 4 : 2, i ? WHITE : RGB(74, 52, 112));
+    snprintf(text, sizeof text, "START WAVE %d", waves.number + 1);
+    words(text, SHOP_W / 2, 609, 28, WHITE, TA_CENTER);
+    words(*told ? told : vr_seen ? "Sticks: choose     Trigger: buy     Both sticks in: next wave" : "Arrow keys: choose     Enter: buy     Keypad 0: next wave", SHOP_W / 2, 664, 20, *told ? WHITE : GRAY, TA_CENTER);
+    frame_box(0, 0, SHOP_W, SHOP_H, 4, PURPLE);
+    finish_ink(SHOP_W, SHOP_H);
+}
+
+#define BANNER_W         700
+#define BANNER_H         150
+static void paint_banner(void)
+{
+    box(0, 0, BANNER_W, BANNER_H, DARK);
+    purple_box(0, 0, BANNER_W, 100);
+    frame_box(0, 0, BANNER_W, BANNER_H, 4, WHITE);
+    words(banner.big, BANNER_W / 2, 18, 64, WHITE, TA_CENTER);
+    words(banner.small, BANNER_W / 2, 108, 24, WHITE, TA_CENTER);
+    finish_ink(BANNER_W, BANNER_H);
+}
+
+/* These only draw when something changed. */
+static void show_middle(int on)
+{
+    static char last[400];
+    char now[400] = "";
+    int i, n;
+    const char *told = message_until && (int)(message_until - GetTickCount()) > 0 ? message : "";
+    if (mega->version < 5) return;
+    if (on && waves.shop && menu_open) {
+        n = snprintf(now, sizeof now, "shop %d %d %d %d %d ", rogue.row, score.points, score.all, waves.number, vr_seen);
+        for (i = 0; i < SHOP; i++) n += snprintf(now + n, sizeof now - n, "%d", rogue.level[i]);
+        snprintf(now + n, sizeof now - n, " %s", told);
+    } else if (on && banner.until && (int)(banner.until - GetTickCount()) > 0) snprintf(now, sizeof now, "banner %s %s", banner.big, banner.small);
+    if (!strcmp(now, last)) return;
+    strcpy(last, now);
+    if (!*now || !start_ink()) { mega->show_picture(MIDDLE, NULL, 0, 0, 0); return; }
+    if (*now == 's') { paint_shop(told); mega->show_picture(MIDDLE, shop_pixels, SHOP_W, SHOP_H, SHOP_SIZE); }
+    else { paint_banner(); mega->show_picture(MIDDLE, shop_pixels, BANNER_W, BANNER_H, SHOP_SIZE * BANNER_H / SHOP_H); }
+}
+
 static void show_hud(int on)
 {
-    static int bar = -1, stars = -1, points = -1, news = -1;
-    static unsigned pixels[STARS_W * SCORE_H];
-    int want, fresh;
+    static int bar = -1;
+    static char last[300];
+    static unsigned pixels[PANEL_W * PANEL_H];
+    char now[300] = "", wave_text[40], left_text[40], points_text[40], news[80] = "";
+    int want;
     if (mega->version < 5) return;
-    want = on ? (int)ceilf(fminf(health.left / full_health(), 1) * 50 - 0.01f) : -1;
+    want = on && (rogue.on || health.left < full_health()) ? (int)ceilf(fminf(health.left / full_health(), 1) * 50 - 0.01f) : -1;
     if (want != bar) {
         bar = want;
         if (bar >= 0) paint_bar(pixels, bar / 50.0f);
         mega->show_picture(TOP_LEFT, bar >= 0 ? pixels : NULL, BAR_W, BAR_H, BAR_H * HUD_SCALE);
     }
-    want = on ? wanted.level : -1;
-    fresh = on && score.many && (int)(score.until - GetTickCount()) > 0 ? score.many * HIT_KINDS + score.kind : 0;
-    if (want != stars || (on && (score.points != points || fresh != news))) {
-        char text[64];
-        stars = want;
-        points = score.points;
-        news = fresh;
-        if (stars >= 0) {
-            memset(pixels, 0, sizeof pixels);
-            paint_stars(pixels, stars);
-            snprintf(text, sizeof text, "%d points", points);
-            write_line(pixels, text, 64, 28);
-            if (fresh) {
-                snprintf(text, sizeof text, "+%d  %d %s", score.many * destroyed[score.kind].points, score.many, score.many == 1 ? destroyed[score.kind].one : destroyed[score.kind].many);
-                write_line(pixels, text, 100, 20);
-            }
-        }
-        mega->show_picture(TOP_RIGHT, stars >= 0 ? pixels : NULL, STARS_W, SCORE_H, SCORE_H * HUD_SCALE);
+    on = on && (rogue.on || score.all);
+    if (on) {
+        int top = 0;
+        if (score.many && (int)(score.until - GetTickCount()) > 0)
+            snprintf(news, sizeof news, "+%d  %d %s", score.many * destroyed[score.kind].points, score.many, score.many == 1 ? destroyed[score.kind].one : destroyed[score.kind].many);
+        snprintf(wave_text, sizeof wave_text, "WAVE %d", waves.number);
+        snprintf(left_text, sizeof left_text, waves.shop ? "done" : enemies_left() == 1 ? "1 enemy left" : "%d enemies left", enemies_left());
+        snprintf(points_text, sizeof points_text, "%d points", score.points);
+        snprintf(now, sizeof now, "%d|%s|%s|%s|%s", rogue.on, wave_text, left_text, points_text, news);
+        if (!strcmp(now, last)) return;
+        memset(pixels, 0, sizeof pixels);
+        if (rogue.on) { write_line(pixels, wave_text, 0, 32); write_line(pixels, left_text, 38, 20); top = 66; }
+        write_line(pixels, points_text, top, 28);
+        write_line(pixels, news, top + 36, 20);
     }
+    if (!strcmp(now, last)) return;
+    strcpy(last, now);
+    mega->show_picture(TOP_RIGHT, on ? pixels : NULL, PANEL_W, PANEL_H, PANEL_H * HUD_SCALE);
 }
 
 static void draw(int playing)
@@ -7484,7 +7693,8 @@ static void draw(int playing)
         if (vr_seen) ADD("VR: stick up / down, trigger: go, B or Y: close\n");
     } else if (menu_open) {
         const char *mark;
-        if (rogue.on) {
+        if (rogue.on && mega->version >= 5) {}       /* it's a picture */
+        else if (rogue.on) {
             ADD("ROGUELIKE SHOP\nYou have %d points\n\n", score.points);
             for (i = 0; i < SHOP; i++) {
                 int costs = price(i);
@@ -7492,8 +7702,8 @@ static void draw(int playing)
                 if (costs) ADD("%s%s:  %s   next: %s for %d%s\n", mark, shop[i].name, shop[i].step[rogue.level[i]], shop[i].step[rogue.level[i] + 1], costs, score.points >= costs ? "  (you can buy it)" : "");
                 else ADD("%s%s:  %s   (the best)\n", mark, shop[i].name, shop[i].step[rogue.level[i]]);
             }
-            ADD("\nUp / Down: select     Right: buy     Keypad 0: close\n");
-            if (vr_seen) ADD("VR: stick up / down to select, right to buy, both sticks in: close\n");
+            ADD("\nArrow keys: select     Enter: buy     Keypad 0: next wave\n");
+            if (vr_seen) ADD("VR: sticks to select, trigger to buy, both sticks in: next wave\n");
         } else
         ADD("VILLAIN SANDBOX\nKeypad 0: open or close this menu\nKeypad . : go to a city, planet, moon or galaxy\n\n");
         if (!rogue.on) {
@@ -7504,14 +7714,13 @@ static void draw(int playing)
         ADD("%sMultishot:  < %d >%s\n", ARROW(ROW_SHOTS), shot_counts[shots], shots ? "" : "  (normal)");
         ADD("%sMultishot spread:  < %g degree%s >\n", ARROW(ROW_SPREAD), spreads[spread], spreads[spread] == 1 ? "" : "s");
         ADD("%sHeat vision cuts planets in half:  < %s >%s\n", ARROW(ROW_CUT), cut_planets ? "on" : "off", cut_planets ? "" : "  (normal)");
-        ADD("%sWanted level:  < %s >%s\n", ARROW(ROW_WANTED), wanted_on ? "on" : "off", wanted_on ? "" : "  (normal)");
         ADD("%sEnemy:  < %s >  (%d/%d)\n\n", ARROW(ROW_ENEMY), enemies[enemy].name, enemy + 1, COUNT(enemies));
 #undef ARROW
         ADD("Up / Down: select     Left / Right: change\n");
         ADD("Keypad 8: spawn 1     Keypad 5: spawn %d     K: remove all\nKeypad 7 / 9: change enemy without the menu\nKeypad 1: hide the hands and all text     Keypad 3: slow motion\nEnemies here now: %d\n", WAVE, enemy_count);
         if (vr_seen) ADD("VR: sticks to select and change, B or Y: go somewhere, A or X: spawn 1, both sticks in: close\n");
         }
-        if (score.all) {
+        if (score.all && !rogue.on) {
             ADD("\nDestroyed:");
             for (i = 0; i < HIT_KINDS; i++) if (score.count[i]) ADD("  %d %s", score.count[i], score.count[i] == 1 ? destroyed[i].one : destroyed[i].many);
             ADD("\n%d points in all\n", score.all);
@@ -7529,8 +7738,8 @@ static void draw(int playing)
             "In VR: press both thumbsticks in to open the menu. To charge, hold a trigger with\nboth hands close together. To fire, push them forward.\nThe right stick up and down looks up and down.\n\n"
             "This goes away by itself. Keypad 0 shows the menu.\n");
     }
-    if (mega->version < 5 && playing && wanted.level && !typing && !photo) ADD("%sWANTED  %.*s   Health %.0f\n", n ? "\n" : "", wanted.level * 2, "* * * * * ", health.left);   /* an older loader */
-    if (playing && message_until && (int)(message_until - GetTickCount()) > 0) ADD("%s%s\n", n ? "\n" : "", message);
+    if (mega->version < 5 && playing && rogue.on && !typing && !photo) ADD("%sWave %d   Enemies left: %d   Points: %d   Health: %.0f\n", n ? "\n" : "", waves.number, enemies_left(), score.points, health.left);     /* an older loader */
+    if (playing && !(waves.shop && menu_open && mega->version >= 5) && message_until && (int)(message_until - GetTickCount()) > 0) ADD("%s%s\n", n ? "\n" : "", message);
     if (n >= (int)sizeof text) n = sizeof text - 1;
     if (n && text[n - 1] == '\n') text[n - 1] = 0;
     mega->show_text(text);
@@ -7600,14 +7809,31 @@ static int step(int index, int by, int count)
     return index < 0 ? 0 : index >= count ? count - 1 : index;
 }
 
+static void next_wave(void)
+{
+    menu_open = 0;
+    message_until = 0;
+    start_wave(waves.number + 1);
+}
+
 /* The arrow keys in the menu. Returns which way to change the enemy, if that's
  * the row they were used on. */
 static int menu_arrows(void)
 {
     int down = repeats(DOWN), up = repeats(UP), right = repeats(RIGHT), left = repeats(LEFT), by = right - left;
     if (rogue.on) {
-        rogue.row = (rogue.row + down - up + SHOP) % SHOP;
-        if (right) buy(rogue.row);
+        if (rogue.row == NEXT_WAVE) {
+            if (up) rogue.row = SHOP - 2;
+            else if (down) rogue.row = 1;
+        } else {
+            int column = rogue.row % CARDS, line = rogue.row / CARDS + down - up;
+            column = (column + by + CARDS) % CARDS;
+            rogue.row = line < 0 || line * CARDS >= SHOP ? NEXT_WAVE : line * CARDS + column;
+        }
+        if (pressed(ENTER) || mega->key_pressed(PAD_ENTER)) {
+            if (rogue.row == NEXT_WAVE) next_wave();
+            else buy(rogue.row);
+        }
         return 0;
     }
     row = (row + down - up + ROWS) % ROWS;
@@ -7624,9 +7850,6 @@ static int menu_arrows(void)
     } else if (row == ROW_CUT) {
         cut_planets = step(cut_planets, by, COUNT(off_on));
         mega->log("heat vision cuts planets: %s", cut_planets ? "on" : "off");
-    } else if (row == ROW_WANTED) {
-        wanted_on = step(wanted_on, by, COUNT(off_on));
-        mega->log("wanted level: %s", wanted_on ? "on" : "off");
     } else {
         int i = row - ROW_RELOADS;
         reload[i] = step(reload[i], by, COUNT(reloads));
@@ -7637,7 +7860,7 @@ static int menu_arrows(void)
 
 static void frame(void)
 {
-    static int arrows_taken, vr_taken;
+    static int arrows_taken, vr_taken, enter_taken;
     int playing, i;
     GLOBAL(BYTE, FREE_UNLOCKED) = 1;
     playing = last_update && GetTickCount() - last_update < 300 && in_free_mode();
@@ -7650,7 +7873,7 @@ static void frame(void)
         if (!playing) mega->flash(0);       /* a supernova carries on after a pause */
         mega->log(playing ? "playing Free Mode" : "not playing (menu, loading or another mode)");
         for (i = 0; i < COUNT(own_keys); i++) mega->hide_key(own_keys[i], playing);
-        if (!playing) { stop_typing(); want_spawn = want_clear = 0; wanted_kind = -1; want_city[0] = go_on.city[0] = 0; }
+        if (!playing) { stop_typing(); want_spawn = want_clear = 0; next_kind = -1; want_city[0] = go_on.city[0] = 0; }
     }
     read_vr(playing);
     if (closing && !typing) {               /* the keys come back once all are up */
@@ -7660,6 +7883,8 @@ static void frame(void)
     if (playing && !closing) {
         if (pressed(PAD0)) {
             if (typing) stop_typing();
+            else if (rogue.on && !waves.shop) say("The shop opens when this wave is over");
+            else if (rogue.on && menu_open) next_wave();
             else { menu_open = !menu_open; mega->log(menu_open ? "menu opened" : "menu closed"); }
         } else if (typing) {
             type_keys();
@@ -7688,6 +7913,12 @@ static void frame(void)
             photo_keys();
         }
     }
+    if (rogue.on) menu_open = playing && waves.shop && !typing && !closing;
+    if (enter_taken != (playing && rogue.on && menu_open)) {
+        enter_taken = !enter_taken;
+        mega->hide_key(ENTER, enter_taken);
+        mega->hide_key(PAD_ENTER, enter_taken);
+    }
     if (arrows_taken != (playing && menu_open)) {
         arrows_taken = !arrows_taken;
         for (i = 0; i < COUNT(menu_keys); i++) mega->hide_key(menu_keys[i], arrows_taken);
@@ -7701,7 +7932,8 @@ static void frame(void)
         mega->block_vr(vr_taken);
     }
     save_settings(!playing);
-    show_hud(playing && wanted_on && !photo);
+    show_hud(playing && !photo);
+    show_middle(playing && !photo);
     draw(playing);
 }
 
