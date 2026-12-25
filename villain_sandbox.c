@@ -6449,8 +6449,12 @@ static char __attribute__((fastcall, force_align_arg_pointer)) my_ufo_states(BYT
 static const float wanted_from[] = {8, 40, 120, 300, 600};
 static const struct { int most; float wait, speed; } wanted_does[] = {{0, 0, 0}, {1, 10, 140}, {2, 8, 180}, {3, 6, 220}, {4, 5, 280}, {6, 4, 360}};      /* the speed, m/s, is for those that ram him */
 static const int wanted_kinds[] = {5, 0, 1, 0, 4, 11};
-static struct { BYTE *ufo; int laser, chases, on, steered, pulled; float age, leaves, place[3], speed[3], half, time, end[3], burnt; } hunters[16];
+static struct { BYTE *ufo; int laser, chases, on, steered, pulled, dazed; float age, leaves, place[3], speed[3], half, time, end[3], burnt; } hunters[16];
 static struct { BYTE *was[64]; int count, kind; float left; } spawned = {.kind = -1};
+
+/* 8 and 9 are dying. The ones above are not: a hit that doesn't kill it puts it in 10 for a moment, and then it goes on. */
+static int is_dying(BYTE *ufo) { int state = *(int *)(ufo + UFO_STATE_NOW); return state == UFO_DYING || state == UFO_DYING + 1; }
+static int is_dazed(BYTE *ufo) { return *(int *)(ufo + UFO_STATE_NOW) > UFO_DYING + 1; }
 
 static List *enemies_here(BYTE *player)
 {
@@ -6626,7 +6630,7 @@ static char __attribute__((thiscall, force_align_arg_pointer)) my_attack(BYTE *p
 {
     BYTE *ufo = *(BYTE **)(part + ATTACK_OF);
     int i;
-    for (i = 0; ufo && i < COUNT(hunters); i++) if (hunters[i].ufo == ufo && hunters[i].chases && *(int *)(ufo + UFO_STATE_NOW) < UFO_DYING) return 0;
+    for (i = 0; ufo && i < COUNT(hunters); i++) if (hunters[i].ufo == ufo && hunters[i].chases && !is_dying(ufo)) return 0;
     for (i = 0; i < COUNT(attack_tables); i++) if (*(BYTE **)part == AT(attack_tables[i])) return real_attacks[i](part, seconds);
     return 0;
 }
@@ -6723,7 +6727,7 @@ static void __attribute__((thiscall, force_align_arg_pointer)) my_move_object(BY
 {
     int i;
     for (i = 0; i < COUNT(hunters); i++) {
-        if (hunters[i].ufo != object || !hunters[i].steered || *(int *)(object + UFO_STATE_NOW) >= UFO_DYING) continue;
+        if (hunters[i].ufo != object || !hunters[i].steered || is_dying(object) || is_dazed(object)) continue;
         if (place != hunters[i].place && apart(place, hunters[i].place) > 0.01f) { hunters[i].pulled++; place = hunters[i].place; }
         break;
     }
@@ -6765,7 +6769,17 @@ static void run_wanted(BYTE *player, float seconds)
     for (i = 0; i < COUNT(hunters); i++) {
         if (!hunters[i].ufo) continue;
         if (!list || !is_listed(list, hunters[i].ufo)) { hunters[i].ufo = NULL; continue; }
-        if (*(int *)(hunters[i].ufo + UFO_STATE_NOW) >= UFO_DYING) {
+        if (is_dazed(hunters[i].ufo)) {         /* the game throws it around, and it comes after him again when that's over */
+            if (!hunters[i].dazed) mega->log("enemy %p is hit but not dead", hunters[i].ufo);
+            hunters[i].dazed = 1;
+            hunters[i].steered = hunters[i].on = 0;
+            hunters[i].time = 0;
+            memset(hunters[i].speed, 0, sizeof hunters[i].speed);
+            chasing += hunters[i].chases;
+            continue;
+        }
+        if (hunters[i].dazed) { hunters[i].dazed = 0; mega->log("enemy %p goes on after the hit, state %d", hunters[i].ufo, *(int *)(hunters[i].ufo + UFO_STATE_NOW)); }
+        if (is_dying(hunters[i].ufo)) {
             mega->log("the enemy after you is done for");
             hunters[i].ufo = NULL;
             add_heat(10);
