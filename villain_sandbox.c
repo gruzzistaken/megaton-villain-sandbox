@@ -6429,8 +6429,11 @@ static char __attribute__((fastcall, force_align_arg_pointer)) my_ufo_states(BYT
 #define LASER_KIND       0              /* in enemies[] */
 #define HUNT_LOST        15000.0f       /* m. Too far behind; another one comes */
 #define HUNT_LEAVES      8.0f           /* s, straight up, and then it's gone */
-#define LASER_REACH      600.0f
-#define LASER_STAYS      180.0f         /* how close those come */
+#define LASER_REACH      900.0f
+#define LASER_STAYS      250.0f         /* how close those come, over the ground */
+#define LASER_STANDS     185.0f         /* m from the ground to its middle. It walks on long legs, so it must not fly after him */
+#define LASER_WALKS      45.0f          /* m/s */
+#define LASER_HURRIES    130.0f         /* when it's too far to fire */
 #define LASER_AIMS       1.1f           /* s, a thin line first, so you can get away */
 #define LASER_FIRES      1.4f
 #define LASER_RESTS      3.0f
@@ -6607,7 +6610,7 @@ static int run_hunter(BYTE *player, int i, float fast, float seconds)
     const float *at = (float *)(player + 0x194);
     BYTE *ufo = hunters[i].ufo;
     float place[3], way[3], away, want, high, low, half;
-    int k;
+    int k, walks;
     if (hunters[i].steered) memcpy(place, hunters[i].place, 12);
     else memcpy(place, place_of(ufo), 12);
     if (!hunters[i].half) {
@@ -6638,14 +6641,23 @@ static int run_hunter(BYTE *player, int i, float fast, float seconds)
         return 0;
     }
     want = fmaxf(wanted_does[wanted.level ? wanted.level : 1].speed, fminf(away / 3, 1500));
-    if (hunters[i].laser) want = away > LASER_STAYS + 40 ? want : away < LASER_STAYS - 40 ? -40 : 0;
+    walks = hunters[i].laser && !hunters[i].leaves;
+    if (walks) {
+        way[1] = 0;
+        away = sqrtf(dot(way, way));
+        want = away > LASER_REACH ? LASER_HURRIES : away > LASER_STAYS ? LASER_WALKS : 0;
+    }
     for (k = 0; k < 3; k++) {
         hunters[i].speed[k] += ((away > 0 ? way[k] / away * want : 0) - hunters[i].speed[k]) * (1 - expf(-3 * seconds));
         if (hunters[i].leaves) hunters[i].speed[k] = k == 1 ? hunters[i].leaves * 100 : hunters[i].speed[k] * expf(-seconds);
         place[k] += hunters[i].speed[k] * seconds;
     }
+    if (walks) {                            /* up and down with the ground, gently */
+        hunters[i].speed[1] = 0;
+        place[1] += (LASER_STANDS - do_height(place)) * (1 - expf(-1.5f * seconds));
+    }
     high = do_height(place) - half;
-    low = away > 300 ? 90 : 5;          /* over the buildings until it's close */
+    low = walks ? -1e9f : away > 300 ? 90 : 5;          /* over the buildings until it's close */
     if (high < low) { place[1] += fminf(low - high, 60 * seconds + (high < 0 ? -high : 0)); if (hunters[i].speed[1] < 0) hunters[i].speed[1] = 0; }
     memcpy(ufo + UFO_PLACE, place, 12);
     for (k = 0; k < 3; k++) ((float *)(ufo + UFO_SPEED))[k] = hunters[i].speed[k] * seconds;    /* it goes on like this when it dies */
