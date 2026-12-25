@@ -1,0 +1,299 @@
+/* Only in the build for testing (sh build.sh link), never in a release. It lets a program outside the game play it:
+ * Mods\test_live.txt says what's going on, a few times a second, and what's in Mods\test_do.txt gets done, one line after the other.
+ *   run | free                  from the main menu
+ *   wait 3 | until shop | until enemy | until over      the next line waits (at most 90 s)
+ *   city paris | goto 0 300 0 | fly 100 0 0 2           (m/s and s, x y z)
+ *   side 100 3 | look 0 -1 0                            fly sideways, seen from the closest enemy; look somewhere
+ *   aim 1 | aim 0 | fire 0.1 | right 1                  keep looking at the closest enemy; hold a mouse button for so many seconds
+ *   enemy 1 | wave 3 | points 5000 | health 50 | buy 6 | next | clear
+ *   snap name                                           a picture, Mods\test_name.bmp */
+#define INPUT            0xa8256c       /* +0x40: what the mouse does, buttons from +0xc on */
+#define IN_FRONT         0x888eb0       /* is the game's window in front? */
+static struct {
+    char lines[64][96];
+    int next, count, was_held[2], aim, sideways, picked, ended;
+    float wait, fly[3], flies, side, sides, hold[2], off[2], look[3], frames, since;
+    BYTE *item;
+    char until[16];
+} link;
+static void test_path(char *out, const char *name) { snprintf(out, MAX_PATH, "%.*s%s", (int)(strrchr(settings_path, '\\') + 1 - settings_path), settings_path, name); }
+
+static void test_read(void)
+{
+    static DWORD last;
+    char path[MAX_PATH], line[96];
+    FILE *file;
+    if (GetTickCount() - last < 100) return;
+    last = GetTickCount();
+    test_path(path, "test_do.txt");
+    if (!(file = fopen(path, "r"))) return;
+    if (link.next >= link.count) link.next = link.count = 0;
+    while (fgets(line, sizeof line, file) && link.count < COUNT(link.lines)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!strcmp(line, "stop")) { link.next = link.count = 0; link.wait = link.flies = link.sides = link.hold[0] = link.hold[1] = 0; link.aim = 0; link.until[0] = 0; continue; }
+        if (line[0]) strcpy(link.lines[link.count++], line);
+    }
+    fclose(file);
+    DeleteFileA(path);
+}
+
+static int closest_hunter(BYTE *player)
+{
+    int i, best = -1;
+    float least = 1e9f;
+    for (i = 0; i < COUNT(hunters); i++) {
+        float away;
+        if (!hunters[i].ufo || hunters[i].leaves) continue;
+        away = apart(place_of(hunters[i].ufo), (float *)(player + 0x194));
+        if (away < least) { least = away; best = i; }
+    }
+    return best;
+}
+
+static const char *test_dots(BYTE *ufo)
+{
+    static char text[300];
+    BYTE *dots[16];
+    int n = find_dots(ufo, dots, COUNT(dots), 0, 0), i, length = 0;
+    text[0] = 0;
+    for (i = 0; i < n && length < 240; i++) length += snprintf(text + length, sizeof text - length, ", dot %.1f/%.1f %04x flags %x", *(float *)(dots[i] + DOT_LEFT), *(float *)(dots[i] + DOT_FULL), *(WORD *)(dots[i] + DOT_YELLOW), *(unsigned *)(*(BYTE **)(dots[i] + DOT_OBJECT) + 0x10c));
+    return text;
+}
+
+static void test_live(BYTE *player)
+{
+    static DWORD last;
+    char path[MAX_PATH], other[MAX_PATH];
+    FILE *file;
+    int i, flying = 0;
+    if (GetTickCount() - last < 200) return;
+    test_path(path, "test_live.txt");
+    test_path(other, "test_live.tmp");
+    if (!(file = fopen(other, "w"))) return;
+    fprintf(file, "clock %lu\nplaying %d\nfps %.0f\nmenu_item %d\ncommands_left %d%s\n", GetTickCount(), was_playing, link.frames * 1000 / (GetTickCount() - last), link.item != NULL, link.count - link.next, link.until[0] ? " (waiting)" : "");
+    link.frames = 0;
+    last = GetTickCount();
+    if (player && was_playing) {
+        const float *at = (float *)(player + 0x194), *look = (float *)(player + LOOKS_AT);
+        fprintf(file, "at %.0f %.0f %.0f\nlook %.2f %.2f %.2f\naiming off by %.4f %.4f\ncharge %.2f\nreload %.1f %.1f %.1f\n", at[0], at[1], at[2], look[0], look[1], look[2],
+                link.off[0], link.off[1], *charge_of(player), *(float *)(player + RELOAD_LEFT), *(float *)(player + RELOAD_LEFT + 4), *(float *)(player + RELOAD_LEFT + 8));
+        fprintf(file, "side %.2f %.2f %.2f, up %.2f %.2f %.2f\n", look[3], look[4], look[5], look[6], look[7], look[8]);
+        fprintf(file, "roguelike %d\ncity %s there %d wide %.0f\nhealth %.1f of %.0f beaten %.1f\nwave %d left %d alive %d shop %d wait %.1f\npoints %d of %d\n", rogue.on, rogue.on ? arenas[arena.city].shown : "-", arena.there, arena.wide,
+                health.left, full_health(), health.beaten, waves.number, enemies_left(), waves.alive, waves.shop, waves.wait, score.points, score.all);
+        for (i = 0; i < SHOP; i++) fprintf(file, "%s%s %d", i ? ", " : "shop ", shop[i].name, rogue.level[i]);
+        fprintf(file, "\n");
+        for (i = 0; i < COUNT(hunters); i++) {
+            const float *p;
+            if (!hunters[i].ufo) continue;
+            p = place_of(hunters[i].ufo);
+            fprintf(file, "enemy %d %s%s%s: %.0f m away, at %.0f %.0f %.0f, state %d, %.0f m/s, age %.1f, on %d, time %.1f, burst %d, lives %d%s%s\n", i, hunters[i].laser ? "laser" : hunters[i].shoots ? "shooter" : "rammer",
+                    hunters[i].chases ? "" : " (own)", hunters[i].leaves ? " leaves" : "", apart(p, at), p[0], p[1], p[2], *(int *)(hunters[i].ufo + UFO_STATE_NOW), sqrtf(dot(hunters[i].speed, hunters[i].speed)),
+                    hunters[i].age, hunters[i].on, hunters[i].time, hunters[i].burst, hunters[i].lives, hunters[i].dazed ? " dazed" : "", test_dots(hunters[i].ufo));
+        }
+        for (i = 0; i < COUNT(bolts); i++) flying += bolts[i].left > 0;
+        fprintf(file, "shots flying %d\n", flying);
+        fprintf(file, "message %s\nbanner %s / %s\n", (int)(message_until - GetTickCount()) > 0 ? message : "", (int)(banner.until - GetTickCount()) > 0 ? banner.big : "", (int)(banner.until - GetTickCount()) > 0 ? banner.small : "");
+    }
+    fclose(file);
+    MoveFileExA(other, path, MOVEFILE_REPLACE_EXISTING);
+}
+
+static int test_done(void)              /* what "until" waits for */
+{
+    if (!strcmp(link.until, "shop")) return waves.shop;
+    if (!strcmp(link.until, "enemy")) return waves.alive > 0;
+    if (!strcmp(link.until, "over")) return health.beaten > 0;
+    if (!strcmp(link.until, "play")) return was_playing;
+    if (!strcmp(link.until, "there")) return arena.there;
+    if (!strcmp(link.until, "menu")) return link.item != NULL;
+    return 1;
+}
+
+static void test_do(BYTE *player, float seconds)
+{
+    if (link.wait > 0) link.wait -= seconds;
+    if (link.until[0]) {
+        if (test_done() || link.wait <= 0) { mega->log("test: %s %s", link.until, link.wait > 0 ? "came" : "never came"); link.until[0] = 0; link.wait = 0; }
+        else return;
+    }
+    while (link.next < link.count && link.wait <= 0) {
+        char *line = link.lines[link.next++], word[16] = "", *rest;
+        float n[4] = {0};
+        int k;
+        sscanf(line, "%15s", word);
+        rest = strchr(line, ' ') ? strchr(line, ' ') + 1 : line + strlen(line);
+        sscanf(rest, "%f %f %f %f", n, n + 1, n + 2, n + 3);
+        mega->log("test: %s", line);
+        if (!strcmp(word, "wait")) link.wait = n[0];
+        else if (!strcmp(word, "until")) { snprintf(link.until, sizeof link.until, "%s", rest); link.wait = 90; return; }
+        else if (!strcmp(word, "snap")) {
+            void (*snap)(const char *) = (void (*)(const char *))(void *)GetProcAddress(GetModuleHandleA("dinput8.dll"), "test_snap");
+            char name[64], path[MAX_PATH];
+            snprintf(name, sizeof name, "test_%.40s.bmp", rest);
+            test_path(path, name);
+            if (snap) snap(path);
+            link.wait = 0.1f;
+        } else if (!strcmp(word, "run") || !strcmp(word, "free")) {
+            BYTE *item = link.item;
+            if (!item || was_playing) { mega->log("test: no main menu"); continue; }
+            link.item = NULL;
+            rogue.picked = word[0] == 'r';
+            ((void (__cdecl *)(void *))AT(PICKS_FREE))(item);
+            link.wait = 1;
+        } else if (!player || !was_playing) mega->log("test: not playing, so that did nothing");
+        else if (!strcmp(word, "city")) snprintf(want_city, sizeof want_city, "%s", rest);
+        else if (!strcmp(word, "goto")) move_player(player, n);
+        else if (!strcmp(word, "fly")) { memcpy(link.fly, n, 12); link.flies = n[3]; }
+        else if (!strcmp(word, "side")) { link.side = n[0]; link.sides = n[1]; }
+        else if (!strcmp(word, "aim")) link.aim = (int)n[0];
+        else if (!strcmp(word, "look")) { memcpy(link.look, n, 12); link.aim = 2; }
+        else if (!strcmp(word, "fire")) link.hold[0] = n[0];
+        else if (!strcmp(word, "right")) link.hold[1] = n[0];
+        else if (!strcmp(word, "enemy") && n[0] >= 0 && n[0] < COUNT(enemies)) { if (rogue.on) waves.to_come++; next_kind = (int)n[0]; want_spawn = 1; }
+        else if (!strcmp(word, "wave")) { waves.shop = 0; start_wave((int)n[0]); }
+        else if (!strcmp(word, "hold")) waves.wait = n[0];          /* no enemies of its own for so long */
+        else if (!strcmp(word, "points")) score.points = (int)n[0];
+        else if (!strcmp(word, "health")) health.left = n[0];
+        else if (!strcmp(word, "buy") && n[0] >= 0 && n[0] < SHOP) buy((int)n[0]);
+        else if (!strcmp(word, "next")) next_wave();
+        else if (!strcmp(word, "die")) { health.calm = 0; hurt(1e9f); }
+        else if (!strcmp(word, "trip")) { pick_arena(0); }           /* the next city at once */
+        else if (!strcmp(word, "clear")) want_clear = 1;
+        else mega->log("test: I don't know %s", word);
+        for (k = 0; k < 2; k++) if (link.hold[k] > 0) mega->log("test: button %d for %.2f s", k, link.hold[k]);
+    }
+}
+
+/* The game turns him by how far the pointer got from the middle, so this adds to that. */
+#define ASKS_POINTER     0x5b29fe
+#define ASK_POINTER      0x889460       /* thiscall(input, out), the place is in out[5] and out[6] */
+static int moved_pointer[2];
+static int __attribute__((fastcall, force_align_arg_pointer)) test_pointer(void *input, void *unused, int *out)
+{
+    int answer = ((int (__thiscall *)(void *, int *))AT(ASK_POINTER))(input, out);
+    (void)unused;
+    out[5] += moved_pointer[0];
+    out[6] += moved_pointer[1];
+    moved_pointer[0] = moved_pointer[1] = 0;
+    return answer;
+}
+
+
+static void test_aim(BYTE *player)
+{
+    const float *look = (float *)(player + LOOKS_AT), *side = look + 3, *at = (float *)(player + 0x194), *spot;
+    float way[3], off[2];
+    BYTE *dots[16], *dot_at = NULL;
+    int i = closest_hunter(player), k, n;
+    if (link.aim == 2) memcpy(way, link.look, 12);
+    else {
+        if (i < 0) return;
+        n = find_dots(hunters[i].ufo, dots, COUNT(dots), 0, 0);         /* one that's destroyed has no object any more */
+        for (k = 0; k < n; k++) if (!dot_at || dots[k] == hunters[i].dot) dot_at = dots[k];
+        spot = dot_at ? NULL : place_of(hunters[i].ufo);
+        if (spot) for (k = 0; k < 3; k++) way[k] = spot[k] - at[k];
+        else {
+            const float *box = box_of(*(BYTE **)(dot_at + DOT_OBJECT));
+            for (k = 0; k < 3; k++) way[k] = (box[k] + box[k + 3]) / 2 - at[k];
+        }
+    }
+    if (!make_unit(way)) return;
+    /* sideways goes round the world's up, and he can also hang upside down, so where he's heading comes from his side */
+    off[0] = remainderf(atan2f(way[0], way[2]) - atan2f(-side[2], side[0]), 6.2831853f);
+    off[1] = remainderf(asinf(fmaxf(-1, fminf(1, way[1]))) - atan2f(look[1], (look[2] * side[0] - look[0] * side[2]) / (sqrtf(side[0] * side[0] + side[2] * side[2]) + 1e-6f)), 6.2831853f);
+    for (k = 0; k < 2; k++) {
+        link.off[k] = off[k];
+        moved_pointer[k] = (int)((k ? -1 : 1) * fmaxf(-0.5f, fminf(0.5f, off[k])) * 250);
+        if (abs(moved_pointer[k]) < 2) moved_pointer[k] = fabsf(off[k]) < 0.0015f ? 0 : (off[k] > 0) == !k ? 2 : -2;     /* the game ignores 1 */
+    }
+}
+
+static void test_before(BYTE *player, float seconds)
+{
+    BYTE *input = GLOBAL(BYTE *, INPUT), *mouse = input ? *(BYTE **)(input + 0x40) : NULL;
+    float *at = (float *)(player + 0x194), to[3];
+    int k, i;
+    link.frames++;
+    if (!(seconds > 0)) return;
+    if (link.flies > 0) { link.flies -= seconds; for (k = 0; k < 3; k++) to[k] = at[k] + link.fly[k] * seconds; move_player(player, to); }
+    if (link.sides > 0 && (i = closest_hunter(player)) >= 0) {
+        const float *p = place_of(hunters[i].ufo);
+        float way[3] = {at[2] - p[2], 0, p[0] - at[0]};
+        link.sides -= seconds;
+        if (make_unit(way)) { for (k = 0; k < 3; k++) to[k] = at[k] + way[k] * link.side * seconds; move_player(player, to); }
+    }
+    if (link.aim) test_aim(player);
+    for (k = 0; mouse && k < 2; k++) {
+        if (link.hold[k] <= 0) { if (link.was_held[k]) mouse[0xc + k] = link.was_held[k] = 0; continue; }     /* the game doesn't clear it behind other windows */
+        link.was_held[k] = 1;
+        link.hold[k] -= seconds;
+        mouse[0xc + k] = 0x80;
+        if (link.hold[k] <= 0) mouse[0xc + k] = 0x10;       /* let go just now */
+    }
+}
+
+static void test_frame(void)
+{
+    static DWORD last;
+    DWORD now = GetTickCount();
+    BYTE *player = GLOBAL(BYTE *, PLAYER);
+    if (!last) last = now;
+    test_read();
+    test_do(player, fminf((now - last) / 1000.0f, 0.2f));
+    test_live(player);
+    last = now;
+}
+
+static void test_item(BYTE *item) { link.item = item; }
+
+/* Where a crash happens, also outside a trip. */
+static LONG CALLBACK __attribute__((force_align_arg_pointer)) test_crash(EXCEPTION_POINTERS *what)
+{
+    static int told;
+    const CONTEXT *c = what->ContextRecord;
+    BYTE *player = GLOBAL(BYTE *, PLAYER);
+    MEMORY_BASIC_INFORMATION in;
+    char name[MAX_PATH] = "nowhere";
+    if (what->ExceptionRecord->ExceptionCode < 0xc0000000 || told++ > 9) return EXCEPTION_CONTINUE_SEARCH;
+    if (VirtualQuery((void *)c->Eip, &in, sizeof in) && in.AllocationBase) GetModuleFileNameA(in.AllocationBase, name, sizeof name);
+    else in.AllocationBase = 0;
+    mega->log("test: fault %lx at %lx, %lx into %s, esp %lx", what->ExceptionRecord->ExceptionCode, c->Eip, c->Eip - (DWORD)in.AllocationBase, name, c->Esp);
+    mega->log("test: CRASH %lx touching %x, eax %lx ebx %lx ecx %lx edx %lx esi %lx edi %lx ebp %lx", what->ExceptionRecord->ExceptionCode, (unsigned)what->ExceptionRecord->ExceptionInformation[1], c->Eax, c->Ebx, c->Ecx, c->Edx, c->Esi, c->Edi, c->Ebp);
+    log_place("test: the crash", c, (DWORD *)c->Esp, 0x1800);
+    if (player) mega->log("test: scene %p, nearest %p, going to %p, in space %d", *(void **)(player + 0x610), *(void **)(player + NEAR_PLANET), *(void **)(player + GOING_TO), player[IN_SPACE]);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void test_ends(void) { mega->log("test: the game closes the normal way"); }
+
+static BOOL WINAPI test_terminate(HANDLE process, UINT code)
+{
+    mega->log("test: something ends process %p with %x, from %p", (void *)process, code, __builtin_return_address(0));
+    return TerminateProcess(process, code);
+}
+
+static void test_watch_end(void)            /* the game's own calls to TerminateProcess */
+{
+    BYTE *header = base + *(DWORD *)(base + 0x3c);
+    IMAGE_IMPORT_DESCRIPTOR *from = (void *)(base + *(DWORD *)(header + 0x80));
+    void *real = (void *)GetProcAddress(GetModuleHandleA("kernel32"), "TerminateProcess");
+    DWORD old;
+    for (; from->FirstThunk; from++) {
+        void **slot = (void **)(base + from->FirstThunk);
+        for (; *slot; slot++) if (*slot == real && VirtualProtect(slot, 4, PAGE_READWRITE, &old)) { *slot = (void *)test_terminate; VirtualProtect(slot, 4, old, &old); mega->log("test: watching for the end"); }
+    }
+}
+
+static void test_start(void)
+{
+    atexit(test_ends);
+    test_watch_end();
+    static const BYTE yes[] = {0xb0, 1, 0xc3};          /* the window counts as in front, so the game goes on behind other ones */
+    DWORD old;
+    BYTE *code = AT(IN_FRONT);
+    if (code[0] == 0x83 && code[1] == 0xec && VirtualProtect(code, sizeof yes, PAGE_EXECUTE_READWRITE, &old)) { memcpy(code, yes, sizeof yes); VirtualProtect(code, sizeof yes, old, &old); }
+    AddVectoredExceptionHandler(1, test_crash);
+    if (!change_call(ASKS_POINTER, ASK_POINTER, test_pointer)) mega->log("test: aiming doesn't work");
+    if (code[0] != 0xb0) mega->log("test: the game stops behind other windows");
+    mega->log("test: THIS IS THE BUILD FOR TESTING, it does what Mods\\test_do.txt says");
+}

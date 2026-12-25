@@ -366,6 +366,7 @@ static void test_enemies(void)
     /* dead, gone, or he goes through it */
     *(int*)(u[1]+UFO_STATE_NOW)=8; run_enemies(pl,d); CHECK(!hunters[0].ufo); p=(float*)(u[2]+0x60); p[0]=14; p[1]=300; before_spawn(5); lists_i[15].count=3; w_kills=w_knocks=0; run_enemies(pl,d); CHECK(hunters[0].ufo==u[2]); hunters[0].age=2; at[0]+=8; run_enemies(pl,d); CHECK(w_kills==1&&!w_knocks); at[0]=0;
     /* one he made himself fires, but isn't moved */
+    { float was[3], under[3]={300,185,0}; memcpy(was,at,12); memset(hunters,0,sizeof hunters); at[0]=at[2]=0; at[1]=4000; hunters[0].laser=1; hunters[0].time=9; run_laser(pl,0,under,.01f); CHECK(hunters[0].on); under[0]=1000; hunters[0].on=0; hunters[0].time=9; run_laser(pl,0,under,.01f); CHECK(!hunters[0].on); memset(hunters,0,sizeof hunters); memcpy(at,was,12); }     /* high above it isn't safe */
     { int e=enemy; enemy=LASER_KIND; p=(float*)(u[3]+0x60); p[0]=100; p[1]=300; before_spawn(-1); lists_i[15].count=4; run_enemies(pl,d); CHECK(hunters[0].ufo==u[3]&&!hunters[0].chases&&hunters[0].laser); w_moves=0; health.left=100; for(n=0;n<600&&health.left==100;n++) run_enemies(pl,d); CHECK(health.left<100&&!w_moves); health.left=1e9f; enemy=1; memset(hunters,0,sizeof hunters); before_spawn(-1); CHECK(spawned.kind==-1); enemy=e; }
     /* when they lose him they fly off and are gone */
     /* one that shoots */

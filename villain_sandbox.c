@@ -6628,7 +6628,7 @@ static char __attribute__((fastcall, force_align_arg_pointer)) my_ufo_states(BYT
 #define SHOOTER_KIND     1
 #define HUNT_LOST        15000.0f       /* m. Too far behind; another one comes */
 #define HUNT_LEAVES      8.0f           /* s, straight up, and then it's gone */
-#define LASER_REACH      900.0f
+#define LASER_REACH      900.0f         /* over the ground */
 #define LASER_STAYS      250.0f         /* how close those come, over the ground */
 #define LASER_STANDS     185.0f         /* m from the ground to its middle. It walks on long legs, so it must not fly after him */
 #define LASER_WALKS      45.0f          /* m/s */
@@ -6790,10 +6790,11 @@ static float off_line(const float *at, const float *from, const float *to)
     return sqrtf(dot(way, way));
 }
 
-static void run_laser(BYTE *player, int i, const float *from, float away, float seconds)
+/* It can't leave the ground, so only how far he is over the ground counts, or he'd be safe high up. */
+static void run_laser(BYTE *player, int i, const float *from, float seconds)
 {
     const float *at = (float *)(player + 0x194);
-    float step, end[3];
+    float step, end[3], away = sqrtf((at[0] - from[0]) * (at[0] - from[0]) + (at[2] - from[2]) * (at[2] - from[2]));
     int k;
     hunters[i].time += seconds;
     if (!hunters[i].on) {
@@ -7092,7 +7093,7 @@ static int run_hunter(BYTE *player, int i, float fast, const float *his_speed, f
     if (hunters[i].leaves) {
         hunters[i].leaves += seconds;
         if (hunters[i].leaves > HUNT_LEAVES) { do_remove(*(BYTE **)(player + 0x610), ufo); return 0; }
-    } else if (hunters[i].laser) run_laser(player, i, place, away, seconds);
+    } else if (hunters[i].laser) run_laser(player, i, place, seconds);
     else if (hunters[i].shoots && hunters[i].age >= 1) run_shooter(player, i, place, away, his_speed, seconds);
     if (!hunters[i].chases || hunters[i].age < 1) return 1;
     if (!hunters[i].laser && !hunters[i].leaves && away < half + 6 && (!hunters[i].shoots || fast >= SMASH_SPEED)) {
@@ -7271,12 +7272,12 @@ static void draw_lasers(BYTE *player)
         if (!fires) red[3] = 0.5f;
         draw_ray(player, from, end, fires ? 1.6f : 0.15f, red);
         if (fires) draw_ray(player, from, end, 0.5f, hot);
-        do_shine(from, glow, fires ? 12 : 4 * hunters[i].time);
+        do_shine(from, glow, fires ? 1.2f : 0.5f * hunters[i].time);        /* the game stretches it: 12 turns the whole screen red */
         if (!rays_drawn++) mega->log("the first laser is drawn, %.0f m long", apart(from, end));
     }
     for (i = 0; i < COUNT(hunters); i++) {              /* it lights up before it shoots */
         float lit = (hunters[i].time - BOLT_RESTS) / BOLT_GLOWS + 1;
-        if (hunters[i].ufo && hunters[i].shoots && !hunters[i].leaves && lit > 0) do_shine(place_of(hunters[i].ufo), glow, 14 * fminf(lit, 1));
+        if (hunters[i].ufo && hunters[i].shoots && !hunters[i].leaves && lit > 0) do_shine(place_of(hunters[i].ufo), glow, 0.9f * fminf(lit, 1));
     }
     for (i = 0; i < COUNT(bolts); i++) {
         float red[4] = {1, 0.25f, 0.08f, 1}, hot[4] = {1, 0.85f, 0.7f, 1}, tail[3];
@@ -7284,7 +7285,7 @@ static void draw_lasers(BYTE *player)
         for (k = 0; k < 3; k++) tail[k] = bolts[i].place[k] - bolts[i].speed[k] / BOLT_SPEED * fminf(BOLT_LONG, (BOLT_LASTS - bolts[i].left) * BOLT_SPEED);
         draw_ray(player, tail, bolts[i].place, 1.8f, red);
         draw_ray(player, tail, bolts[i].place, 0.6f, hot);
-        do_shine(bolts[i].place, glow, 4);
+        do_shine(bolts[i].place, glow, 0.3f);
     }
 }
 
@@ -7390,6 +7391,10 @@ static void lock_megaton(BYTE *player, float held, float seconds)
     if (tries > 0.6f && tries - seconds <= 0.6f) say("The megaton is locked. You can buy it in the shop");
 }
 
+#ifdef TEST_LINK
+static void test_before(BYTE *player, float seconds), test_frame(void), test_item(BYTE *item), test_start(void);
+#endif
+
 static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *player, void *unused, float seconds)
 {
     static float left_before[COUNT(powers)];
@@ -7399,6 +7404,9 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     if (!in_free_mode()) leave_free_mode();
     if (trip_fake) fill_new_places("before an update");
     if (player == GLOBAL(BYTE *, PLAYER)) next_frame();
+#ifdef TEST_LINK
+    if (player == GLOBAL(BYTE *, PLAYER) && in_free_mode()) test_before(player, seconds);
+#endif
     real_update(player, player == GLOBAL(BYTE *, PLAYER) ? own_time(seconds) : seconds);
     if (player != GLOBAL(BYTE *, PLAYER)) return;
     if (!in_free_mode()) return;
@@ -8000,6 +8008,9 @@ static void frame(void)
     static int arrows_taken, vr_taken, enter_taken;
     int playing, i;
     GLOBAL(BYTE, FREE_UNLOCKED) = 1;
+#ifdef TEST_LINK
+    test_frame();
+#endif
     playing = last_update && GetTickCount() - last_update < 300 && in_free_mode();
     if (!in_free_mode()) {                  /* not for a pause, that only delays things */
         push.planet[0] = 0;
@@ -8641,6 +8652,9 @@ static BYTE *__attribute__((cdecl, force_align_arg_pointer)) my_add_free(void *m
     item = add_item(menu, text, x, y, (void *)my_pick_free, owner, a, b, c);
     own = add_item(menu, L"Roguelike", x, y, (void *)my_pick_run, owner, a, b, c);
     if (own) do_item_on(own);
+#ifdef TEST_LINK
+    test_item(item);
+#endif
     mega->log("Roguelike is in the main menu");
     return item;
 }
@@ -8802,6 +8816,10 @@ static int show_free_in_vr(void)
     return 1;
 }
 
+#ifdef TEST_LINK
+#include "test_link.c"
+#endif
+
 __declspec(dllexport) int mod_start(const MegaApi *api)
 {
     void **slot;
@@ -8870,6 +8888,9 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
     if (!connect_balls()) mega->log("several megatons will look like one in the air");
     find_settings();
     load_settings();
+#ifdef TEST_LINK
+    test_start();
+#endif
     mega->on_frame(frame);
     return 1;
 }

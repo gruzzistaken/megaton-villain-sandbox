@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds build/Mods/villain_sandbox.dll with w64devkit's 32-bit gcc.
 #   sh build.sh          build
+#   sh build.sh link     build/link/villain_sandbox.dll, that a program outside the game can play (see test_link.c)
 #   sh build.sh test     also run the mod's code against the real game file
 # W64DEVKIT is where w64devkit (the x86 version) is, GAME_EXE is the game.
 # megaloader.h is a copy of the one in https://github.com/gruzzistaken/megaloader
@@ -10,6 +11,7 @@ GAME_EXE="${GAME_EXE:-C:/games/Megaton Rainfall/MegatonRainfall.exe}"
 # These two numbers identify the exact MegatonRainfall.exe the mod was written for.
 GAME="-DEXE_TIMESTAMP=0x5d5d3a54u -DEXE_SIZE=0x71b000u"
 mkdir -p build/Mods
+[ "$1" = link ] && { mkdir -p build/link; gcc -O2 -Wall -Wextra -DTEST_LINK -static-libgcc -Wl,--kill-at -Wl,--dynamicbase -Wl,--nxcompat -s $GAME -shared -o build/link/villain_sandbox.dll villain_sandbox.c -lgdi32; exit; }
 gcc -O2 -Wall -Wextra -static-libgcc -Wl,--kill-at -Wl,--dynamicbase -Wl,--nxcompat -s $GAME -shared -o build/Mods/villain_sandbox.dll villain_sandbox.c -lgdi32 &
 mod=$!                  # the test is built at the same time
 [ "$1" = test ] || { wait $mod; exit; }
