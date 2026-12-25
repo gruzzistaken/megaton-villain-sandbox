@@ -10,10 +10,10 @@ GAME_EXE="${GAME_EXE:-C:/games/Megaton Rainfall/MegatonRainfall.exe}"
 # These two numbers identify the exact MegatonRainfall.exe the mod was written for.
 GAME="-DEXE_TIMESTAMP=0x5d5d3a54u -DEXE_SIZE=0x71b000u"
 mkdir -p build/Mods
-gcc -O2 -Wall -Wextra -static-libgcc -Wl,--kill-at -Wl,--dynamicbase -Wl,--nxcompat -s $GAME -shared -o build/Mods/villain_sandbox.dll villain_sandbox.c &
+gcc -O2 -Wall -Wextra -static-libgcc -Wl,--kill-at -Wl,--dynamicbase -Wl,--nxcompat -s $GAME -shared -o build/Mods/villain_sandbox.dll villain_sandbox.c -lgdi32 &
 mod=$!                  # the test is built at the same time
 [ "$1" = test ] || { wait $mod; exit; }
 rm -f build/mod_test.exe
-gcc -O1 -Wall $GAME -Wl,--image-base,0x10000000 -Wl,--disable-dynamicbase -o build/mod_test.exe mod_test.c 2>&1 | grep -v 'section attributes\|Assembler messages'
+gcc -O1 -Wall $GAME -Wl,--image-base,0x10000000 -Wl,--disable-dynamicbase -o build/mod_test.exe mod_test.c -lgdi32 2>&1 | grep -v 'section attributes\|Assembler messages'
 wait $mod || exit 1
 timeout 60 build/mod_test.exe "$GAME_EXE"

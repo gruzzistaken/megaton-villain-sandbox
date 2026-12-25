@@ -11,7 +11,7 @@ static float flashed; static void t_flash(float a){ flashed=a; }
 static List *lk_types; static DWORD lk_rest;
 static char __attribute__((thiscall)) fake_look(BYTE *a,const float *b,List *t,void *f,DWORD h,DWORD l){lk_types=t;lk_rest=(DWORD)a+(DWORD)b+(DWORD)f+h+l;return 5;}
 static unsigned vr_pad; static int vr_off; static unsigned t_vr(void){return vr_pad;} static void t_vr_block(int on){vr_off=on;}
-static int pics[4],pic_w[4],pic_h[4],pic_draws; static unsigned pic[4][40000]; static float pic_size[4]; static void t_picture(int c,const unsigned*p,int w,int h,float s){ pics[c]=p!=NULL; pic_draws++; if(p&&w*h<=40000){ memcpy(pic[c],p,w*h*4); pic_w[c]=w; pic_h[c]=h; pic_size[c]=s; } }
+static int pics[4],pic_w[4],pic_h[4],pic_draws; static unsigned pic[4][50000]; static float pic_size[4]; static void t_picture(int c,const unsigned*p,int w,int h,float s){ pics[c]=p!=NULL; pic_draws++; if(p&&w*h<=50000){ memcpy(pic[c],p,w*h*4); pic_w[c]=w; pic_h[c]=h; pic_size[c]=s; } }
 static const MegaApi t_api={5,t_log,t_frame,t_held,t_new,t_block,t_text,t_hide,t_flash,t_vr,t_vr_block,t_picture};
 static void frame(void);
 static void tap(int k){keys_down[k]=keys_new[k]=1;last_update=GetTickCount();frame();keys_new[k]=0;keys_down[k]=0;last_update=GetTickCount();frame();}
@@ -378,6 +378,36 @@ static void test_wanted(void)
 
 /* weapons in open space: all buttons stay, a megaton goes for the planet he looks at, and a blast bursts on what it hits */
 static BYTE*space_broken; static int space_break(BYTE*p){ space_broken=p; return *(int*)(p+PLANET_KIND)<3; }
+static BYTE*k_ufo; static int k_kills; static void __thiscall k_kill(BYTE*u,const float*at,const void*w,int h,const void*e){ (void)at; CHECK(w==(void*)1&&h==1&&e==(void*)2); k_ufo=u; k_kills++; }
+static const WCHAR*m_text[4]; static void*m_pick[4]; static int m_items,m_on; static BYTE m_item[4][4]; static BYTE*m_add(void*m,const WCHAR*x,DWORD a,float*y,void*pk,void*o,DWORD b,DWORD c,DWORD d){ CHECK(m==(void*)1&&a==2&&o==(void*)3&&b==4&&c==5&&d==6); *y-=1; m_text[m_items]=x; m_pick[m_items]=pk; return m_item[m_items++]; } static void m_enable(BYTE*i){ CHECK(i==m_item[1]); m_on++; }
+static int m_started; static void __cdecl m_start(void*w){ CHECK(w==(void*)77); m_started++; }
+static void test_rogue(void)
+{
+    int i,k,q,sp=speed,r0=reload[0],sh=shots,cp=cut_planets,wo=wanted_on; BYTE mode=GLOBAL(BYTE,FREE_MODE); float d=1/60.f; GLOBAL(BYTE,FREE_MODE)=1;
+    /* the menu item */
+    { AddItemFn a=add_item; void(*on)(BYTE*)=do_item_on; float y=9; void*pf; add_item=m_add; do_item_on=m_enable; CHECK(my_add_free((void*)1,L"Free",2,&y,(void*)9,(void*)3,4,5,6)==m_item[0]&&m_items==2&&m_on==1&&y==7&&!wcscmp(m_text[0],L"Free")&&!wcscmp(m_text[1],L"Roguelike"));
+      pf=picks_free; CHECK(pf==AT(PICKS_FREE)); picks_free=(void*)m_start; rogue.picked=0; ((void(__cdecl*)(void*))m_pick[1])((void*)77); CHECK(rogue.picked==1&&m_started==1); ((void(__cdecl*)(void*))m_pick[0])((void*)77); CHECK(!rogue.picked&&m_started==2); picks_free=pf; add_item=a; do_item_on=on; }
+    /* the sandbox gets its own back, everything is bought with points, and it's all gone when they beat you */
+    wanted.quiet=0; memset(&score,0,sizeof score); speed=7; reload[0]=0; shots=6; cut_planets=1; wanted_on=0; health.beaten=0;
+    start_run(); CHECK(rogue.on&&speed==2&&reload[0]==6&&reload[1]==6&&shots==0&&!cut_planets&&wanted_on&&health.left==100&&!may_smash()&&!may_break()&&speeds[speed]==1&&reloads[reload[0]]==45);
+    buy(BUY_SMASH); CHECK(!may_smash()&&strstr(message,"800 more")); for(i=0;i<50;i++) earn(HIT_BUILDING); earn(HIT_ENEMY); earn(HIT_WALKER); CHECK(score.points==900&&score.many==1&&score.count[HIT_BUILDING]==50); buy(BUY_SMASH); CHECK(may_smash()&&score.points==100&&score.all==900); buy(BUY_SMASH); CHECK(score.points==100&&strstr(message,"best"));
+    score.points=1000000; for(i=0;i<SHOP;i++) for(k=0;k<9;k++) buy(i); CHECK(speeds[speed]==10&&reloads[reload[0]]==2&&reloads[reload[1]]==2&&reloads[reload[2]]==2&&shot_counts[shots]==7&&cut_planets&&may_break()&&health.left==300&&full_health()==300);
+    for(i=0;i<SHOP;i++){ for(k=1;k<SHOP_STEPS&&shop[i].cost[k];k++) CHECK(shop[i].step[k]&&shop[i].cost[k]>shop[i].cost[k-1]); CHECK(k>1&&!price(i)&&shop[i].step[0]); }
+    { static BYTE pl[4]; int a=score.count[HIT_PLANET]; earn_planet(pl,0); earn_planet(pl,0); earn_planet(pl+1,2); CHECK(score.count[HIT_PLANET]==a+1&&score.count[HIT_STAR]==1); }
+    last_update=GetTickCount(); was_playing=1; menu_open=1; draw(1); CHECK(strstr(shown,"SHOP")&&strstr(shown,"Destroyed")&&strlen(shown)<1500); score.points=1234; score.many=0; earn(HIT_ENEMY); wanted.level=2; show_hud(1); CHECK(pic_h[1]==SCORE_H); { int n=0,m=0; for(i=0;i<STARS_W;i++) for(k=66;k<SCORE_H;k++){ unsigned c=pic[1][k*STARS_W+i]; n+=c==0xffffffff; m+=c==0xff000000; } CHECK(n>150&&m>300); } save_pic(1,"build/stars.raw"); k=pic_draws; show_hud(1); CHECK(pic_draws==k);
+    CHECK(hurt(5000)&&strstr(message,"run got")&&!score.points&&!score.all&&rogue.on&&speed==2&&shots==0&&!may_smash()); health.beaten=0; health.left=full_health(); CHECK(health.left==100);
+    stop_run(); CHECK(!rogue.on&&speed==7&&reload[0]==0&&shots==6&&cut_planets==1&&!wanted_on&&may_smash()&&may_break()); menu_open=0; draw(1); show_hud(0); memset(&score,0,sizeof score); wanted.level=0;
+    /* the turn: that direction ends up as the other one, and up stays up */
+    srand(3); for(i=0;i<3000;i++){ float a[3],b[3],q4[4],m[16],o[3]; for(k=0;k<3;k++){ a[k]=rand()/16384.f-1; b[k]=rand()/16384.f-1; } if(!make_unit(a)||!make_unit(b)) continue; if(i==0){ a[0]=a[1]=0; a[2]=1; b[0]=b[1]=0; b[2]=-1; } turn_between(a,b,q4); { static void(WINAPI*mat)(float*,const float*); if(!mat) mat=(void*)GetProcAddress(LoadLibraryA("d3dx9_43.dll"),"D3DXMatrixRotationQuaternion"); if(!mat){ CHECK(!"d3dx"); break; } mat(m,q4); } for(k=0;k<3;k++) o[k]=a[0]*m[k]+a[1]*m[4+k]+a[2]*m[8+k]; q=fabsf(o[0]-b[0])+fabsf(o[1]-b[1])+fabsf(o[2]-b[2])<.01f; CHECK(q); if(!q) break; }
+    /* a red dot on something that hangs on the enemy: it takes more hits, and turns to him */
+    { static BYTE u[0x800],arm[0x800],part[0x40],obj[0x400]; static BYTE*parts[1]={part}; float at[3]={0,0,300},place[3]={0,0,0},*m=(float*)(u+0x70); void*g=(void*)kill_it; BYTE*dots[4];
+      m[0]=m[5]=m[10]=m[15]=1; *(BYTE**)(u+FIRST_CHILD)=arm; *(BYTE***)(arm+0x20)=parts; *(int*)(arm+0x24)=1; *(BYTE**)part=AT(DOT_TABLE); *(BYTE**)(part+DOT_OBJECT)=obj; *(float*)(part+DOT_LEFT)=*(float*)(part+DOT_FULL)=1; for(k=0;k<3;k++){ ((float*)(obj+BOX))[k]=k==0?9:-1; ((float*)(obj+BOX))[k+3]=k==0?11:1; }
+      CHECK(find_dots(u,dots,4,0,0)==1&&dots[0]==part); memset(hunters,0,sizeof hunters); hunters[0].ufo=u; hunters[0].chases=1; for(i=0;i<200;i++) face_him(0,place,at,d); CHECK(hunters[0].faces&&fabsf(hunters[0].turn[1]+.7071f)<.01f&&fabsf(hunters[0].turn[3]-.7071f)<.01f);
+      memset(hunters,0,sizeof hunters); hunters[0].ufo=u; hunters[0].laser=1; hunters[0].age=1; run_tough(0); run_tough(0); CHECK(*(float*)(part+DOT_LEFT)==6&&*(float*)(part+DOT_FULL)==6&&hunters[0].lives==6); *(float*)(part+DOT_LEFT)=5; run_tough(0); CHECK(hunters[0].lives==5&&strstr(message,"5 more hits"));
+      kill_it=k_kill; k_kills=0; megaton_until=0; my_kill(u,at,(void*)1,1,(void*)2); my_kill(u,at,(void*)1,1,(void*)2); CHECK(!k_kills&&hunters[0].lives==4&&*(float*)(part+DOT_LEFT)==4); hunters[0].age+=1; megaton_until=GetTickCount()+5000; my_kill(u,at,(void*)1,1,(void*)2); CHECK(hunters[0].lives==1&&!k_kills); hunters[0].age+=1; my_kill(u,at,(void*)1,1,(void*)2); CHECK(k_kills==1&&k_ufo==u); megaton_until=0;
+      hunters[0].lives=4; *(float*)(part+DOT_LEFT)=0; my_kill(u,at,(void*)1,1,(void*)2); CHECK(k_kills==2); hunters[0].laser=0; my_kill(u,at,(void*)1,1,(void*)2); CHECK(k_kills==3); hunters[0].ufo=NULL; my_kill(u,at,(void*)1,1,(void*)2); CHECK(k_kills==4); kill_it=g; memset(hunters,0,sizeof hunters); }
+    speed=sp; reload[0]=r0; shots=sh; cut_planets=cp; wanted_on=wo; GLOBAL(BYTE,FREE_MODE)=mode; message[0]=0; message_until=0; forget_wanted();
+}
 static void test_space(void)
 {
     static BYTE pl[0x1000],one[3][0x400],shot[0x400]; static BYTE*all[3]={one[0],one[1],one[2]}; static const float turn[12]={1,0,0,0,0,1,0,0,0,0,1,0},where[3][3]={{0,0,50},{0,0,200},{30,0,50}}; BYTE*oldp=GLOBAL(BYTE*,PLAYER),mode=GLOBAL(BYTE,FREE_MODE); int oldt=GLOBAL(int,TYPE_PLANET),i,n,olds=steps; List ol=lists_o[11],oi=lists_i[11]; int(*sb)(BYTE*)=start_break; UpdateFn ru=real_shot_update; float*eye,olde[3],*look=(float*)(pl+LOOKS_AT),*sv=(float*)(shot+SHOT_VELOCITY),*sa=(float*)(shot+SHOT_AT),*sw=(float*)(shot+SHOT_WAY); void*go=buttons_go,*off=buttons_off; BYTE**bg=buttons_game;
@@ -611,7 +641,7 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
     run_chunks(1/60.f); CHECK(placed==2&&chunks.count==2); for(n=0;n<60*46;n++) run_chunks(1/60.f); CHECK(!chunks.count&&(obj[1][0x1c]&8)&&(obj[2][0x1c]&8)&&!(obj[0][0x1c]&8)&&!steps); n=placed; run_chunks(1/60.f); CHECK(placed==n);
     chunks.count=2; chunks.time=1; for(i=0;i<2;i++) chunks.chunk[i].object=obj[i+1]; lists_o[14].count=2; run_chunks(1/60.f); CHECK(!chunks.count);      /* the game dropped one */
     lists_o[14]=oldl; GLOBAL(int,TYPE_PIECE)=oldt; do_place=place_chunk; do_cool=cool_glow; lists_o[11]=oldpl; GLOBAL(int,TYPE_PLANET)=oldk; GLOBAL(BYTE*,PLAYER)=oldp; }
-  test_props(); test_map(); test_cut(); test_galaxy(); test_space(); test_fall(); test_wanted(); test_lift();
+  test_props(); test_map(); test_cut(); test_galaxy(); test_space(); test_fall(); test_wanted(); test_rogue(); test_lift();
   /* changing the game's effects: every setting goes back exactly, curves and colours included */
   { static BYTE copy[3][0x200],copy2[10][64]; int k,p; get_part=fake_part; for(k=0;k<3;k++)for(p=0;p<0x200;p++)parts_mem[k][p]=(BYTE)(k*7+p*3); for(k=0;k<10;k++)for(p=0;p<64;p++)points_mem[k][p]=(BYTE)(k+p*5);
     p=0; for(k=1;k<3;k++){ static const int at[]={0x28,0x3c,0xd4,0x14c}; int q; for(q=0;q<4;q++){ *(BYTE**)(parts_mem[k]+at[q]+8)=points_mem[p++]; *(int*)(parts_mem[k]+at[q]+12)=1; } *(BYTE**)(parts_mem[k]+0x11c+16)=points_mem[p++]; *(int*)(parts_mem[k]+0x11c+20)=2; }

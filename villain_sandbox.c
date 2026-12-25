@@ -349,6 +349,108 @@ static void add_heat(float points)
 #define HEALTH_GROWS     10.0f          /* a second */
 #define BEATEN_LASTS     1.6f           /* s of white */
 static struct { float left, calm, beaten; } health = {HEALTH_FULL, 0, 0};
+
+/* ---- destruction points, and Roguelike: the same Free Mode, but you start with the game's own powers and buy better ones with
+ * the points. Nothing of it is saved. When they beat you it's all gone and you start again. What you picked for the sandbox
+ * waits until you're back there. */
+static void say(const char *format, ...);
+static void cross(float *out, const float *a, const float *b);
+static DWORD megaton_until;             /* one was fired a moment ago */
+enum { HIT_BUILDING, HIT_ENEMY, HIT_WALKER, HIT_PLANET, HIT_STAR, HIT_GALAXY, HIT_KINDS };
+static const struct { const char *one, *many; int points; } destroyed[HIT_KINDS] = {
+    {"building hit", "buildings hit", 10}, {"enemy", "enemies", 100}, {"laser walker", "laser walkers", 300},
+    {"planet", "planets", 2000}, {"star", "stars", 5000}, {"galaxy", "galaxies", 20000}};
+static struct { int points, all, count[HIT_KINDS], kind, many; DWORD until; } score;     /* all is without what you spent. The last three are the line that shows up for a moment */
+
+enum { BUY_CHARGE, BUY_MEGATON, BUY_HEAT, BUY_PARALYZE, BUY_SHOTS, BUY_HEALTH, BUY_SMASH, BUY_CUT, BUY_BREAKER, SHOP };
+#define SHOP_STEPS 5
+static const struct { const char *name, *step[SHOP_STEPS]; int cost[SHOP_STEPS], gives[SHOP_STEPS]; } shop[SHOP] = {
+    {"Megaton charge speed", {"x1", "x2", "x3", "x5", "x10"}, {0, 500, 1500, 4000, 10000}, {2, 3, 4, 5, 6}},           /* gives: the place in the list of the sandbox */
+    {"Megaton cooldown", {"45 s", "20 s", "10 s", "5 s", "2 s"}, {0, 500, 1500, 4000, 9000}, {6, 5, 4, 3, 2}},
+    {"Heat vision cooldown", {"45 s", "20 s", "10 s", "5 s", "2 s"}, {0, 300, 800, 2000, 5000}, {6, 5, 4, 3, 2}},
+    {"Paralyze cooldown", {"45 s", "20 s", "10 s", "5 s", "2 s"}, {0, 300, 800, 2000, 5000}, {6, 5, 4, 3, 2}},
+    {"Multishot", {"1", "2", "3", "5", "7"}, {0, 1000, 2500, 6000, 12000}, {0, 1, 2, 4, 5}},
+    {"Health", {"100", "150", "200", "300"}, {0, 500, 1500, 4000}, {100, 150, 200, 300}},
+    {"Fly through buildings", {"locked", "yes"}, {0, 800}, {0, 1}},
+    {"Heat vision cuts planets", {"locked", "yes"}, {0, 5000}, {0, 1}},
+    {"Planet and galaxy breaker", {"locked", "yes"}, {0, 8000}, {0, 1}}};
+static struct { int picked, on, level[SHOP], row, before[7]; } rogue;     /* picked in the main menu; it starts once you're in the game */
+
+static int gives(int what) { return shop[what].gives[rogue.level[what]]; }
+static float full_health(void) { return rogue.on ? (float)gives(BUY_HEALTH) : HEALTH_FULL; }
+static int may_smash(void) { return !rogue.on || gives(BUY_SMASH); }
+static int may_break(void) { return !rogue.on || gives(BUY_BREAKER); }
+
+static void use_run(void)
+{
+    speed = gives(BUY_CHARGE);
+    reload[0] = gives(BUY_MEGATON); reload[1] = gives(BUY_HEAT); reload[2] = gives(BUY_PARALYZE);
+    shots = gives(BUY_SHOTS);
+    cut_planets = gives(BUY_CUT);
+    wanted_on = 1;
+}
+static void new_run(void)
+{
+    memset(rogue.level, 0, sizeof rogue.level);
+    memset(&score, 0, sizeof score);
+    use_run();
+}
+static void start_run(void)
+{
+    int now[7] = {speed, reload[0], reload[1], reload[2], shots, cut_planets, wanted_on};
+    memcpy(rogue.before, now, sizeof now);
+    rogue.on = 1;
+    rogue.row = 0;
+    new_run();
+    health.left = full_health();
+    say("Roguelike: destroy things to earn points. Keypad 0 opens the shop");
+    mega->log("a new run starts");
+}
+static void stop_run(void)
+{
+    if (!rogue.on) return;
+    rogue.on = 0;
+    speed = rogue.before[0]; reload[0] = rogue.before[1]; reload[1] = rogue.before[2]; reload[2] = rogue.before[3];
+    shots = rogue.before[4]; cut_planets = rogue.before[5]; wanted_on = rogue.before[6];
+    mega->log("the run is over, the sandbox has its own settings back");
+}
+static int price(int what) { int next = rogue.level[what] + 1; return next < SHOP_STEPS ? shop[what].cost[next] : 0; }    /* 0: you have the best one */
+static void buy(int what)
+{
+    int costs = price(what);
+    float full = full_health();
+    if (!costs) { say("You already have the best one"); return; }
+    if (score.points < costs) { say("You need %d more points", costs - score.points); return; }
+    score.points -= costs;
+    rogue.level[what]++;
+    use_run();
+    health.left += full_health() - full;
+    say("%s: %s", shop[what].name, shop[what].step[rogue.level[what]]);
+    mega->log("bought %s %s for %d, %d points left", shop[what].name, shop[what].step[rogue.level[what]], costs, score.points);
+}
+
+static void earn(int kind)
+{
+    if (wanted.quiet || !in_free_mode()) return;
+    if (score.kind != kind || (int)(score.until - GetTickCount()) <= 0) score.many = 0;
+    score.kind = kind;
+    score.many++;
+    score.until = GetTickCount() + 2500;
+    score.count[kind]++;
+    score.points += destroyed[kind].points;
+    score.all += destroyed[kind].points;
+    if (kind != HIT_BUILDING) mega->log("%s destroyed, %d points", destroyed[kind].one, score.points);
+}
+/* A planet can break in more than one way, and one way leads to another. */
+static void earn_planet(BYTE *planet, int kind)
+{
+    static BYTE *last;
+    static DWORD when;
+    if (planet == last && GetTickCount() - when < 15000) return;
+    last = planet;
+    when = GetTickCount();
+    earn(kind == 2 ? HIT_STAR : HIT_PLANET);
+}
 static void before_spawn(int kind);
 static void forget_wanted(void);
 static int wanted_kind = -1;            /* what want_spawn makes instead of the enemy you picked */
@@ -1465,6 +1567,7 @@ static int start_nova(BYTE *scene, BYTE *star)
     clear_props();
     memcpy(middle, ((float *(__thiscall *)(void *))AT(0x44b430))(star), sizeof middle);
     radius = ((float (__thiscall *)(void *))AT(0x44b500))(star);
+    earn_planet(star, *(int *)(star + PLANET_KIND));
     nova.star = star;
     nova.time = nova.next = 0;
     nova.layer = 0;
@@ -3656,7 +3759,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_peel(void *pee
 static void __attribute__((fastcall, force_align_arg_pointer)) my_break_rock(BYTE *planet, void *unused, const float *from, float time)
 {
     (void)unused;
-    if (GLOBAL(BYTE, FREE_MODE) == 1 && !nova.going && *(int *)(planet + PLANET_KIND) == 0) start_rock(planet, from);
+    if (GLOBAL(BYTE, FREE_MODE) == 1 && !nova.going && *(int *)(planet + PLANET_KIND) == 0) { start_rock(planet, from); earn_planet(planet, 0); }
     ((void (__thiscall *)(void *, const float *, float))AT(BREAKS_ROCK))(planet, from, time);
 }
 
@@ -4151,13 +4254,13 @@ static void watch_cut(BYTE *player, float seconds)
                 do_play(ERUPTION, at, size * chance(7, 11), 3, 1 | 4);
                 step_out(step);
             }
-            if (line.most >= CUT_ACROSS) { cut_in_half(scene, hit, place); line.planet = NULL; }
+            if (line.most >= CUT_ACROSS) { earn_planet(hit, *(int *)(hit + PLANET_KIND)); cut_in_half(scene, hit, place); line.planet = NULL; }
             return;
         }
     }
     if (!line.planet || (on && now - line.seen < 300)) return;         /* a shaky hand is fine */
     for (n = 0; n < planets->count; n++) if (planets->items[n] == line.planet && !(line.planet[0x1c] & 8)) { there = 1; place = n; }
-    if (there && line.most >= CUT_ENOUGH) cut_in_half(scene, line.planet, place);
+    if (there && line.most >= CUT_ENOUGH) { earn_planet(line.planet, *(int *)(line.planet + PLANET_KIND)); cut_in_half(scene, line.planet, place); }
     else mega->log("the line was %.2f long, too short to cut", line.most);
     line.planet = NULL;
 }
@@ -4570,7 +4673,7 @@ static void run_ruin(BYTE *player, float seconds)
         n = remove_galaxy(ruin.at);
         step_out(step);
         mega->log("the galaxy is gone, %d points moved", n);
-        if (n) add_heat(600);
+        if (n) { add_heat(600); earn(HIT_GALAXY); }
         say(home_gone() ? "The Milky Way is gone, and everything in it" : "The galaxy is gone");
     }
     white = ruin.time < GALAXY_BLAST - 0.5f ? 0 : ruin.time < GALAXY_BLAST ? (ruin.time - GALAXY_BLAST + 0.5f) * 2 : 1 - (ruin.time - GALAXY_BLAST) / 2;
@@ -5063,6 +5166,7 @@ static void watch_game(BYTE *player, float before)
             planet == earth ? "Planet breaker ready. Aim at the ground and let go" : "Planet breaker ready. Aim at the planet and let go");
         too_far = !planet && !outside_galaxies(player) && !in_open_space(player);
     }
+    if (left > reload_before + 0.05f) megaton_until = GetTickCount() + 6000;
     if (left > reload_before + 0.05f) mega->log("megaton fired, reload %.1f s", left);
     if (reload_before > 0 && left <= 0) mega->log("megaton reloaded");
     reload_before = left;
@@ -5171,6 +5275,8 @@ static void leave_free_mode(void)
     dusk.going = nova.going = rock.going = chunks.count = props.count = 0;
     breaking_until = 0;
     charge = 0;
+    stop_run();
+    memset(&score, 0, sizeof score);
     forget_wanted();
 }
 
@@ -6085,6 +6191,7 @@ static int note_hit_on(const float *at, float radius, float hole, unsigned build
     hits[hit_count].wait = smoke_delay;
     hits[hit_count++].hole = hole;
     add_heat(1);
+    earn(HIT_BUILDING);
     return 1;
 }
 static void note_hit(const float *at, float radius, float hole) { note_hit_on(at, radius, hole, 0); }
@@ -6253,7 +6360,7 @@ static void fly_through(const float *at, float seconds)
     if (sqrtf(dot(before, before)) > FAST && sqrtf(dot(step, step)) > FAST / 2 && dot(before, step) < 0.8f * sqrtf(dot(before, before) * dot(step, step)) && turns++ < 100)
         mega->log("a sharp turn at %.0f %.0f %.0f, from %.0f %.0f %.0f to %.0f %.0f %.0f m/s", at[0], at[1], at[2], before[0], before[1], before[2], step[0], step[1], step[2]);
     memcpy(before, step, sizeof before);
-    if (fast < FAST || flight.wait > 0 || at[1] > NO_BUILDINGS || !make_unit(way)) return;
+    if (fast < FAST || !may_smash() || flight.wait > 0 || at[1] > NO_BUILDINGS || !make_unit(way)) return;
     flight.wait = TUNNEL_WAIT;
     ahead = fmaxf(fast * 0.12f, 3 * fast * seconds) + TUNNEL;
     if (ahead > TUNNEL_MOST) ahead = TUNNEL_MOST;
@@ -6449,7 +6556,7 @@ static char __attribute__((fastcall, force_align_arg_pointer)) my_ufo_states(BYT
 static const float wanted_from[] = {8, 40, 120, 300, 600};
 static const struct { int most; float wait, speed; } wanted_does[] = {{0, 0, 0}, {1, 10, 140}, {2, 8, 180}, {3, 6, 220}, {4, 5, 280}, {6, 4, 360}};      /* the speed, m/s, is for those that ram him */
 static const int wanted_kinds[] = {5, 0, 1, 0, 4, 11};
-static struct { BYTE *ufo; int laser, chases, on, steered, pulled, dazed; float age, leaves, place[3], speed[3], half, time, end[3], burnt; } hunters[16];
+static struct { BYTE *ufo; int laser, chases, on, steered, pulled, dazed; float age, leaves, place[3], speed[3], half, time, end[3], burnt, turn[4], hit_at; int faces, tough, lives; BYTE *dot; } hunters[16];
 static struct { BYTE *was[64]; int count, kind; float left; } spawned = {.kind = -1};
 
 /* 8 and 9 are dying. The ones above are not: a hit that doesn't kill it puts it in 10 for a moment, and then it goes on. */
@@ -6504,7 +6611,7 @@ static void forget_wanted(void)
     memset(&wanted, 0, sizeof wanted);
     wanted.quiet = quiet;
     if (health.beaten > 0) mega->flash(0);
-    health.left = HEALTH_FULL;
+    health.left = full_health();
     health.calm = health.beaten = 0;
     memset(hunters, 0, sizeof hunters);
     spawned.kind = -1;
@@ -6530,6 +6637,12 @@ static int hurt(float points)
     health.beaten = BEATEN_LASTS;
     wanted.heat = wanted.burst = 0;
     wanted.level = 0;
+    if (rogue.on) {
+        int all = score.all;
+        mega->log("the run ends with %d points", all);
+        new_run();
+        say("They beat you! This run got %d points. You start again with nothing", all);
+    } else say("They beat you! You lost your wanted level");
     return 1;
 }
 
@@ -6538,11 +6651,11 @@ static void run_health(float seconds)
     if (health.beaten > 0) {
         health.beaten -= seconds;
         mega->flash(health.beaten > 0 ? fminf(health.beaten, 1) : 0);
-        if (health.beaten <= 0) { health.beaten = 0; health.left = HEALTH_FULL; }
+        if (health.beaten <= 0) { health.beaten = 0; health.left = full_health(); }
         return;
     }
     health.calm += seconds;
-    if (health.calm > HEALTH_RESTS && health.left < HEALTH_FULL) health.left = fminf(health.left + HEALTH_GROWS * seconds, HEALTH_FULL);
+    if (health.calm > HEALTH_RESTS && health.left < full_health()) health.left = fminf(health.left + HEALTH_GROWS * seconds, full_health());
 }
 
 /* Away from that place. A megaton you were charging is lost. */
@@ -6558,8 +6671,7 @@ static void knock(BYTE *player, const float *from, float strength, float points,
     for (k = 0; k < 3; k++) way[k] *= strength;
     do_set_speed(player, way);
     if (lost) *hold = charge = 0;
-    if (hurt(points)) say("They beat you! You lost your wanted level");
-    else say("%s%s", what, lost ? " You lost your megaton charge" : "");
+    if (!hurt(points)) say("%s%s", what, lost ? " You lost your megaton charge" : "");
     mega->log("%s%s Health %.0f", what, lost ? " The charge is gone." : "", health.left);
 }
 
@@ -6603,7 +6715,7 @@ static void run_laser(BYTE *player, int i, const float *from, float away, float 
         mega->log("a laser is on him, health %.0f", health.left);
     }
     hunters[i].burnt += seconds;
-    if (hurt(LASER_BURNS * seconds)) say("They beat you! You lost your wanted level");
+    hurt(LASER_BURNS * seconds);
 }
 
 static void game_remove(BYTE *scene, BYTE *ufo)
@@ -6649,6 +6761,147 @@ static void connect_attacks(void)
     }
 }
 
+/* ---- the red dots. Each is a part of its own on the enemy or on something that hangs on it, and has its own hit points: 1 of 1
+ * at first, and a hit takes 1. The enemy dies when all of its dots have none left. */
+#define DOT_TABLE        0xa00ae4       /* CUfoWeakPoint */
+#define DOT_OBJECT       0x14
+#define DOT_YELLOW       0x18           /* two bytes: these need more than an ordinary shot */
+#define DOT_LEFT         0x20
+#define DOT_FULL         0x24
+#define FIRST_CHILD      0x180
+#define NEXT_CHILD       0x184
+#define WALKER_LIVES     6              /* hits */
+#define TURNS_TO_YOU     5.0f
+static int find_dots(BYTE *object, BYTE **out, int room, int n, int deep)
+{
+    BYTE **parts = *(BYTE ***)(object + 0x20), *child;
+    unsigned i, count = *(unsigned *)(object + 0x24);
+    int many = 0;
+    for (i = 0; parts && count <= 64 && i < count && n < room; i++) if (parts[i] && *(BYTE **)parts[i] == AT(DOT_TABLE) && *(BYTE **)(parts[i] + DOT_OBJECT)) out[n++] = parts[i];
+    for (child = *(BYTE **)(object + FIRST_CHILD); child && deep < 6 && many++ < 100; child = *(BYTE **)(child + NEXT_CHILD)) n = find_dots(child, out, room, n, deep + 1);
+    return n;
+}
+static float dots_left(BYTE **dots, int n)
+{
+    float left = 0;
+    while (n--) left += fmaxf(*(float *)(dots[n] + DOT_LEFT), 0);
+    return left;
+}
+
+/* The one with the ray takes more hits than the others. */
+static void run_tough(int i)
+{
+    BYTE *dots[16];
+    int n = find_dots(hunters[i].ufo, dots, COUNT(dots), 0, 0), k, left;
+    if (!hunters[i].tough) {
+        if (!hunters[i].lives) hunters[i].lives = WALKER_LIVES;
+        if (!n) return;
+        for (k = 0; k < n; k++) { *(float *)(dots[k] + DOT_LEFT) *= (float)WALKER_LIVES / n; *(float *)(dots[k] + DOT_FULL) *= (float)WALKER_LIVES / n; }
+        hunters[i].tough = 1;
+        mega->log("enemy %p has %d red dots and takes %d hits", hunters[i].ufo, n, WALKER_LIVES);
+    }
+    left = (int)ceilf(dots_left(dots, n) - 0.01f);
+    if (left <= 0 || left >= hunters[i].lives) return;
+    hunters[i].lives = left;
+    say("The laser walker takes %d more hit%s", left, left == 1 ? "" : "s");
+    mega->log("enemy %p was hit on a red dot, %d to go", hunters[i].ufo, left);
+}
+
+void *kill_go;
+__attribute__((naked)) void game_kills(void)
+{
+    __asm__("pushl %ebp\n\tmovl %esp, %ebp\n\tandl $-16, %esp\n\tjmp *_kill_go");
+}
+static void (__thiscall *kill_it)(BYTE *, const float *, const void *, int, const void *);
+
+/* Whatever kills an enemy ends up here. */
+static void __attribute__((thiscall, force_align_arg_pointer)) my_kill(BYTE *ufo, const float *at, const void *way, int hard, const void *effect)
+{
+    int i, k, n;
+    BYTE *dots[16];
+    for (i = 0; i < COUNT(hunters); i++) {
+        if (hunters[i].ufo != ufo || !hunters[i].laser || hunters[i].lives <= 1 || is_dying(ufo)) continue;
+        n = find_dots(ufo, dots, COUNT(dots), 0, 0);
+        if (n && dots_left(dots, n) <= 0) break;
+        if (hunters[i].hit_at && hunters[i].age - hunters[i].hit_at < 0.4f) return;         /* still the same hit */
+        hunters[i].hit_at = hunters[i].age;
+        hunters[i].lives -= (int)(megaton_until - GetTickCount()) > 0 ? 3 : 1;
+        if (hunters[i].lives <= 0) break;
+        for (k = 0; k < n; k++) *(float *)(dots[k] + DOT_LEFT) = (float)hunters[i].lives / n;
+        say("The laser walker takes %d more hit%s", hunters[i].lives, hunters[i].lives == 1 ? "" : "s");
+        mega->log("enemy %p was hit, %d to go", ufo, hunters[i].lives);
+        return;
+    }
+    kill_it(ufo, at, way, hard, effect);
+}
+
+static void rows_of(const float *ahead, float rows[3][3])       /* sideways, up, ahead */
+{
+    static const float ups[2][3] = {{0, 1, 0}, {0, 0, 1}};
+    memcpy(rows[2], ahead, 12);
+    cross(rows[0], ups[fabsf(ahead[1]) > 0.95f], ahead);
+    make_unit(rows[0]);
+    cross(rows[1], ahead, rows[0]);
+}
+/* The turn that makes one direction into another one without rolling over, as the game keeps turns. */
+static void turn_between(const float *from, const float *to, float *turn)
+{
+    float a[3][3], b[3][3], m[3][3], s;
+    int i, j, k;
+    rows_of(from, a);
+    rows_of(to, b);
+    for (i = 0; i < 3; i++) for (j = 0; j < 3; j++) for (m[i][j] = 0, k = 0; k < 3; k++) m[i][j] += a[k][i] * b[k][j];
+    s = m[0][0] + m[1][1] + m[2][2];
+    if (s > 0) {
+        s = sqrtf(s + 1) * 2;
+        turn[3] = s / 4;
+        for (i = 0; i < 3; i++) turn[i] = (m[(i + 1) % 3][(i + 2) % 3] - m[(i + 2) % 3][(i + 1) % 3]) / s;
+        return;
+    }
+    i = m[1][1] > m[0][0] ? 1 : 0;
+    if (m[2][2] > m[i][i]) i = 2;
+    j = (i + 1) % 3; k = (i + 2) % 3;
+    s = sqrtf(fmaxf(1 + m[i][i] - m[j][j] - m[k][k], 1e-6f)) * 2;
+    turn[i] = s / 4;
+    turn[j] = (m[i][j] + m[j][i]) / s;
+    turn[k] = (m[i][k] + m[k][i]) / s;
+    turn[3] = (m[j][k] - m[k][j]) / s;
+}
+
+/* Turns one that rams so its red dot is on his side. Where the dot is comes from the game each time, so it doesn't matter how the
+ * enemy is built or what moves on it. */
+static void face_him(int i, const float *place, const float *at, float seconds)
+{
+    BYTE *ufo = hunters[i].ufo, *dots[16];
+    int n = find_dots(ufo, dots, COUNT(dots), 0, 0), k, best = -1;
+    const float *m = (float *)(ufo + 0x70), *box;
+    float way[3], out[3], here[3], turn[4], size, side, step;
+    for (k = 0; k < n; k++) {
+        if (*(float *)(dots[k] + DOT_LEFT) <= 0) continue;
+        if (dots[k] == hunters[i].dot) { best = k; break; }
+        if (best < 0 || (*(WORD *)(dots[best] + DOT_YELLOW) && !*(WORD *)(dots[k] + DOT_YELLOW))) best = k;
+    }
+    if (best < 0) return;
+    if (*(int *)(ufo + 0x70) == -1) ((void (__thiscall *)(BYTE *))AT(0x80a030))(ufo);
+    box = box_of(*(BYTE **)(dots[best] + DOT_OBJECT));
+    for (k = 0; k < 3; k++) { out[k] = (box[k] + box[k + 3]) / 2 - m[12 + k]; way[k] = at[k] - place[k]; }
+    size = sqrtf(dot(out, out));
+    if (!(size > 0.3f && size < 500) || !make_unit(way)) return;
+    for (k = 0; k < 3; k++) here[k] = dot(out, m + k * 4) / (dot(m + k * 4, m + k * 4) + 1e-9f);
+    if (!make_unit(here)) return;
+    turn_between(here, way, turn);
+    if (hunters[i].dot != dots[best]) mega->log("enemy %p shows him its red dot, %d of %d, %.1f m from its middle, at %.2f %.2f %.2f", ufo, best + 1, n, size, here[0], here[1], here[2]);
+    hunters[i].dot = dots[best];
+    if (!hunters[i].faces) { memset(hunters[i].turn, 0, 16); hunters[i].turn[3] = 1; hunters[i].faces = 1; }
+    side = 0;
+    for (k = 0; k < 4; k++) side += turn[k] * hunters[i].turn[k];
+    step = 1 - expf(-TURNS_TO_YOU * seconds);
+    for (size = 0, k = 0; k < 4; k++) { hunters[i].turn[k] += ((side < 0 ? -turn[k] : turn[k]) - hunters[i].turn[k]) * step; size += hunters[i].turn[k] * hunters[i].turn[k]; }
+    size = sqrtf(size);
+    for (k = 0; k < 4; k++) hunters[i].turn[k] = size > 0.01f ? hunters[i].turn[k] / size : k == 3;
+    if ((int)hunters[i].age / 5 != (int)(hunters[i].age - seconds) / 5) mega->log("enemy %p: the red dot is %.0f degrees away from him", ufo, acosf(fmaxf(fminf(dot(out, way) / sqrtf(dot(out, out)), 1), -1)) * 57.29578f);
+}
+
 /* Gives 0 when it's over for this one. */
 static int run_hunter(BYTE *player, int i, float fast, float seconds)
 {
@@ -6666,6 +6919,7 @@ static int run_hunter(BYTE *player, int i, float fast, float seconds)
     }
     half = hunters[i].half;
     hunters[i].age += seconds;
+    if (hunters[i].laser) run_tough(i);
     for (k = 0; k < 3; k++) way[k] = at[k] - place[k];
     away = sqrtf(dot(way, way));
     if (!hunters[i].chases && !(away < HUNT_LOST)) return 0;
@@ -6681,7 +6935,7 @@ static int run_hunter(BYTE *player, int i, float fast, float seconds)
     if (!hunters[i].chases || hunters[i].age < 1) return 1;
     if (!hunters[i].laser && !hunters[i].leaves && away < half + 6) {
         if (fast < SMASH_SPEED) knock(player, place, RAM_PUSH, 25, "An enemy rammed you!");
-        else { mega->log("he flew through enemy %p at %.0f m/s", ufo, fast); add_heat(10); }
+        else { mega->log("he flew through enemy %p at %.0f m/s", ufo, fast); add_heat(10); earn(HIT_ENEMY); }
         do_play(BUILDING_BLAST, place, 5, 0, 0);
         do_kill(ufo, place);
         return 0;
@@ -6709,7 +6963,8 @@ static int run_hunter(BYTE *player, int i, float fast, float seconds)
     for (k = 0; k < 3; k++) ((float *)(ufo + UFO_SPEED))[k] = hunters[i].speed[k] * seconds;    /* it goes on like this when it dies */
     memcpy(hunters[i].place, place, 12);
     hunters[i].steered = 1;
-    do_move(ufo, place, still);
+    if (!hunters[i].laser && !hunters[i].leaves) face_him(i, place, at, seconds);
+    do_move(ufo, place, hunters[i].faces ? hunters[i].turn : still);
     if ((int)hunters[i].age / 5 != (int)(hunters[i].age - seconds) / 5) mega->log("enemy %p is %.0f m from him, going %.0f m/s. The game pulled at it %d times", ufo, away, sqrtf(dot(hunters[i].speed, hunters[i].speed)), hunters[i].pulled);
     return 1;
 }
@@ -6729,6 +6984,7 @@ static void __attribute__((thiscall, force_align_arg_pointer)) my_move_object(BY
     for (i = 0; i < COUNT(hunters); i++) {
         if (hunters[i].ufo != object || !hunters[i].steered || is_dying(object) || is_dazed(object)) continue;
         if (place != hunters[i].place && apart(place, hunters[i].place) > 0.01f) { hunters[i].pulled++; place = hunters[i].place; }
+        if (hunters[i].faces) turn = hunters[i].turn;
         break;
     }
     move_it(object, place, turn);
@@ -6781,6 +7037,7 @@ static void run_wanted(BYTE *player, float seconds)
         if (hunters[i].dazed) { hunters[i].dazed = 0; mega->log("enemy %p goes on after the hit, state %d", hunters[i].ufo, *(int *)(hunters[i].ufo + UFO_STATE_NOW)); }
         if (is_dying(hunters[i].ufo)) {
             mega->log("the enemy after you is done for");
+            earn(hunters[i].laser ? HIT_WALKER : HIT_ENEMY);
             hunters[i].ufo = NULL;
             add_heat(10);
             continue;
@@ -6879,8 +7136,10 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
         memcpy(normal_reloads, &GLOBAL(float, POWER_RELOADS), sizeof normal_reloads);
         reloads_changed = 1;
     }
+    if (rogue.picked && !rogue.on) start_run();
     after = *hold;
     *hold = charged(before, after, speeds[speed]);
+    if (!may_break() && *hold > PLANET_HOLD - 1) *hold = PLANET_HOLD - 1;
     for (i = 0; i < COUNT(powers); i++) {
         float *left = (float *)(player + RELOAD_LEFT) + i, most = reloads[reload[i]];
         (&GLOBAL(float, POWER_RELOADS))[i] = most;
@@ -6986,7 +7245,7 @@ static void save_settings(int now)
     static DWORD changed;
     char text[512];
     FILE *file;
-    if (!*settings_path) return;
+    if (!*settings_path || rogue.on) return;
     settings_text(text, sizeof text);
     if (strcmp(text, last)) { strcpy(last, text); changed = GetTickCount(); }
     if (!strcmp(text, settings_saved) || (!now && GetTickCount() - changed < 1000)) return;
@@ -7055,6 +7314,7 @@ static int repeats(int key)
 #define STAR_ROOM        60
 #define STARS_W          (STAR_ROOM * 5 + 16)
 #define STARS_H          68
+#define SCORE_H          138            /* the stars, the points below them, and what the last ones were for */
 #define BAR_W            400
 #define BAR_H            36
 #define HUD_SCALE        (1 / 1300.0f)  /* a pixel, as a part of the screen's height */
@@ -7112,6 +7372,49 @@ static void paint_stars(unsigned *out, int level)
     }
 }
 
+/* A line of text at the right side of that picture, white with a black edge. Windows draws the letters. */
+static void write_line(unsigned *out, const char *text, int top, int high)
+{
+    static unsigned *drawn;
+    static HDC to;
+    static BYTE wide[STARS_W * 40];
+    const RECT all = {0, 0, STARS_W, 40};
+    HFONT font;
+    HGDIOBJ was;
+    int x, y, i, j;
+    if (!to) {
+        BITMAPINFO info = {{sizeof info.bmiHeader, STARS_W, -40, 1, 32, BI_RGB, 0, 0, 0, 0, 0}, {{0}}};
+        HBITMAP picture;
+        to = CreateCompatibleDC(NULL);
+        picture = CreateDIBSection(to, &info, DIB_RGB_COLORS, (void **)&drawn, NULL, 0);
+        if (!picture) drawn = NULL;
+        else SelectObject(to, picture);
+        SetTextColor(to, RGB(255, 255, 255));
+        SetBkMode(to, TRANSPARENT);
+        SetTextAlign(to, TA_RIGHT);
+    }
+    if (!drawn) return;
+    FillRect(to, &all, GetStockObject(BLACK_BRUSH));
+    font = CreateFontA(-high, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Arial");
+    was = SelectObject(to, font);
+    TextOutA(to, STARS_W - 12, 3, text, strlen(text));
+    GdiFlush();
+    DeleteObject(SelectObject(to, was));
+    memset(wide, 0, sizeof wide);
+    for (y = 2; y < 38; y++) for (x = 2; x < STARS_W - 2; x++) {
+        BYTE v = drawn[y * STARS_W + x] >> 8;
+        if (!v) continue;
+        for (j = -2; j <= 2; j++) for (i = -2; i <= 2; i++) if (i * i + j * j < 7 && wide[(y + j) * STARS_W + x + i] < v) wide[(y + j) * STARS_W + x + i] = v;
+    }
+    for (y = 0; y < 40 && top + y < SCORE_H; y++) for (x = 0; x < STARS_W; x++) {
+        float p[4] = {0};
+        if (!wide[y * STARS_W + x]) continue;
+        dab(p, 0, 0, 0, wide[y * STARS_W + x] / 255.0f);
+        dab(p, 1, 1, 1, (drawn[y * STARS_W + x] >> 8 & 255) / 255.0f);
+        out[(top + y) * STARS_W + x] = pixel_of(p);
+    }
+}
+
 /* Full is 0 to 1. Sharp corners, white at the top that is all purple from halfway down, so a quarter white in all, and black where health is gone. */
 static void paint_bar(unsigned *out, float full)
 {
@@ -7127,21 +7430,34 @@ static void paint_bar(unsigned *out, float full)
 /* Only draws when something changed. */
 static void show_hud(int on)
 {
-    static int bar = -1, stars = -1;
-    static unsigned pixels[BAR_W * BAR_H > STARS_W * STARS_H ? BAR_W * BAR_H : STARS_W * STARS_H];
-    int want;
+    static int bar = -1, stars = -1, points = -1, news = -1;
+    static unsigned pixels[STARS_W * SCORE_H];
+    int want, fresh;
     if (mega->version < 5) return;
-    want = on ? (int)ceilf(health.left / HEALTH_FULL * 50 - 0.01f) : -1;
+    want = on ? (int)ceilf(fminf(health.left / full_health(), 1) * 50 - 0.01f) : -1;
     if (want != bar) {
         bar = want;
         if (bar >= 0) paint_bar(pixels, bar / 50.0f);
         mega->show_picture(TOP_LEFT, bar >= 0 ? pixels : NULL, BAR_W, BAR_H, BAR_H * HUD_SCALE);
     }
     want = on ? wanted.level : -1;
-    if (want != stars) {
+    fresh = on && score.many && (int)(score.until - GetTickCount()) > 0 ? score.many * HIT_KINDS + score.kind : 0;
+    if (want != stars || (on && (score.points != points || fresh != news))) {
+        char text[64];
         stars = want;
-        if (stars >= 0) paint_stars(pixels, stars);
-        mega->show_picture(TOP_RIGHT, stars >= 0 ? pixels : NULL, STARS_W, STARS_H, STARS_H * HUD_SCALE);
+        points = score.points;
+        news = fresh;
+        if (stars >= 0) {
+            memset(pixels, 0, sizeof pixels);
+            paint_stars(pixels, stars);
+            snprintf(text, sizeof text, "%d points", points);
+            write_line(pixels, text, 64, 28);
+            if (fresh) {
+                snprintf(text, sizeof text, "+%d  %d %s", score.many * destroyed[score.kind].points, score.many, score.many == 1 ? destroyed[score.kind].one : destroyed[score.kind].many);
+                write_line(pixels, text, 100, 20);
+            }
+        }
+        mega->show_picture(TOP_RIGHT, stars >= 0 ? pixels : NULL, STARS_W, SCORE_H, SCORE_H * HUD_SCALE);
     }
 }
 
@@ -7154,7 +7470,7 @@ static void draw(int playing)
     if (!playing) {
         BYTE *scene = first_scene();
         List *title = scene ? objects(scene, TYPE_TITLE) : NULL;
-        if (title && title->count) ADD("Villain Sandbox is ready. Choose Free Mode to play it.\n");
+        if (title && title->count) ADD("Villain Sandbox is ready. Choose Free Mode or Roguelike to play it.\n");
     } else if (typing) {
         ADD("GO TO A CITY, PLANET OR GALAXY\nType a name: %s_\n\n", typed);
         for (i = 0; i < found_count; i++)
@@ -7167,7 +7483,20 @@ static void draw(int playing)
         ADD("\nUp / Down or Keypad 7 / 9: choose     Enter: go     Keypad 0: close\n");
         if (vr_seen) ADD("VR: stick up / down, trigger: go, B or Y: close\n");
     } else if (menu_open) {
+        const char *mark;
+        if (rogue.on) {
+            ADD("ROGUELIKE SHOP\nYou have %d points\n\n", score.points);
+            for (i = 0; i < SHOP; i++) {
+                int costs = price(i);
+                mark = i == rogue.row ? ">  " : "    ";
+                if (costs) ADD("%s%s:  %s   next: %s for %d%s\n", mark, shop[i].name, shop[i].step[rogue.level[i]], shop[i].step[rogue.level[i] + 1], costs, score.points >= costs ? "  (you can buy it)" : "");
+                else ADD("%s%s:  %s   (the best)\n", mark, shop[i].name, shop[i].step[rogue.level[i]]);
+            }
+            ADD("\nUp / Down: select     Right: buy     Keypad 0: close\n");
+            if (vr_seen) ADD("VR: stick up / down to select, right to buy, both sticks in: close\n");
+        } else
         ADD("VILLAIN SANDBOX\nKeypad 0: open or close this menu\nKeypad . : go to a city, planet, moon or galaxy\n\n");
+        if (!rogue.on) {
 #define ARROW(n) ((n) == row ? ">  " : "    ")
         ADD("%sMegaton charge speed:  < x%g >%s\n", ARROW(ROW_SPEED), speeds[speed], speeds[speed] == 1 ? "  (normal)" : "");
         for (i = 0; i < COUNT(powers); i++)
@@ -7181,6 +7510,12 @@ static void draw(int playing)
         ADD("Up / Down: select     Left / Right: change\n");
         ADD("Keypad 8: spawn 1     Keypad 5: spawn %d     K: remove all\nKeypad 7 / 9: change enemy without the menu\nKeypad 1: hide the hands and all text     Keypad 3: slow motion\nEnemies here now: %d\n", WAVE, enemy_count);
         if (vr_seen) ADD("VR: sticks to select and change, B or Y: go somewhere, A or X: spawn 1, both sticks in: close\n");
+        }
+        if (score.all) {
+            ADD("\nDestroyed:");
+            for (i = 0; i < HIT_KINDS; i++) if (score.count[i]) ADD("  %d %s", score.count[i], score.count[i] == 1 ? destroyed[i].one : destroyed[i].many);
+            ADD("\n%d points in all\n", score.all);
+        }
     } else if (photo) {
         if ((int)(photo_told - GetTickCount()) <= 0) { mega->show_text(""); return; }
     } else if (!help_seen) {
@@ -7270,6 +7605,11 @@ static int step(int index, int by, int count)
 static int menu_arrows(void)
 {
     int down = repeats(DOWN), up = repeats(UP), right = repeats(RIGHT), left = repeats(LEFT), by = right - left;
+    if (rogue.on) {
+        rogue.row = (rogue.row + down - up + SHOP) % SHOP;
+        if (right) buy(rogue.row);
+        return 0;
+    }
     row = (row + down - up + ROWS) % ROWS;
     if (!by || row == ROW_ENEMY) return by;
     if (row == ROW_SPEED) {
@@ -7331,16 +7671,20 @@ static void frame(void)
             search();
             mega->block_game_keys(1);
         } else {
-            int turn = repeats(PAD9) - repeats(PAD7);
+            int turn = rogue.on ? 0 : repeats(PAD9) - repeats(PAD7);
             if (menu_open) turn += menu_arrows();
             if (turn) {
                 enemy = (enemy + (turn > 0 ? 1 : COUNT(enemies) - 1)) % COUNT(enemies);
                 mega->log("enemy chosen: %s", enemies[enemy].name);
                 if (!menu_open) say("Enemy: %s (%d/%d). Keypad 8 spawns it", enemies[enemy].name, enemy + 1, COUNT(enemies));
             }
+            if (rogue.on) {                   /* no help from the sandbox */
+                if (pressed(PAD8) || mega->key_pressed(PAD5) || mega->key_pressed(KEY_K)) say("Not in Roguelike. They come by themselves");
+            } else {
             if (pressed(PAD8)) { want_spawn = 1; say("Spawned %s", enemies[enemy].name); }
             if (mega->key_pressed(PAD5)) { want_spawn = WAVE; say("Spawned %d x %s", WAVE, enemies[enemy].name); }
             if (mega->key_pressed(KEY_K)) want_clear = 1;
+            }
             photo_keys();
         }
     }
@@ -7904,6 +8248,32 @@ __attribute__((naked)) void my_build_menu(void)
             "jmp *_real_build_menu");
 }
 
+/* Roguelike goes right under Free Mode. It is Free Mode; the mod only remembers which of the two was picked. */
+#define ADDS_FREE        0x5af43b       /* the call that makes that item */
+#define ADD_ITEM         0x54b3f0
+#define ITEM_ON          0x44ced0       /* thiscall(item, on) */
+#define PICKS_FREE       0x553d90
+void *picks_free;
+__attribute__((used)) void pick_free(void) { rogue.picked = 0; }
+__attribute__((used)) void pick_run(void) { rogue.picked = 1; }
+__attribute__((naked)) void my_pick_free(void) { __asm__("pushal\n\tcall _pick_free\n\tpopal\n\tjmp *_picks_free"); }
+__attribute__((naked)) void my_pick_run(void) { __asm__("pushal\n\tcall _pick_run\n\tpopal\n\tjmp *_picks_free"); }
+typedef BYTE *(__cdecl *AddItemFn)(void *menu, const WCHAR *text, DWORD x, float *y, void *picked, void *owner, DWORD a, DWORD b, DWORD c);
+static AddItemFn add_item;
+static void game_item_on(BYTE *item) { ((void (__thiscall *)(BYTE *, int))AT(ITEM_ON))(item, 1); }
+static void (*do_item_on)(BYTE *) = game_item_on;
+static BYTE *__attribute__((cdecl, force_align_arg_pointer)) my_add_free(void *menu, const WCHAR *text, DWORD x, float *y, void *picked, void *owner, DWORD a, DWORD b, DWORD c)
+{
+    BYTE *item, *own;
+    (void)picked;
+    picks_free = AT(PICKS_FREE);
+    item = add_item(menu, text, x, y, (void *)my_pick_free, owner, a, b, c);
+    own = add_item(menu, L"Roguelike", x, y, (void *)my_pick_run, owner, a, b, c);
+    if (own) do_item_on(own);
+    mega->log("Roguelike is in the main menu");
+    return item;
+}
+
 static int connect_menu(void)
 {
     DWORD old;
@@ -8094,6 +8464,14 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
         if (!change_code(MOVE_OBJECT, moves, sizeof moves, my_move_object)) mega->log("enemies won't come after you");
     }
     connect_attacks();
+    {
+        static const BYTE kills[] = {0x55, 0x8b, 0xec, 0x83, 0xe4, 0xf0};
+        kill_go = AT(KILL_ENEMY + sizeof kills);
+        kill_it = (void *)game_kills;
+        if (!change_code(KILL_ENEMY, kills, sizeof kills, my_kill)) mega->log("the laser walkers aren't tougher");
+    }
+    add_item = (AddItemFn)AT(ADD_ITEM);
+    if (!change_call(ADDS_FREE, ADD_ITEM, my_add_free)) mega->log("Roguelike isn't in the main menu");
     if (!connect_menu()) mega->log("Free Mode may stay locked until a menu is opened and closed");
     if (!show_free_in_vr()) mega->log("Free Mode stays out of the menu in VR");
     if (!connect_pitch()) mega->log("the stick doesn't look up and down in VR");
