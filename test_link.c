@@ -12,7 +12,7 @@
 static struct {
     char lines[64][96];
     int next, count, was_held[2], aim, sideways, picked, ended;
-    float wait, fly[3], flies, side, sides, hold[2], off[2], look[3], frames, since, sweep, sweeps, across[3];
+    float wait, fly[3], flies, side, sides, hold[2], off[2], look[3], frames, since, sweep, sweeps, across[3], beside, calm;
     BYTE *item;
     char until[16];
 } link;
@@ -287,6 +287,9 @@ static void test_do(BYTE *player, float seconds)
         else if (!strcmp(word, "points")) score.points = (int)n[0];
         else if (!strcmp(word, "health")) health.left = n[0];
         else if (!strcmp(word, "buy") && n[0] >= 0 && n[0] < SHOP) buy((int)n[0]);
+        else if (!strcmp(word, "calm")) link.calm = n[0];           /* they hold their fire */
+        else if (!strcmp(word, "beside")) link.beside = n[0];      /* aims so many degrees next to it, to the right */
+        else if (!strcmp(word, "foe")) { next_kind = (int)n[0]; if (waves.to_come < 1) waves.to_come = 1; want_spawn = 1; }     /* one of the wave, of this kind */
         else if (!strcmp(word, "row")) rogue.row = (int)n[0];       /* the line of the shop */
         else if (!strcmp(word, "enter")) { if (rogue.row == NEXT_WAVE) next_wave(); else if (rogue.row == SWAP_ROW) swap_shop(); else buy_offer(rogue.row); }
         else if (!strcmp(word, "kill1")) { BYTE *ufo = closest_enemy(player); if (ufo) do_kill(ufo, place_of(ufo)); }
@@ -399,11 +402,16 @@ static void test_aim(BYTE *player)
     BYTE *dots[16], *dot_at = NULL;
     int i = closest_hunter(player), k, n;
     memcpy(test_side, side, 12);
+    if (link.calm) { for (k = 0; k < COUNT(hunters); k++) hunters[k].time = 0; message_until = 0; }
     if (link.aim >= 2) {
         memcpy(way, link.look, 12);
         if (link.aim == 3) {            /* 3 is any enemy, by its middle, and stays on where it was while there is none */
             BYTE *ufo = closest_enemy(player);
             if (ufo) { const float *box = box_of(ufo); for (k = 0; k < 3; k++) link.look[k] = way[k] = (box[k] + box[k + 3]) / 2 - at[k]; }
+        }
+        if (link.beside) {
+            float all = sqrtf(dot(way, way));
+            for (k = 0; k < 3; k++) way[k] = way[k] / all + side[k] * tanf(link.beside * 0.01745329f);
         }
         if (link.sweeps > 0) {
             float all = sqrtf(dot(way, way)), part = (link.sweep / link.sweeps * 2 - 1) * (link.aim == 3 ? 0.25f : 0.42f);
