@@ -658,7 +658,7 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
   /* the sea after a trip: a wrong one goes away and is made again, a good one and a real dive are left alone */
   { float good[4]={0,1,0,.5f},none[4]={0,1,0,FLT_MAX},old[4]={0,1,0,-9000},tilted[4]={.6f,.8f,0,0},up[3]={5,2283,-9},low[3]={5,-14,900};
     static BYTE pl[0x1000],water[0x1000],ball[0x400]; static BYTE*one[1]={water}; float*plane=(float*)(water+SEA_PLANE); List oldl=lists_i[12]; int oldt=GLOBAL(int,TYPE_SEA); BYTE*olds=GLOBAL(BYTE*,SEA);
-    CHECK(!sea_is_wrong(good,up)&&!sea_is_wrong(good,low)&&!sea_is_wrong(none,up)&&sea_is_wrong(old,up)&&sea_is_wrong(old,low)&&sea_is_wrong(tilted,up));
+    CHECK(!sea_is_wrong(good,up)&&!sea_is_wrong(good,low)&&!sea_is_wrong(none,up)&&sea_is_wrong(old,up)&&sea_is_wrong(old,low)&&sea_is_wrong(tilted,up)); { float inland[4]={0,1,0,1984},korla[4]={-.6210f,.5518f,.5567f,-2856042.5f},vegas[3]={-5457.4f,90,175.7f},there[3]={.9f,915.2f,-1.1f}; CHECK(!sea_is_wrong(inland,vegas)&&sea_is_wrong(korla,there)); }
     GLOBAL(int,TYPE_SEA)=12; GLOBAL(BYTE*,SEA)=water; lists_i[12].items=one; lists_i[12].count=1; *(BYTE**)(pl+0x610)=inner; *(BYTE**)(pl+NEAR_PLANET)=ball; *(const char**)(ball+8)="earth";
     memcpy(pl+0x194,low,12); memcpy(plane,good,16); pl[UNDER_WATER]=1; fix_sea(pl); CHECK(pl[UNDER_WATER]&&plane[3]==.5f&&!water[SEA_REBUILD]);
     *(BYTE**)(pl+GOING_TO)=ball; memcpy(plane,old,16); fix_sea(pl); CHECK(pl[UNDER_WATER]&&plane[3]==-9000); *(BYTE**)(pl+GOING_TO)=NULL;

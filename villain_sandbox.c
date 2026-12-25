@@ -4976,7 +4976,7 @@ static int sea_is_wrong(const float *plane, const float *at)
     if (plane[3] > 3e38f) return 0;
     if (fabsf(at[0]) > 200000 || fabsf(at[1]) > 200000 || fabsf(at[2]) > 200000) return 0;     /* too far for this sum */
     here = (double)plane[0] * at[0] + (double)plane[1] * at[1] + (double)plane[2] * at[2] + plane[3];
-    return !(fabs(here - real) < 100);
+    return !(here > real - 100);         /* far below you is fine: inland the sea is lower than the ground at 0 */
 }
 
 static void fix_sea(BYTE *player)
