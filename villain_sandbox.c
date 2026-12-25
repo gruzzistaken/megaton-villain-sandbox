@@ -350,7 +350,7 @@ static const struct { const char *one, *many; int points; } destroyed[HIT_KINDS]
     {"planet", "planets", 2000}, {"star", "stars", 5000}, {"galaxy", "galaxies", 20000}};
 static struct { int points, all, count[HIT_KINDS], kind, many; DWORD until; } score;     /* all is without what you spent. The last three are the line that shows up for a moment */
 
-enum { BUY_CHARGE, BUY_MEGATON, BUY_HEAT, BUY_PARALYZE, BUY_SHOTS, BUY_HEALTH, BUY_SMASH, BUY_CUT, BUY_BREAKER, SHOP };
+enum { BUY_CHARGE, BUY_MEGATON, BUY_HEAT, BUY_PARALYZE, BUY_SHOTS, BUY_HEALTH, BUY_SMASH, SHOP };
 #define SHOP_STEPS 5
 static const struct { const char *name, *step[SHOP_STEPS]; int cost[SHOP_STEPS], gives[SHOP_STEPS]; } shop[SHOP] = {
     {"Megaton charge speed", {"x1", "x2", "x3", "x5", "x10"}, {0, 500, 1500, 4000, 10000}, {2, 3, 4, 5, 6}},           /* gives: the place in the list of the sandbox */
@@ -359,22 +359,20 @@ static const struct { const char *name, *step[SHOP_STEPS]; int cost[SHOP_STEPS],
     {"Paralyze cooldown", {"45 s", "20 s", "10 s", "5 s", "2 s"}, {0, 300, 800, 2000, 5000}, {6, 5, 4, 3, 2}},
     {"Multishot", {"1", "2", "3", "5", "7"}, {0, 1000, 2500, 6000, 12000}, {0, 1, 2, 4, 5}},
     {"Health", {"100", "150", "200", "300"}, {0, 500, 1500, 4000}, {100, 150, 200, 300}},
-    {"Fly through buildings", {"locked", "yes"}, {0, 800}, {0, 1}},
-    {"Heat vision cuts planets", {"locked", "yes"}, {0, 5000}, {0, 1}},
-    {"Planet and galaxy breaker", {"locked", "yes"}, {0, 8000}, {0, 1}}};
+    {"Fly through buildings", {"locked", "yes"}, {0, 800}, {0, 1}}};
 static struct { int picked, on, level[SHOP], row, before[6]; } rogue;     /* picked in the main menu; it starts once you're in the game */
 
 static int gives(int what) { return shop[what].gives[rogue.level[what]]; }
 static float full_health(void) { return rogue.on ? (float)gives(BUY_HEALTH) : HEALTH_FULL; }
 static int may_smash(void) { return !rogue.on || gives(BUY_SMASH); }
-static int may_break(void) { return !rogue.on || gives(BUY_BREAKER); }
+static int may_break(void) { return !rogue.on; }     /* a run stays in one city, so the Earth has to last */
 
 static void use_run(void)
 {
     speed = gives(BUY_CHARGE);
     reload[0] = gives(BUY_MEGATON); reload[1] = gives(BUY_HEAT); reload[2] = gives(BUY_PARALYZE);
     shots = gives(BUY_SHOTS);
-    cut_planets = gives(BUY_CUT);
+    cut_planets = 0;
 }
 static int menu_open;
 /* The enemies come in waves. After each one the shop opens, and closing it starts the next. */
@@ -395,17 +393,53 @@ static void show_banner(const char *big, const char *small, int time)
     snprintf(banner.small, sizeof banner.small, "%s", small);
     banner.until = GetTickCount() + time;
 }
+static void show_wave(void);
+/* A run stays in one city, inside a dome that you only see when you're close to it. The middle of the city is 0 0 0 there. */
+#define WALL             4000.0f        /* m from the middle, up too */
+#define WALL_SEEN        400.0f
+#define WALL_CELL        80.0f
+static const struct { const char *name, *shown; } arenas[] = {
+    {"new york", "New York"}, {"los angeles", "Los Angeles"}, {"chicago", "Chicago"}, {"london", "London"}, {"paris", "Paris"},
+    {"tokyo", "Tokyo"}, {"hong kong", "Hong Kong"}, {"shanghai", "Shanghai"}, {"dubai", "Dubai"}, {"sydney", "Sydney"},
+    {"rio de janeiro", "Rio de Janeiro"}, {"las vegas", "Las Vegas"}};
+static struct { int city, there, tries, told; float wait, grace, out; } arena;
+static City *find_city(const char *name);
+static void pick_arena(float wait)          /* another one than the last */
+{
+    int tries, next = arena.city;
+    for (tries = 0; tries < 100; tries++) {
+        next = (rand() + GetTickCount()) % COUNT(arenas);
+        if (next != arena.city && find_city(arenas[next].name)) break;
+    }
+    memset(&arena, 0, sizeof arena);
+    arena.city = next;
+    arena.wait = wait;
+    mega->log("this run is in %s", arenas[next].shown);
+}
 static void start_wave(int n)
 {
-    char big[32], small[96];
     memset(&waves, 0, sizeof waves);
     waves.number = n;
     waves.to_come = wave_size(n);
     waves.wait = WAVE_COMES;
-    snprintf(big, sizeof big, "WAVE %d", n);
-    snprintf(small, sizeof small, "%d enemies", waves.to_come);
-    show_banner(big, small, BANNER_LASTS);
+    if (arena.there) show_wave();           /* or when he gets there */
     mega->log("wave %d starts, %d enemies", n, waves.to_come);
+}
+static void show_wave(void)
+{
+    char big[32], small[96];
+    snprintf(big, sizeof big, "WAVE %d", waves.number);
+    snprintf(small, sizeof small, "%d enemies in %s", waves.to_come, arenas[arena.city].shown);
+    show_banner(big, small, BANNER_LASTS);
+}
+static void arrive(void)
+{
+    arena.there = 1;
+    arena.tries = 0;
+    arena.out = 0;
+    arena.grace = 2;                        /* the game still moves him around at first */
+    waves.wait = WAVE_COMES;
+    if (!waves.shop) show_wave();
 }
 static void end_wave(void)
 {
@@ -432,12 +466,16 @@ static void start_run(void)
     health.left = full_health();
     say("Roguelike: beat the wave to get to the shop. Everything you destroy earns points");
     mega->log("a new run starts");
+    arena.city = -1;
+    pick_arena(0);
     start_wave(1);
 }
 static void stop_run(void)
 {
     if (!rogue.on) return;
     rogue.on = 0;
+    if (want_city[0] && !strcmp(want_city, arenas[arena.city].name)) want_city[0] = 0;
+    memset(&arena, 0, sizeof arena);
     memset(&waves, 0, sizeof waves);
     banner.until = 0;
     speed = rogue.before[0]; reload[0] = rogue.before[1]; reload[1] = rogue.before[2]; reload[2] = rogue.before[3];
@@ -1044,6 +1082,7 @@ static void do_jobs_once(void)
                 if (fake) fill_places(fake, NULL);
             }
             mega->log("travel done");
+            if (rogue.on && !travel.gave_up && !strcmp(city, arenas[arena.city].name)) arrive();
             if (travel.gave_up) { trip_next = go_on.city[0] = 0; say("Couldn't get there. If that keeps happening, restart the game"); }
         } else {
             mega->log("could not find %s on the map", city);
@@ -6663,6 +6702,7 @@ static int hurt(float points)
         snprintf(text, sizeof text, "You got to wave %d with %d points", waves.number, score.all);
         mega->log("the run ends at wave %d with %d points", waves.number, score.all);
         new_run();
+        pick_arena(4);
         start_wave(1);                      /* the old enemies need a moment to leave */
         waves.wait = 9;
         show_banner("THEY BEAT YOU", text, 4500);
@@ -7035,7 +7075,6 @@ static void run_enemies(BYTE *player, float seconds)
         if (!wave_runs() || (waves.away -= seconds) > 0) return;
         waves.away = 20;
         if (!GLOBAL(BYTE *, EARTH) || doomed()) say("The Earth is gone, so no more waves come. Start a new run in the main menu");
-        else say("%d enemies are waiting for you on Earth", enemies_left());
         return;
     }
     waves.away = 6;
@@ -7064,13 +7103,43 @@ static void run_enemies(BYTE *player, float seconds)
         lasers += hunters[i].chases && !hunters[i].leaves && hunters[i].laser;
     }
     waves.alive = chasing;
-    if (!wave_runs() || (waves.wait -= seconds) > 0 || want_spawn || spawned.kind >= 0) return;
+    if (!wave_runs() || !arena.there || (waves.wait -= seconds) > 0 || want_spawn || spawned.kind >= 0) return;
     if (!enemies_left()) { end_wave(); return; }
     if (!waves.to_come || chasing >= wave_at_once(waves.number) || !list || list->count >= 14) return;
     waves.wait = fmaxf(3 - 0.3f * waves.number, 1);
     next_kind = wave_kinds[rand() % smaller(waves.number, COUNT(wave_kinds))];
     if (next_kind == LASER_KIND && lasers > waves.number / 4) next_kind = wave_kinds[0];
     want_spawn = 1;
+}
+
+/* Takes him to the city of this run, and keeps him in it. */
+static void run_wall(BYTE *player, float seconds)
+{
+    float *at = (float *)(player + 0x194), far_out = sqrtf(dot(at, at)), to[3];
+    int k, home;
+    if (!rogue.on || trip_fake || want_city[0] || go_on.city[0] || *(BYTE **)(player + GOING_TO) || !GLOBAL(BYTE *, EARTH) || doomed()) return;
+    if (!arena.there) {
+        if (health.beaten > 0 || (arena.wait -= seconds) > -1) return;
+        arena.wait = 6;                     /* until the next try */
+        if (++arena.tries > 2) pick_arena(6);
+        strcpy(want_city, arenas[arena.city].name);
+        return;
+    }
+    if ((arena.grace -= seconds) > 0) return;
+    home = *(BYTE **)(player + NEAR_PLANET) == GLOBAL(BYTE *, EARTH) && !player[IN_SPACE];
+    if (!home || !(far_out < WALL + 2000)) {
+        if ((arena.out += seconds) < 1.5f) return;
+        mega->log("he got out of %s, to %.0f %.0f %.0f. Taking him back", arenas[arena.city].shown, at[0], at[1], at[2]);
+        arena.there = arena.tries = 0;
+        arena.wait = 0;
+        return;
+    }
+    arena.out = 0;
+    if (far_out < WALL * 0.8f) arena.told = 0;
+    if (far_out <= WALL) return;
+    for (k = 0; k < 3; k++) to[k] = at[k] * (WALL / far_out);
+    move_player(player, to);
+    if (!arena.told++) { say("This is the edge of %s", arenas[arena.city].shown); mega->log("at the wall, %.0f %.0f %.0f", at[0], at[1], at[2]); }
 }
 
 /* Called from the player's drawing, below. */
@@ -7093,6 +7162,42 @@ static void draw_lasers(BYTE *player)
         if (fires) draw_ray(player, from, end, 0.5f, hot);
         do_shine(from, glow, fires ? 12 : 4 * hunters[i].time);
         if (!rays_drawn++) mega->log("the first laser is drawn, %.0f m long", apart(from, end));
+    }
+}
+
+static void on_wall(float up, float turn, float *to)
+{
+    to[0] = cosf(up) * cosf(turn) * WALL; to[1] = sinf(up) * WALL; to[2] = cosf(up) * sinf(turn) * WALL;
+}
+/* The part of the wall close to him, as rows of bricks. The rows get fewer bricks towards the top. */
+static void draw_wall(BYTE *player)
+{
+    const float *at = (float *)(player + 0x194), full = 6.2831853f, high = WALL_CELL / WALL;
+    float far_out = sqrtf(dot(at, at)), up, turn;
+    int i, j, k, row, reach = (int)(WALL_SEEN / WALL_CELL) + 1;
+    if (!rogue.on || !arena.there || arena.grace > 0 || far_out < WALL - WALL_SEEN || far_out > WALL * 1.5f) return;
+    up = asinf(at[1] / far_out);
+    turn = atan2f(at[2], at[0]);
+    row = (int)floorf(up / high);
+    for (i = row - reach; i <= row + reach; i++) {
+        float low = i * high, wide;
+        int bricks = (int)(cosf(low + high / 2) * full / high), middle;
+        if (low > 1.5707f || low < -1.5707f || bricks < 6) continue;
+        wide = full / bricks;
+        middle = (int)floorf(turn / wide);
+        for (j = middle - reach; j <= middle + reach; j++) {
+            float corner[3][3], left = (j + (i & 1) * 0.5f) * wide;
+            on_wall(low, left, corner[0]);
+            on_wall(low, left + wide, corner[1]);
+            on_wall(fminf(low + high, 1.5707f), left, corner[2]);
+            for (k = 1; k < 3; k++) {
+                float half[3] = {(corner[0][0] + corner[k][0]) / 2, (corner[0][1] + corner[k][1]) / 2, (corner[0][2] + corner[k][2]) / 2};
+                float shows = 1 - apart(half, at) / WALL_SEEN, purple[4] = {0.55f, 0.1f, 1, 0};
+                if (shows < 0.03f) continue;
+                purple[3] = shows;
+                draw_ray(player, corner[0], corner[k], 0.4f + shows * 0.4f, purple);
+            }
+        }
     }
 }
 
@@ -7196,6 +7301,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     run_smoke((float *)(player + 0x194), seconds);
     lap(T_SMOKE);
     run_enemies(player, seconds);
+    run_wall(player, seconds);
     watch_game(player, before);
     run_photo(player);          /* last: until here, seconds goes with the old speed */
     lap(T_REST);
@@ -7408,8 +7514,8 @@ static void paint_bar(unsigned *out, float full)
 /* ---- the shop, and the big words at the start of a wave: only letters, so you still see the game. Windows draws them twice as
  * big as they get, which makes the edges smooth. */
 #define SHOP_W           820
-#define SHOP_H           560
-#define SHOP_SIZE        0.62f          /* of the screen's height */
+#define SHOP_H           476
+#define SHOP_SIZE        0.53f          /* of the screen's height */
 #define NEXT_WAVE        SHOP           /* the line below the others */
 #define WHITE            0xffffff
 #define PURPLE           0xb478ff       /* the line you're on */
@@ -7770,6 +7876,8 @@ static void frame(void)
             else { menu_open = !menu_open; mega->log(menu_open ? "menu opened" : "menu closed"); }
         } else if (typing) {
             type_keys();
+        } else if (rogue.on && pressed(PAD_DOT)) {
+            say("Not in Roguelike. A run stays in one city");
         } else if (pressed(PAD_DOT)) {
             typing = 1;
             mega->log("city picker opened");
@@ -8179,7 +8287,7 @@ __attribute__((cdecl, force_align_arg_pointer)) void trails(BYTE *player)
     static int seen;
     float color[4] = {(beam.color >> 16 & 255) / 255.0f, (beam.color >> 8 & 255) / 255.0f, (beam.color & 255) / 255.0f, (beam.color >> 24) / 255.0f};
     int i, drawn = 0;
-    if (player && player == GLOBAL(BYTE *, PLAYER) && in_free_mode()) draw_lasers(player);
+    if (player && player == GLOBAL(BYTE *, PLAYER) && in_free_mode()) { draw_lasers(player); draw_wall(player); }
     if (!player || player != beam.player || player != GLOBAL(BYTE *, PLAYER)) return;
     for (i = 0; i < beam.count; i++) {
         Beam *b;
