@@ -393,7 +393,7 @@ static void test_enemies(void)
     { City list[3]={{0}},*oc=GLOBAL(City*,CITIES); unsigned on=GLOBAL(unsigned,CITIES+4); int c,seen=0; list[0].name="paris"; list[1].name="nowhere"; list[2].name="tokyo"; list[0].people=2100000; list[2].people=9000000; CHECK(city_width(9000000)==25000&&city_width(2100000)==19000&&city_width(600000)==10000&&city_width(100)==5000); GLOBAL(City*,CITIES)=list; GLOBAL(unsigned,CITIES+4)=3; rogue.on=1; health.beaten=0; arena.city=-1; pick_arena(0); for(n=0;n<20;n++){ c=arena.city; CHECK(!strcmp(arenas[c].name,"paris")||!strcmp(arenas[c].name,"tokyo")); pick_arena(0); CHECK(arena.city!=c); }
       start_wave(1); banner.until=0; want_city[0]=0; memset(at,0,12); for(n=0;n<200&&!want_city[0];n++) run_wall(pl,d); CHECK(n>55&&n<65&&!strcmp(want_city,arenas[arena.city].name)&&!banner.until); want_city[0]=0; run_wall(pl,d); CHECK(!want_city[0]); arrive(); CHECK(arena.there&&banner.until&&strstr(banner.small,arenas[arena.city].shown));
       { static const int towns[]={100,600000,2100000,9000000}; for(c=0;c<4;c++){ float w,h; size_wall(towns[c]); w=arena.wide; h=arena.high; CHECK(w==city_width(towns[c])/2&&h==(w<5000?w:5000)&&wall_count>30&&wall_count<COUNT(wall_rows)); arena.grace=2; arena.told=0; at[1]=300; at[2]=0;
-        at[0]=w+500; run_wall(pl,d); CHECK(at[0]==w+500); for(n=0;n<130;n++) run_wall(pl,d); CHECK(fabsf(wall_distance(at)-w)<2&&at[0]>w-40&&strstr(message,"edge of")); at[0]=at[2]=0; at[1]=h+300; run_wall(pl,d); CHECK(fabsf(at[1]-h)<1&&*(float*)(pl+0x370)==at[1]); at[0]=w*.7f; at[1]=h*.7f; at[2]=w*.3f; run_wall(pl,d); CHECK(fabsf(wall_distance(at)-w)<2&&fabsf(at[0]/w-at[1]/h)<.001f);
+        at[0]=w+500; run_wall(pl,d); CHECK(at[0]==w+500); for(n=0;n<130;n++) run_wall(pl,d); CHECK(fabsf(wall_distance(at)-(w-WALL_STOPS))<2&&at[0]>w-WALL_STOPS-40&&strstr(message,"edge of")); at[0]=at[2]=0; at[1]=h+300; run_wall(pl,d); CHECK(fabsf(at[1]-h*(w-WALL_STOPS)/w)<1&&*(float*)(pl+0x370)==at[1]); at[0]=w*.7f; at[1]=h*.7f; at[2]=w*.3f; run_wall(pl,d); CHECK(fabsf(wall_distance(at)-(w-WALL_STOPS))<2&&fabsf(at[0]/w-at[1]/h)<.001f);
         for(i=0;i<5;i++){ float a=i==3?1.55f:i==4?.8f:i*.03f+.01f; on_wall(a,i*1.3f,at); at[0]*=.998f; at[1]*=.998f; at[2]*=.998f; w_rays=0; draw_wall(pl); printf("  town %d, wall spot %d: %d lines\n",c,i,w_rays); CHECK(w_rays>50&&w_rays<300); }
         at[0]=w*.7f; at[1]=300; at[2]=0; w_rays=0; draw_wall(pl); CHECK(!w_rays);
         for(i=0;i+1<wall_count;i++){ float a[3],b[3]; on_wall(wall_row(i),.2f,a); on_wall(wall_row(i+1),.2f,b); if(!(fabsf(apart(a,b)-80)<8)) { printf("row %d is %.0f high\n",i,apart(a,b)); CHECK(0); break; } } } at[0]=at[2]=0; at[1]=300; }
@@ -539,6 +539,28 @@ static void test_lift(void)
 }
 static int went; static void __thiscall fake_step(BYTE*a,float t){ (void)a; CHECK(t==.5f); went++; }
 static char ran[256]; static void note_run(const char*t){ strcpy(ran,t); went++; } static BYTE*seen_place[2]; static void look_run(const char*t){ (void)t; seen_place[0]=*(BYTE**)(((BYTE*)lists_o[GLOBAL(int,TYPE_SUBSCENE)].items[0])+SCENE_PLACE); went++; }
+static float set_to[3]; static int sets; static void keep_speed(BYTE*p,const float*v){ (void)p; memcpy(set_to,v,12); sets++; }
+static void test_found(void)     /* what testing in the real game brought up */
+{
+    static BYTE pl[0x1000],town[0x400],earth[0x400],look[2][0x40]; static City list[2]; float*at=(float*)(pl+0x194),was[3]={1,2,3}; int i,on=GLOBAL(int,CITIES+4),oldp=GLOBAL(int,TYPE_PLANET);
+    BYTE*olds=GLOBAL(BYTE*,PLAYER),*oldt=GLOBAL(BYTE*,TOWN); City*oc=GLOBAL(City*,CITIES);
+    /* a map that stayed behind, and a trip to where he already is */
+    GLOBAL(BYTE*,PLAYER)=pl; GLOBAL(BYTE*,TOWN)=town; GLOBAL(City*,CITIES)=list; GLOBAL(int,CITIES+4)=2; list[0].name="london"; list[1].name="paris"; *(int*)(town+TOWN_NUMBER)=1;
+    CHECK(!lost_the_map()); at[2]=-200000; CHECK(lost_the_map()&&!here_already("paris")); *(BYTE**)(pl+GOING_TO)=earth; CHECK(!lost_the_map()); *(BYTE**)(pl+GOING_TO)=NULL; at[2]=0;
+    CHECK(here_already("paris")&&!here_already("london")); at[0]=30000; CHECK(!here_already("paris")); at[0]=0; pl[IN_SPACE]=1; CHECK(!here_already("paris")); pl[IN_SPACE]=0;
+    *(int*)(town+TOWN_NUMBER)=-1; strcpy(last_trip,"london"); CHECK(here_already("london")&&!here_already("paris")); last_trip[0]=0;
+    /* pieces wear their own planet's look, not that of the moon drawn last */
+    *(BYTE**)(earth+PLANET_LOOK)=look[0]; *(const char**)(look[1]+8)="Planet_0x12_moon"; CHECK(look_of_planet(earth,look[1])==look[0]&&look_of_planet(NULL,look[1])==look[1]); *(const char**)(look[1]+8)="Sun"; CHECK(look_of_planet(earth,look[1])==look[1]); *(BYTE**)(earth+PLANET_LOOK)=NULL; *(const char**)(look[1]+8)="Planet_0x12_moon"; CHECK(look_of_planet(earth,look[1])==look[1]);
+    /* the ray's trail: as it was in a city, thin on a planet in space, nothing on anything else there */
+    GLOBAL(int,TYPE_PLANET)=11; *(int*)(earth+0x14)=11; *(float*)(earth+SIZE)=6; CHECK(trail_width(earth,10)==10); pl[IN_SPACE]=1; { BYTE fm=GLOBAL(BYTE,FREE_MODE); GLOBAL(BYTE,FREE_MODE)=1; CHECK(in_free_mode()); CHECK(fabsf(trail_width(earth,10)-6*TRAIL_WIDE)<1e-5f); *(int*)(earth+0x14)=12; CHECK(trail_width(earth,10)==0); GLOBAL(BYTE,FREE_MODE)=fm; }
+    /* cutting a planet: he stays at first, and after that only what throws him back is taken out */
+    { void(*o)(BYTE*,const float*)=(void*)do_set_speed; float t=props.time; int sp=props.split; float*v=(float*)(pl+PLAYER_SPEED); do_set_speed=(void*)keep_speed; props.split=1; props.time=1; *(float*)(pl+BEAM_ON)=1; ((float*)(pl+BEAM_WAY))[0]=2; at[0]=-50; v[0]=-9; v[1]=4;
+      no_recoil(pl,was); CHECK(sets==1&&at[0]==1&&at[1]==2&&at[2]==3&&!set_to[0]&&!set_to[1]); props.time=HOLD_AFTER_CUT+1; at[0]=-50; at[1]=7; no_recoil(pl,was); CHECK(sets==2&&fabsf(at[0]-1)<1e-4f&&at[1]==7&&!set_to[0]&&set_to[1]==4);
+      at[0]=5; no_recoil(pl,was); CHECK(sets==2&&at[0]==5); *(float*)(pl+BEAM_ON)=0; at[0]=-50; no_recoil(pl,was); CHECK(sets==2&&at[0]==-50); do_set_speed=(void*)o; props.split=sp; props.time=t; }
+    /* the game's own choice, with numbers that aren't numbers: it says -1 and the mod makes that 0 */
+    { static float spots[0x100],one[0x40]; int c; *(void**)&real_choose=AT(CHOOSES_SPOT); for(i=0;i<0x100;i++) spots[i]=NAN; for(i=0;i<0x40;i++) one[i]=NAN; c=real_choose(spots,one); printf("the game chooses %d\n",c); CHECK(c<0&&!choose_spot(spots,NULL,one)); }
+    GLOBAL(BYTE*,PLAYER)=olds; GLOBAL(BYTE*,TOWN)=oldt; GLOBAL(City*,CITIES)=oc; GLOBAL(int,CITIES+4)=on; GLOBAL(int,TYPE_PLANET)=oldp;
+}
 static void test_travel(void)
 {
     static BYTE pl[0x1000]; BYTE*old=GLOBAL(BYTE*,PLAYER),**to=(BYTE**)(pl+GOING_TO);
@@ -602,7 +624,7 @@ static void test_light(void)
 }
 
 int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_game(v[1])){puts("could not map the game");return 1;} printf("game code mapped at %p\n",base); mega=&t_api;
-  CHECK(right_game()); test_light(); test_trip(); test_travel(); test_cutter(); test_blast(); test_beams(); test_balls();
+  CHECK(right_game()); test_light(); test_trip(); test_travel(); test_found(); test_cutter(); test_blast(); test_beams(); test_balls();
   /* the reader, with the game's code */
   { Reader r={{(char*)AT(EMPTY_TEXT),1,1},NULL,0,-1}; const char*s="  // note\n  CScriptX { }"; 
     ((void(__thiscall*)(Reader*,const char*,unsigned,const char*))AT(0x82f9b0))(&r,s,strlen(s),NULL); CHECK(r.length==strlen(s)); CHECK(r.position==0); CHECK(r.data&&!strcmp(r.data,s));

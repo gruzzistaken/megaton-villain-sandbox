@@ -218,6 +218,7 @@ static void test_do(BYTE *player, float seconds)
             link.sweep = 0; link.sweeps = n[0]; memcpy(link.across, test_side, 12); }
         else if (!strcmp(word, "tower")) test_tower(player, n[0], n[1]);
         else if (!strcmp(word, "press")) { test_held = (int)n[0]; test_holds = n[1]; }        /* a key of the game */
+        else if (!strcmp(word, "again")) { start_wave(1); arena.there = arena.tries = 0; arena.wait = 0; }      /* a run that starts in the city he's in */
         else if (!strcmp(word, "drop")) test_middle = 3;
         else if (!strcmp(word, "planet")) { BYTE *ball = test_planet(player); mega->log("test: the closest is %s, %.4f away, size %.4f", planet_name(ball), sqrtf(dot(link.look, link.look)), ball ? *(float *)(ball + SIZE) : 0); link.aim = 2; }
         else if (!strcmp(word, "ahead")) { for (k = 0; k < 3; k++) link.fly[k] = ((float *)(player + LOOKS_AT))[k] * n[0]; link.flies = n[1]; }

@@ -401,6 +401,7 @@ static void show_wave(void);
 #define WALL_HIGH        5000.0f        /* m, at most */
 #define WALL_SEEN        400.0f
 #define WALL_CELL        80.0f
+#define WALL_STOPS       50.0f          /* m before it, so that you see it in front of you. In it, its lines go through your eyes */
 static const struct { const char *name, *shown; } arenas[] = {
     {"new york", "New York"}, {"los angeles", "Los Angeles"}, {"chicago", "Chicago"}, {"london", "London"}, {"paris", "Paris"},
     {"tokyo", "Tokyo"}, {"hong kong", "Hong Kong"}, {"shanghai", "Shanghai"}, {"dubai", "Dubai"}, {"sydney", "Sydney"},
@@ -7357,8 +7358,8 @@ static void run_wall(BYTE *player, float seconds)
     }
     arena.out = 0;
     if (far_out < arena.wide * 0.8f) arena.told = 0;
-    if (far_out <= arena.wide) return;
-    for (k = 0; k < 3; k++) to[k] = at[k] * (arena.wide / far_out);
+    if (far_out <= arena.wide - WALL_STOPS) return;
+    for (k = 0; k < 3; k++) to[k] = at[k] * ((arena.wide - WALL_STOPS) / far_out);
     move_player(player, to);
     if (!arena.told++) { say("This is the edge of %s", arenas[arena.city].shown); mega->log("at the wall, %.0f %.0f %.0f", at[0], at[1], at[2]); }
 }
