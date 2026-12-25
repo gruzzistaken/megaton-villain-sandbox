@@ -1042,6 +1042,42 @@ static int count_unmapped(void)
 
 static int trip_ringed;                 /* only a planet with rings will do */
 static int trip_next;                   /* what the trip to a random planet waits for, see run_trip */
+#define TOO_FAR_OFF   100000.0f        /* m. A city's map is moved so that he's always near its middle */
+static int lost_the_map(void)
+{
+    BYTE *player = GLOBAL(BYTE *, PLAYER);
+    float *at = (float *)(player + 0x194);
+    return player && !*(BYTE **)(player + GOING_TO) && (fabsf(at[0]) > TOO_FAR_OFF || fabsf(at[1]) > TOO_FAR_OFF || fabsf(at[2]) > TOO_FAR_OFF);
+}
+
+/* Which city the map is around now. The game knows it a moment after a trip, -1 until then. */
+#define TOWN          0xa8b71c
+#define TOWN_NUMBER   0x260             /* in CITIES */
+static char last_trip[128];
+static float game_height(const float *at);
+static void move_player(BYTE *player, const float *to);
+static int here_already(const char *city)
+{
+    BYTE *town = GLOBAL(BYTE *, TOWN), *player = GLOBAL(BYTE *, PLAYER);
+    const City *list = GLOBAL(const City *, CITIES);
+    int number = town ? *(int *)(town + TOWN_NUMBER) : -1, i;
+    if (!player || player[0x620] || lost_the_map()) return 0;          /* 0x620: in space */
+    for (i = 0; i < 3; i++) if (!(fabsf(((float *)(player + 0x194))[i]) < 20000)) return 0;
+    if (list && number >= 0 && number < GLOBAL(int, CITIES + 4)) return list[number].name && !strcmp(list[number].name, city);
+    return !strcmp(last_trip, city);
+}
+/* The game's own trip to the city you're in throws you out of it on the next frame, and then it crashes. */
+static void go_to_middle(void)
+{
+    float to[3] = {0, 1000, 0};
+    to[1] += 500 - game_height(to);
+    if (!(to[1] > 0 && to[1] < 20000)) to[1] = 1000;
+    move_player(GLOBAL(BYTE *, PLAYER), to);
+}
+
+#ifdef TEST_LINK
+static void test_scenes(const char *when);
+#endif
 static void do_jobs_once(void)
 {
     DWORD now = GetTickCount();
@@ -1086,6 +1122,9 @@ static void do_jobs_once(void)
         go_on.second = 0;
         if (ready) {
             mega->log("going to %s", city);
+#ifdef TEST_LINK
+            test_scenes("before");
+#endif
             stop_breaking();
             {
                 BYTE *fake = nowhere();
@@ -1095,12 +1134,23 @@ static void do_jobs_once(void)
                 travel.gave_up = travel.steps = 0;
                 trip_fake = fake;
                 watcher = start_watch();
-                run_commands(text);
+                if (!planet && strncmp(city, "go_", 3) && here_already(city)) { mega->log("he's in %s already", city); go_to_middle(); }
+                else run_commands(text);
+                /* Now and then the game puts him at the new city but leaves the map where it was, so he's thousands of km off. It
+                 * takes that for space, throws the city away while it's still being drawn, and crashes. Going there again helps. */
+                for (n = 0; n < 5 && !planet && strncmp(city, "go_", 3) && !travel.gave_up && lost_the_map(); n++) {
+                    mega->log("the map didn't come along, going there again");
+                    run_commands(text);
+                }
                 end_watch(watcher);
                 trip_fake = NULL;
                 if (fake) fill_places(fake, NULL);
             }
             mega->log("travel done");
+            snprintf(last_trip, sizeof last_trip, "%s", city);
+#ifdef TEST_LINK
+            test_scenes("after");
+#endif
             if (rogue.on && !travel.gave_up && !strcmp(city, arenas[arena.city].name)) arrive();
             if (travel.gave_up) { trip_next = go_on.city[0] = 0; say("Couldn't get there. If that keeps happening, restart the game"); }
         } else {
@@ -1700,7 +1750,7 @@ static int start_nova(BYTE *scene, BYTE *star)
 static int chunks_going(void);
 #define ERUPTION         "planetary_explosion_pre"      /* 3 parts: sound, fire, smoke. Made for a city seen from space */
 #define ROCK_END         13.5f
-static struct { int going, count, ringed; char planet[64]; float time, next, middle[3], seen_from[3], radius; } rock;
+static struct { int going, count, ringed; char planet[64]; float time, next, middle[3], seen_from[3], radius; BYTE *object; } rock;
 static void dress_rock(BYTE *scene, BYTE *planet, const float *ring);
 static void (*do_play)(const char *, const float *, float, unsigned, unsigned) = play_effect;
 
@@ -1762,6 +1812,7 @@ static void start_rock(BYTE *planet, const float *from)
     memset(&rock, 0, sizeof rock);
     memcpy(rock.middle, ((float *(__thiscall *)(void *))AT(0x44b430))(planet), sizeof rock.middle);
     memcpy(rock.seen_from, from, sizeof rock.seen_from);
+    rock.object = planet;
     rock.radius = ((float (__thiscall *)(void *))AT(0x44b500))(planet);
     if (!(rock.radius > 0)) return;
     snprintf(rock.planet, sizeof rock.planet, "%s", planet_name(planet));
@@ -2597,6 +2648,15 @@ static void log_look(const char *what, BYTE *look)
 /* Planets outside our solar system are made up while you fly, and so is what they look like. The game names that after a spot
  * in its memory, which the next planet can get, so the pieces have a copy of their own. */
 #define MADE_UP(name)    (!strncmp(name, "PLANET_", 7) || !strcmp(name, "unnamed"))     /* they get their name when the game first needs it */
+/* The game draws all planets with the same ball, and puts a planet's look on it just before that. So the ball often still
+ * wears the look of a moon close by. This is the planet's own. */
+#define PLANET_LOOK      0x2a0
+static BYTE *look_of_planet(BYTE *planet, BYTE *worn)
+{
+    BYTE *look = planet ? *(BYTE **)(planet + PLANET_LOOK) : NULL;
+    const char *name = worn ? *(const char **)(worn + 8) : NULL;
+    return look && name && !strncmp(name, "Planet_0x", 9) ? look : worn;
+}
 static BYTE *own_ground(BYTE *look, unsigned which)
 {
     char name[32];
@@ -2753,7 +2813,7 @@ static void drop_built(void)
 }
 
 /* Cuts the planet, nearly always ahead of time already, and gets everything ready to make the pieces. */
-static int start_build(BYTE *planet, const char *name)
+static int start_build(BYTE *planet, const char *name, BYTE *object)
 {
     float middle[3], size;
     BYTE *parts;
@@ -2785,8 +2845,8 @@ static int start_build(BYTE *planet, const char *name)
     stock.size = size;
     snprintf(stock.planet, sizeof stock.planet, "%s", name);
     for (k = 0; k < ball.parts; k++) {
-        stock.ground[k] = *(BYTE **)(parts + k * 20);
-        if (MADE_UP(name)) stock.ground[k] = own_ground(stock.ground[k], k);
+        stock.ground[k] = look_of_planet(object, *(BYTE **)(parts + k * 20));
+        if (MADE_UP(name)) stock.ground[k] = own_ground(stock.ground[k], k); else log_look("the planet's look", stock.ground[k]);
     }
     stock.how = left == 0 ? "all cut ahead" : left == 1 ? "the rock was cut ahead" : "nothing was cut ahead";
     stock.took = GetTickCount() - start;
@@ -2823,7 +2883,7 @@ static void build_ahead(BYTE *scene, BYTE *planet)
     if (*(int *)(planet + PLANET_KIND) || !model || model == no_stock || (stock.like == model && stock.next >= ahead.plan.first[CHUNKS])) return;
     step_in(step, scene);
     if (stock.like == model) build_piece();
-    else if (!stock.like && !start_build(model, planet_name(planet))) no_stock = model;
+    else if (!stock.like && !start_build(model, planet_name(planet), planet)) no_stock = model;
     step_out(step);
 }
 
@@ -2838,7 +2898,7 @@ static int cut_planet(BYTE **model, const float *matrix)
     Heap core = {0};
     DWORD start = GetTickCount(), making;
     if (stock.like && (stock.like != planet || strcmp(stock.planet, rock.planet))) drop_built();
-    if (!stock.like && !start_build(planet, rock.planet)) { chunks.count = 0; return 0; }
+    if (!stock.like && !start_build(planet, rock.planet, rock.object)) { chunks.count = 0; return 0; }
     early = stock.next;
     while (build_piece()) {}
     making = GetTickCount();
@@ -3727,7 +3787,8 @@ static int dress_split(BYTE *scene, BYTE *planet, const float *cut, float off, c
         for (k = 0; k < (int)ball.parts; k++) {
             ball.end[k] = *(unsigned *)(parts + k * 20 + 4) + *(unsigned *)(parts + k * 20 + 12);
             look[k] = *(BYTE **)(parts + k * 20);
-            if (kind == 1 && *(BYTE **)(planet + 0x2a0)) look[k] = *(BYTE **)(planet + 0x2a0);      /* how it looks from space */
+            if (!kind) look[k] = look_of_planet(planet, look[k]);
+            if (kind == 1 && *(BYTE **)(planet + PLANET_LOOK)) look[k] = *(BYTE **)(planet + PLANET_LOOK);      /* how it looks from space */
             else if (!kind && MADE_UP(planet_name(planet))) look[k] = own_ground(look[k], k);
         }
     }
@@ -4278,6 +4339,30 @@ static void cut_in_half(BYTE *scene, BYTE *planet, unsigned place)
     } else say(kind == 2 ? "You cut the star in half" : "You cut the planet in half");
 }
 
+#define SET_SPEED        0x5cb160       /* thiscall(player, speed) */
+#define PLAYER_SPEED     0xae4
+static void set_speed(void *player, const float *speed) { ((void (__thiscall *)(void *, const float *))AT(SET_SPEED))(player, speed); }
+static void (*do_set_speed)(void *, const float *) = set_speed;     /* the tests change it */
+
+/* Heat vision pushes back a little. But the farther the closest planet, the faster everything he does, and the one that was
+ * just cut doesn't count any more. So it would throw him far away. He stays where he is at first, and after that only what
+ * goes straight against the ray is taken out, so he can fly on. */
+#define HOLD_AFTER_CUT   3.0f
+static void no_recoil(BYTE *player, const float *before)
+{
+    float *at = (float *)(player + 0x194), way[3], to[3], back;
+    int i;
+    if (!props.split || !player[IN_SPACE] || !(*(float *)(player + BEAM_ON) > 0)) return;
+    if (props.time < HOLD_AFTER_CUT) { static const float still[3]; memcpy(to, before, sizeof to); move_player(player, to); do_set_speed(player, still); return; }
+    memcpy(way, player + BEAM_WAY, sizeof way);
+    for (i = 0; i < 3; i++) to[i] = at[i] - before[i];
+    if (!make_unit(way) || !((back = dot(to, way)) < 0)) return;
+    for (i = 0; i < 3; i++) to[i] = at[i] - way[i] * back;
+    move_player(player, to);
+    memcpy(to, player + PLAYER_SPEED, sizeof to);
+    if ((back = dot(to, way)) < 0) { for (i = 0; i < 3; i++) to[i] -= way[i] * back; do_set_speed(player, to); }
+}
+
 static void watch_cut(BYTE *player, float seconds)
 {
     static BYTE __attribute__((aligned(16))) step[0x1000];
@@ -4347,7 +4432,12 @@ static void watch_cut(BYTE *player, float seconds)
     }
     if (!line.planet || (on && now - line.seen < 300)) return;         /* a shaky hand is fine */
     for (n = 0; n < planets->count; n++) if (planets->items[n] == line.planet && !(line.planet[0x1c] & 8)) { there = 1; place = n; }
-    if (there && line.most >= CUT_ENOUGH) { earn_planet(line.planet, *(int *)(line.planet + PLANET_KIND)); cut_in_half(scene, line.planet, place); }
+    if (there && line.most >= CUT_ENOUGH) {
+        static const float still[3];
+        earn_planet(line.planet, *(int *)(line.planet + PLANET_KIND));
+        cut_in_half(scene, line.planet, place);
+        do_set_speed(player, still);
+    }
     else mega->log("the line was %.2f long, too short to cut", line.most);
     line.planet = NULL;
 }
@@ -4361,6 +4451,7 @@ static void watch_cut(BYTE *player, float seconds)
 #define TRIP_PLANET      2
 #define TRIP_CHECK       3
 #define TRIP_TIME        (trip_ringed ? 40000 : 10000)      /* not every star has a planet with rings, so that gets time for more stars */
+#define OUT_OF_SYSTEM    1e8f           /* farther than any star's planets */
 #define TRIP_AWAY        (trip_ringed ? 6 : 1 + PUSH_TO)    /* far enough back to see the rings too */
 static void move_player(BYTE *player, const float *to)
 {
@@ -4414,7 +4505,7 @@ static BYTE *random_planet(BYTE *scene)
 static void run_trip(BYTE *player)
 {
     static int stage, tries, rounds;
-    static DWORD start;
+    static DWORD start, left;
     static BYTE *planet;
     BYTE *scene = *(BYTE **)(player + PLAYER_SCENE);
     float *at = (float *)(player + 0x194), to[3], look[3];
@@ -4434,13 +4525,17 @@ static void run_trip(BYTE *player)
         if (random_planet(scene)) { trip_next = TRIP_PLANET; return; }          /* it arrived at a star by itself */
         if (tries && now - start < 1500u * tries) return;                       /* the last one gets some time */
         if (scene == first_scene()) {                                           /* still outside: to the very middle */
-            if (tries || now - start < 2000) return;
+            if (now - (tries ? left : start) < (tries ? 600u : 2000u)) return;
+            left = now;                                                         /* stepping out of a star's system can also end here */
             mega->log("not in the galaxy yet, going to its middle");
             move_player(player, trip_galaxy);
-            tries++;
+            if (!tries) tries++;
             return;
         }
-        if (!random_star(scene, to)) return;
+        if (!random_star(scene, to)) {                                          /* inside a star's system there are no others: out of it first */
+            if (tries && now - left > 500) { left = now; mega->log("nothing at this star, on to the next one"); to[0] = to[1] = OUT_OF_SYSTEM; to[2] = 0; move_player(player, to); }
+            return;
+        }
         to[0] += 0.1f; to[1] += 0.03f;
         move_player(player, to);
         tries++;
@@ -4864,14 +4959,11 @@ __attribute__((naked)) void my_buttons(void)
 /* The game throws the player back when he fires a megaton, at a fixed speed. Between the galaxies that's 150 units, and a galaxy is
  * 3 across. So there the mod moves him instead: smoothly, and only until he has the whole galaxy in view. */
 #define KICKS            0x6dedea       /* in SET_UP_SHOT */
-#define SET_SPEED        0x5cb160       /* thiscall(player, speed) */
 #define KICK_TIME        2.5f           /* seconds */
 #define KICK_VIEW        (GALAXY_RADIUS * 4)    /* as far from the middle as the push from a planet ends */
 #define KICK_LEAST       1.0f
 static struct { int going; float time, way[3], far_; } kick;
 
-static void set_speed(void *player, const float *speed) { ((void (__thiscall *)(void *, const float *))AT(SET_SPEED))(player, speed); }
-static void (*do_set_speed)(void *, const float *) = set_speed;     /* the tests change it */
 static void __attribute__((fastcall, force_align_arg_pointer)) my_kick(BYTE *player, void *unused, const float *speed)
 {
     (void)unused;
@@ -5007,7 +5099,7 @@ static void throw_at_planet(BYTE *player, int ready)
         planet = aimed_planet((float *)(scene + 0x2e0), way);
     }
     mega->log("a megaton in open space, at %s, %s", planet_name(planet), ready ? "strong enough" : "too weak");
-    if (doomed()) return;
+    if (doomed()) { say("Wait until the last one is done breaking"); return; }
     if (!planet) { say("There's no planet there"); return; }
     if (!ready) { say("Too weak for a planet. Keep charging until it says it's ready"); return; }
     remember_shot(player, planet, (float *)(player + LOOKS_AT));
@@ -6411,8 +6503,25 @@ static char __attribute__((fastcall, force_align_arg_pointer)) look_around(BYTE 
     return real_look(scene, ball, without_pieces(types), found, how, last);
 }
 
+/* When two loose things touch in more than 4 spots, the game's physics choose which of the 4 they kept makes room. With numbers
+ * that aren't numbers in it they choose number -1, look in front of the list, and that can crash the game. Number 0 is what
+ * they'd use for the rest anyway. */
+#define CHOOSES_SPOT     0x96b5a0       /* thiscall(list, the new one) */
+static int (__attribute__((thiscall)) *real_choose)(void *, const void *);
+static int __attribute__((fastcall, force_align_arg_pointer)) choose_spot(void *list, void *unused, const void *spot)
+{
+    int chosen = real_choose(list, spot);
+    static int told;
+    (void)unused;
+    if (chosen >= 0) return chosen;
+    if (!told) { told = 1; mega->log("stopped a crash in the game's physics"); }
+    return 0;
+}
+
 static void connect_touch(void)
 {
+    *(void **)&real_choose = AT(CHOOSES_SPOT);
+    if (!change_call(0x96bac7, CHOOSES_SPOT, choose_spot)) mega->log("the game's physics can still crash");
     real_look = (LookFn)AT(LOOKS_AROUND);
     if (!change_call(0x5be119, LOOKS_AROUND, look_around)) mega->log("the game can be slow near the pieces of a planet");
     real_touch[0] = (TouchFn)AT(TOUCHES_SCENE);
@@ -7398,7 +7507,8 @@ static void test_before(BYTE *player, float seconds), test_frame(void), test_ite
 static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *player, void *unused, float seconds)
 {
     static float left_before[COUNT(powers)];
-    float *hold = charge_of(player), before = *hold, after;
+    float *hold = charge_of(player), before = *hold, after, was_at[3];
+    BYTE *was_in;
     int i;
     (void)unused;
     if (!in_free_mode()) leave_free_mode();
@@ -7407,9 +7517,12 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
 #ifdef TEST_LINK
     if (player == GLOBAL(BYTE *, PLAYER) && in_free_mode()) test_before(player, seconds);
 #endif
+    memcpy(was_at, player + 0x194, sizeof was_at);
+    was_in = *(BYTE **)(player + PLAYER_SCENE);
     real_update(player, player == GLOBAL(BYTE *, PLAYER) ? own_time(seconds) : seconds);
     if (player != GLOBAL(BYTE *, PLAYER)) return;
     if (!in_free_mode()) return;
+    if (was_in == *(BYTE **)(player + PLAYER_SCENE)) no_recoil(player, was_at);
     lap(T_GAME);
     if (seconds > 0) last_update = GetTickCount();
     if (!push.planet[0]) drop_built();          /* nothing came of the last one */
@@ -8428,9 +8541,24 @@ static void draw_ray(BYTE *player, const float *from, const float *to, float wid
     if (do_draw_beam && lists && *(void **)(player + RAY_LOOK)) do_draw_beam(lists + 0x52c, from, to, width, player + RAY_LOOK, color, -1, -1);
 }
 
+/* The line is 10 wide. That's metres in a city, but in space 1 is 1000 km, and then it covers the whole screen. */
+#define TRAIL_WIDE  0.012f              /* of a planet's radius */
+static float trail_width(BYTE *object, float width)
+{
+    BYTE *player = GLOBAL(BYTE *, PLAYER);
+    float size;
+    if (!object || !player || !player[IN_SPACE] || !in_free_mode()) return width;
+    size = *(int *)(object + 0x14) == GLOBAL(int, TYPE_PLANET) ? *(float *)(object + SIZE) : 0;
+    return size > 0 ? width / 10 * size * TRAIL_WIDE : 0;
+}
+static void __cdecl my_draw_trail(BYTE *object, BYTE *points, BYTE *ways, void *look, void *color, float width, float most)
+{
+    width = trail_width(object, width);
+    if (width > 0) ((void (__cdecl *)(BYTE *, BYTE *, BYTE *, void *, void *, float, float))AT(DRAW_TRAIL))(object, points, ways, look, color, width, most);
+}
 static void game_draw_trail(int object, BYTE *points, BYTE *ways)
 {
-    ((void (__cdecl *)(int, BYTE *, BYTE *, void *, void *, float, float))AT(DRAW_TRAIL))(object, points, ways, AT(TRAIL_LOOK), AT(TRAIL_COLOR), 10, 1);
+    ((void (__cdecl *)(int, BYTE *, BYTE *, void *, void *, float, float))AT(DRAW_TRAIL))(object, points, ways, AT(TRAIL_LOOK), AT(TRAIL_COLOR), trail_width((BYTE *)object, 10), 1);
 }
 static void game_ray_glow(const float *at, const float *color, float size)
 {
@@ -8516,6 +8644,7 @@ static int connect_beams(void)
     do_draw_beam = (DrawBeamFn)AT(BEAM_DRAW);
     trail_go = AT(TRAIL_IN + sizeof trail);
     if (!change_code(TRAIL_IN, trail, sizeof trail, my_trails)) mega->log("only the middle heat ray glows");
+    if (!change_call(0x5415be, DRAW_TRAIL, my_draw_trail) || !change_call(0x541751, DRAW_TRAIL, my_draw_trail)) mega->log("the ray's trail stays too wide in space");
     /* the way out first: on its own it does nothing */
     return change_code(BEAM_OUT, out, sizeof out, my_beam_out) && change_code(BEAM_IN, in, sizeof in, my_beam_in) &&
            change_call(0x54133b, BEAM_DRAW, my_draw_beam) && change_call(0x5413a7, BEAM_DRAW, my_draw_beam);

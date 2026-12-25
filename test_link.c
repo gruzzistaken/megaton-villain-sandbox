@@ -12,11 +12,24 @@
 static struct {
     char lines[64][96];
     int next, count, was_held[2], aim, sideways, picked, ended;
-    float wait, fly[3], flies, side, sides, hold[2], off[2], look[3], frames, since;
+    float wait, fly[3], flies, side, sides, hold[2], off[2], look[3], frames, since, sweep, sweeps, across[3];
     BYTE *item;
     char until[16];
 } link;
 static void test_path(char *out, const char *name) { snprintf(out, MAX_PATH, "%.*s%s", (int)(strrchr(settings_path, '\\') + 1 - settings_path), settings_path, name); }
+
+#define CITY_SCENE       0xa8b738
+#define TYPE_CITY_PART   0xa73760       /* what the crashes after a trip look for in it */
+static void test_scenes(const char *when)
+{
+    BYTE *scene, *player = GLOBAL(BYTE *, PLAYER), *city = GLOBAL(BYTE *, CITY_SCENE);
+    float *at = (float *)(player + 0x194);
+    char line[500];
+    int depth = 0, length = snprintf(line, sizeof line, "test: %s: at %.0f %.0f %.0f, space %d, city %p, now %p, you %p, sea %p, scenes", when, at[0], at[1], at[2], player[IN_SPACE], (void *)city, GLOBAL(void *, CURRENT_SCENE), *(void **)(player + 0x610), GLOBAL(void *, SEA));
+    for (scene = first_scene(); scene && depth < 9 && length < 440; scene = inner_scene(scene), depth++) length += snprintf(line + length, sizeof line - length, " %p:%u", (void *)scene, objects(scene, TYPE_CITY_PART) ? objects(scene, TYPE_CITY_PART)->count : 0);
+    mega->log("%s", line);
+    { BYTE *town = GLOBAL(BYTE *, 0xa8b71c); if (town) mega->log("test: town %p, number %d, count %d", (void *)town, *(int *)(town + 0x260), *(int *)(town + 0x1e4)); }
+}
 
 static void test_read(void)
 {
@@ -109,6 +122,58 @@ static int test_done(void)              /* what "until" waits for */
     return 1;
 }
 
+/* The mod's own keys, by their DIK number. */
+static float test_side[3], test_seconds, test_watch;
+static MegaApi test_api;
+static int (*real_pressed)(int), test_key, test_middle;
+static int test_pressed(int key) { if (test_key && key == test_key) { test_key = 0; return 1; } return real_pressed(key); }
+static int test_middle_held(void) { return test_middle > 0 && test_middle--; }
+
+static BYTE *test_planet(BYTE *player)          /* the closest planet or star, and the way there */
+{
+    BYTE *scene = planet_scene(), *found = NULL;
+    List *planets = scene ? objects(scene, TYPE_PLANET) : NULL;
+    const float *eye = scene ? (float *)(scene + 0x2e0) : NULL;
+    float least = 1e30f;
+    unsigned n;
+    int k;
+    (void)player;
+    for (n = 0; planets && n < planets->count; n++) {
+        float m[12], to[3], away;
+        if (!read_mark(planets->items[n], m)) continue;
+        for (k = 0; k < 3; k++) to[k] = m[9 + k] - eye[k];
+        away = sqrtf(dot(to, to)) - *(float *)(planets->items[n] + SIZE);
+        if (away < least) { least = away; found = planets->items[n]; memcpy(link.look, to, 12); }
+    }
+    return found;
+}
+
+/* Look at the closest building that's at least so high, and with a distance: go stand that far from it. */
+static int test_tower(BYTE *player, float high, float away)
+{
+    const float *at = (float *)(player + 0x194);
+    float ring, turn, to[3], ball[4];
+    unsigned found[4];
+    int k;
+    for (ring = 40; ring < 1500; ring += 20) for (turn = 0; turn < 6.28f; turn += 15 / ring) {
+        ball[0] = at[0] + ring * cosf(turn); ball[1] = 0; ball[2] = at[2] + ring * sinf(turn); ball[3] = 14;
+        ball[1] = 2000 - game_height((float[3]){ball[0], 2000, ball[2]}) + high;
+        if (!do_buildings(ball, found, COUNT(found))) continue;
+        if (away > 0) {
+            for (k = 0; k < 3; k++) to[k] = ball[k];
+            to[0] -= cosf(turn) * away; to[2] -= sinf(turn) * away;
+            move_player(player, to);
+        } else memcpy(to, at, 12);
+        for (k = 0; k < 3; k++) link.look[k] = ball[k] - to[k];
+        link.aim = 2;
+        mega->log("test: a building %.0f high, %.0f away, at %.0f %.0f %.0f", high, ring, ball[0], ball[1], ball[2]);
+        return 1;
+    }
+    mega->log("test: no building that high near, the ground is %.0f under %.0f", game_height(at), at[1]);
+    return 0;
+}
+static int test_held; static float test_holds;
+
 static void test_do(BYTE *player, float seconds)
 {
     if (link.wait > 0) link.wait -= seconds;
@@ -147,6 +212,17 @@ static void test_do(BYTE *player, float seconds)
         else if (!strcmp(word, "side")) { link.side = n[0]; link.sides = n[1]; }
         else if (!strcmp(word, "aim")) link.aim = (int)n[0];
         else if (!strcmp(word, "look")) { memcpy(link.look, n, 12); link.aim = 2; }
+        else if (!strcmp(word, "key")) { test_key = (int)n[0]; link.wait = 0.15f; }
+        else if (!strcmp(word, "type")) { snprintf(typed, sizeof typed, "%s", rest); search(); }
+        else if (!strcmp(word, "sweep")) {              /* the view goes from left to right over what it's aimed at */
+            link.sweep = 0; link.sweeps = n[0]; memcpy(link.across, test_side, 12); }
+        else if (!strcmp(word, "tower")) test_tower(player, n[0], n[1]);
+        else if (!strcmp(word, "press")) { test_held = (int)n[0]; test_holds = n[1]; }        /* a key of the game */
+        else if (!strcmp(word, "drop")) test_middle = 3;
+        else if (!strcmp(word, "planet")) { BYTE *ball = test_planet(player); mega->log("test: the closest is %s, %.4f away, size %.4f", planet_name(ball), sqrtf(dot(link.look, link.look)), ball ? *(float *)(ball + SIZE) : 0); link.aim = 2; }
+        else if (!strcmp(word, "ahead")) { for (k = 0; k < 3; k++) link.fly[k] = ((float *)(player + LOOKS_AT))[k] * n[0]; link.flies = n[1]; }
+        else if (!strcmp(word, "watch")) test_watch = n[0];
+        else if (!strcmp(word, "sea")) test_scenes("asked");
         else if (!strcmp(word, "fire")) link.hold[0] = n[0];
         else if (!strcmp(word, "right")) link.hold[1] = n[0];
         else if (!strcmp(word, "enemy") && n[0] >= 0 && n[0] < COUNT(enemies)) { if (rogue.on) waves.to_come++; next_kind = (int)n[0]; want_spawn = 1; }
@@ -185,8 +261,15 @@ static void test_aim(BYTE *player)
     float way[3], off[2];
     BYTE *dots[16], *dot_at = NULL;
     int i = closest_hunter(player), k, n;
-    if (link.aim == 2) memcpy(way, link.look, 12);
-    else {
+    memcpy(test_side, side, 12);
+    if (link.aim == 2) {
+        memcpy(way, link.look, 12);
+        if (link.sweeps > 0) {
+            float all = sqrtf(dot(way, way)), part = (link.sweep / link.sweeps * 2 - 1) * 0.42f;
+            for (k = 0; k < 3; k++) way[k] = way[k] / all + link.across[k] * part;
+            if ((link.sweep += test_seconds) >= link.sweeps) link.sweeps = 0;
+        }
+    } else {
         if (i < 0) return;
         n = find_dots(hunters[i].ufo, dots, COUNT(dots), 0, 0);         /* one that's destroyed has no object any more */
         for (k = 0; k < n; k++) if (!dot_at || dots[k] == hunters[i].dot) dot_at = dots[k];
@@ -199,8 +282,14 @@ static void test_aim(BYTE *player)
     }
     if (!make_unit(way)) return;
     /* sideways goes round the world's up, and he can also hang upside down, so where he's heading comes from his side */
+    if (player[IN_SPACE]) {             /* no up there */
+        const float *up = look + 6;
+        off[0] = asinf(fmaxf(-1, fminf(1, dot(way, side)))); off[1] = asinf(fmaxf(-1, fminf(1, dot(way, up))));
+        if (dot(way, look) < 0) off[0] = off[0] < 0 ? -1.5f : 1.5f;
+    } else {
     off[0] = remainderf(atan2f(way[0], way[2]) - atan2f(-side[2], side[0]), 6.2831853f);
     off[1] = remainderf(asinf(fmaxf(-1, fminf(1, way[1]))) - atan2f(look[1], (look[2] * side[0] - look[0] * side[2]) / (sqrtf(side[0] * side[0] + side[2] * side[2]) + 1e-6f)), 6.2831853f);
+    }
     for (k = 0; k < 2; k++) {
         link.off[k] = off[k];
         moved_pointer[k] = (int)((k ? -1 : 1) * fmaxf(-0.5f, fminf(0.5f, off[k])) * 250);
@@ -222,7 +311,20 @@ static void test_before(BYTE *player, float seconds)
         link.sides -= seconds;
         if (make_unit(way)) { for (k = 0; k < 3; k++) to[k] = at[k] + way[k] * link.side * seconds; move_player(player, to); }
     }
+    test_seconds = seconds;
+    if (test_watch > 0) {
+        static float next;
+        const float *at = (float *)(player + 0x194);
+        if ((next -= seconds) <= 0) { next = 0.1f; mega->log("test: place %.3f %.3f %.3f, near %s, space %d, scene %p", at[0], at[1], at[2], planet_name(*(BYTE **)(player + 0x614)), player[IN_SPACE], (void *)*(BYTE **)(player + PLAYER_SCENE)); }
+        test_watch -= seconds;
+    }
     if (link.aim) test_aim(player);
+    if (test_held && input && *(BYTE **)(input + 0x2d8)) {
+        BYTE *keys = *(BYTE **)(input + 0x2d8);
+        keys[test_held] = test_holds > 0 ? 0x80 : 0x10;
+        if (test_holds <= 0) test_held = 0;
+        test_holds -= seconds;
+    }
     for (k = 0; mouse && k < 2; k++) {
         if (link.hold[k] <= 0) { if (link.was_held[k]) mouse[0xc + k] = link.was_held[k] = 0; continue; }     /* the game doesn't clear it behind other windows */
         link.was_held[k] = 1;
@@ -259,7 +361,8 @@ static LONG CALLBACK __attribute__((force_align_arg_pointer)) test_crash(EXCEPTI
     else in.AllocationBase = 0;
     mega->log("test: fault %lx at %lx, %lx into %s, esp %lx", what->ExceptionRecord->ExceptionCode, c->Eip, c->Eip - (DWORD)in.AllocationBase, name, c->Esp);
     mega->log("test: CRASH %lx touching %x, eax %lx ebx %lx ecx %lx edx %lx esi %lx edi %lx ebp %lx", what->ExceptionRecord->ExceptionCode, (unsigned)what->ExceptionRecord->ExceptionInformation[1], c->Eax, c->Ebx, c->Ecx, c->Edx, c->Esi, c->Edi, c->Ebp);
-    log_place("test: the crash", c, (DWORD *)c->Esp, 0x1800);
+    if (VirtualQuery((void *)c->Esp, &in, sizeof in)) log_place("test: the crash", c, (DWORD *)c->Esp, min(0x1800, (DWORD)in.BaseAddress + in.RegionSize - c->Esp));
+    if (player && told < 3) test_scenes("at the crash");
     if (player) mega->log("test: scene %p, nearest %p, going to %p, in space %d", *(void **)(player + 0x610), *(void **)(player + NEAR_PLANET), *(void **)(player + GOING_TO), player[IN_SPACE]);
     return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -287,6 +390,8 @@ static void test_watch_end(void)            /* the game's own calls to Terminate
 static void test_start(void)
 {
     atexit(test_ends);
+    test_api = *mega; real_pressed = mega->key_pressed; test_api.key_pressed = test_pressed; mega = &test_api;
+    is_letting_go = test_middle_held;
     test_watch_end();
     static const BYTE yes[] = {0xb0, 1, 0xc3};          /* the window counts as in front, so the game goes on behind other ones */
     DWORD old;
