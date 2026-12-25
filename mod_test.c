@@ -655,6 +655,16 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
       { static BYTE away[0x1000]; BYTE*pp=GLOBAL(BYTE*,PLAYER); GLOBAL(BYTE*,PLAYER)=away; *(BYTE**)(away+0x610)=outer; strcpy(want_city,"earth"); do_jobs(); CHECK(went==5&&strstr(ran,"\"go_home\"")&&!strcmp(go_on.city,"earth")); go_on.since-=HOME_WAIT; do_jobs(); CHECK(went==6&&strstr(ran,"\"earth\"")&&!go_on.city[0]); GLOBAL(BYTE*,PLAYER)=pp; }
       home_ok=0; *named=wn; *mine=was; }
     run_commands=fake_run; strcpy(want_city,"klerksdorp"); do_jobs(); CHECK(runs==1&&!want_city[0]); runs=0; want_spawn=1; do_jobs(); CHECK(!strcmp(order+1,".S")&&!want_spawn); order[0]=0; enemy=1; want_spawn=3; do_jobs(); CHECK(!strcmp(order,".SSS")); order[0]=0; for(enemy=0;strcmp(enemies[enemy].name,"Delusion");enemy++); want_spawn=2; deep=0; do_jobs(); CHECK(!strcmp(order,".S")&&want_spawn==1); do_jobs(); CHECK(!strcmp(order,".S.S")&&!want_spawn); enemy=0; fighting=0; runs=0; want_clear=1; do_jobs(); CHECK(runs==1&&!want_clear); run_commands=run; clear_check=0; message_until=0; }
+  /* the sea after a trip: a wrong one goes away and is made again, a good one and a real dive are left alone */
+  { float good[4]={0,1,0,.5f},none[4]={0,1,0,FLT_MAX},old[4]={0,1,0,-9000},tilted[4]={.6f,.8f,0,0},up[3]={5,2283,-9},low[3]={5,-14,900};
+    static BYTE pl[0x1000],water[0x1000],ball[0x400]; static BYTE*one[1]={water}; float*plane=(float*)(water+SEA_PLANE); List oldl=lists_i[12]; int oldt=GLOBAL(int,TYPE_SEA); BYTE*olds=GLOBAL(BYTE*,SEA);
+    CHECK(!sea_is_wrong(good,up)&&!sea_is_wrong(good,low)&&!sea_is_wrong(none,up)&&sea_is_wrong(old,up)&&sea_is_wrong(old,low)&&sea_is_wrong(tilted,up));
+    GLOBAL(int,TYPE_SEA)=12; GLOBAL(BYTE*,SEA)=water; lists_i[12].items=one; lists_i[12].count=1; *(BYTE**)(pl+0x610)=inner; *(BYTE**)(pl+NEAR_PLANET)=ball; *(const char**)(ball+8)="earth";
+    memcpy(pl+0x194,low,12); memcpy(plane,good,16); pl[UNDER_WATER]=1; fix_sea(pl); CHECK(pl[UNDER_WATER]&&plane[3]==.5f&&!water[SEA_REBUILD]);
+    *(BYTE**)(pl+GOING_TO)=ball; memcpy(plane,old,16); fix_sea(pl); CHECK(pl[UNDER_WATER]&&plane[3]==-9000); *(BYTE**)(pl+GOING_TO)=NULL;
+    fix_sea(pl); CHECK(!pl[UNDER_WATER]&&plane[3]==FLT_MAX&&plane[1]==1&&water[SEA_REBUILD]==1);
+    *(const char**)(ball+8)="mars"; memcpy(plane,old,16); water[SEA_REBUILD]=0; fix_sea(pl); CHECK(!water[SEA_REBUILD]);
+    lists_i[12]=oldl; GLOBAL(int,TYPE_SEA)=oldt; GLOBAL(BYTE*,SEA)=olds; }
   /* charge */
   { float h=0,d=1/60.f; int n=0; while(h<=FULL_HOLD&&n<9999){h=charged(h,h+d,1);n++;} CHECK(n>=90&&n<=92); h=0;n=0; while(h<=FULL_HOLD&&n<9999){h=charged(h,h+d,3);n++;} CHECK(n>=30&&n<=31); h=0;n=0; while(h<=FULL_HOLD&&n<9999){h=charged(h,h+d,.25f);n++;} CHECK(n>=360&&n<=363); CHECK(charged(1.6f,0,3)==0); h=1.6f;n=0; while(h<=PLANET_HOLD&&n<9999){h=charged(h,h+d,50);n++;} CHECK(n>=168&&n<=174); h=1.6f;n=0; while(h<=PLANET_HOLD&&n<9999){h=charged(h,h+d,1);n++;} CHECK(n>=1700&&n<=1708); CHECK(charged(-1e30f,-1e30f,3)<0); }
   /* menu, city list and keys */

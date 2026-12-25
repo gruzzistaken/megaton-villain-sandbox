@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <stdarg.h>
 #include <math.h>
+#include <float.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -4962,6 +4963,43 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_shot_update(BY
     }
 }
 
+/* The sea near you is a plane: which way is up and how high it is. After a trip it can be left over from somewhere else, and
+ * then the whole city is under water. Y is 0 at the sea, and it curves down with the Earth. */
+#define SEA             0xa8b7e4
+#define TYPE_SEA        0xa7378c
+#define SEA_PLANE       0x7b0           /* up, and then the distance; the largest float when there's none */
+#define SEA_REBUILD     0x2c4
+#define EARTH_RADIUS    6378000.0
+static int sea_is_wrong(const float *plane, const float *at)
+{
+    double real = at[1] + ((double)at[0] * at[0] + (double)at[2] * at[2]) / (2 * EARTH_RADIUS), here;
+    if (plane[3] > 3e38f) return 0;
+    if (fabsf(at[0]) > 200000 || fabsf(at[1]) > 200000 || fabsf(at[2]) > 200000) return 0;     /* too far for this sum */
+    here = (double)plane[0] * at[0] + (double)plane[1] * at[1] + (double)plane[2] * at[2] + plane[3];
+    return !(fabs(here - real) < 100);
+}
+
+static void fix_sea(BYTE *player)
+{
+    static DWORD said;
+    static int times;
+    BYTE *scene = *(BYTE **)(player + 0x610), *sea = GLOBAL(BYTE *, SEA), *ball = *(BYTE **)(player + NEAR_PLANET);
+    const float *at = (const float *)(player + 0x194);
+    List *list = scene ? objects(scene, TYPE_SEA) : NULL;
+    float *plane;
+    if (!sea || !list || !list->count || !ball || strcmp(planet_name(ball), "earth") || *(BYTE **)(player + GOING_TO)) return;
+    plane = (float *)(sea + SEA_PLANE);
+    if (!sea_is_wrong(plane, at)) return;
+    times++;
+    if (!said || GetTickCount() - said > 5000) {
+        said = GetTickCount();
+        mega->log("the sea was in the wrong place (%d times): up %.4f %.4f %.4f, distance %.1f, you at %.1f %.1f %.1f, under water: %d", times, plane[0], plane[1], plane[2], plane[3], at[0], at[1], at[2], player[UNDER_WATER]);
+    }
+    plane[0] = plane[2] = 0; plane[1] = 1; plane[3] = FLT_MAX;
+    sea[SEA_REBUILD] = 1;
+    player[UNDER_WATER] = 0;
+}
+
 /* Notes what goes on in the game: blasts, enemies coming and going, and every
  * five seconds where the player and the enemies are. Enemies whose place never
  * changes are the ones that just sit there. */
@@ -4998,6 +5036,7 @@ static void watch_game(BYTE *player, float before)
         if (enemies_before >= 0) mega->log("enemies: %d -> %d", enemies_before, enemy_count);
         enemies_before = enemy_count;
     }
+    fix_sea(player);
     if ((int)(now - next) >= 0) {
         BYTE *scene;
         int depth = 0, shown = 0;
@@ -5008,7 +5047,7 @@ static void watch_game(BYTE *player, float before)
             float *middle = (float *)(ball + (*(int *)(ball + 0xe0) ? 0xa0 : 0x60));
             sea_logged = now;
             mega->log("  %.0f m above the sea, %.0f above the ground, under water: %d, %s at %.0f %.0f %.0f, radius %.3f x %.3f", *(float *)(player + ABOVE_SEA), *(float *)(player + ABOVE_GROUND),
-                *(BYTE *)(player + UNDER_WATER), planet_name(ball), middle[0], middle[1], middle[2], *(float *)(ball + 0x1d8), *(float *)(ball + 0x1dc));
+                player[UNDER_WATER], planet_name(ball), middle[0], middle[1], middle[2], *(float *)(ball + 0x1d8), *(float *)(ball + 0x1dc));
         }
         for (scene = first_scene(); scene && depth < 16; scene = inner_scene(scene), depth++) {
             List *list = objects(scene, TYPE_UFO);
