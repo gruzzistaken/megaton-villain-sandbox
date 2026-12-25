@@ -6620,11 +6620,12 @@ static char __attribute__((fastcall, force_align_arg_pointer)) my_ufo_states(BYT
 }
 
 /* ---- the enemies that come after you. The game's own only care about cities, so the mod steers these itself: they fly after you
- * and ram you. The ones with a ray stay at a distance and fire at you. The game's own ray
+ * and ram you. The ones with a ray stay at a distance and fire at you, and the Shooter stops there and shoots quickly. The game's own ray
  * is part of how that enemy moves, so the mod draws one of its own. */
 #define KILL_ENEMY       0x6dc460       /* thiscall(ufo, place, way, 0, effect) */
 #define UFO_STATE_NOW    0x1b0
 #define LASER_KIND       0              /* in enemies[] */
+#define SHOOTER_KIND     1
 #define HUNT_LOST        15000.0f       /* m. Too far behind; another one comes */
 #define HUNT_LEAVES      8.0f           /* s, straight up, and then it's gone */
 #define LASER_REACH      900.0f
@@ -6637,10 +6638,25 @@ static char __attribute__((fastcall, force_align_arg_pointer)) my_ufo_states(BYT
 #define LASER_BURNS      15.0f          /* health a second, for as long as it's on him */
 #define LASER_RESTS      3.0f
 #define LASER_TURNS      2.2f           /* how fast the end of the ray follows you */
+#define BOLT_FAR         600.0f         /* a Shooter comes this close */
+#define BOLT_NEAR        300.0f         /* and backs away from here */
+#define BOLT_BACKS       80.0f          /* m/s */
+#define BOLT_REACH       1000.0f
+#define BOLT_GLOWS       0.7f           /* s, before the first shot */
+#define BOLT_RESTS       2.0f           /* between two bursts, with the glow */
+#define BOLT_BURST       4
+#define BOLT_EVERY       0.22f
+#define BOLT_SPEED       750.0f         /* m/s */
+#define BOLT_LEADS       0.5f           /* how much it aims ahead of him. 1 would hit everybody who flies straight on */
+#define BOLT_LASTS       2.0f
+#define BOLT_WIDE        6.0f           /* m from him that still hits */
+#define BOLT_HURTS       7.0f
+#define BOLT_LONG        40.0f          /* m, how it looks */
 #define RAM_PUSH         5.0f           /* the game's own megaton pushes you as hard */
 #define SMASH_SPEED      200.0f         /* m/s. When you fly at least this fast, you go through them */
 static const int wave_kinds[] = {5, 0, 1, 4, 11};           /* in enemies[]. A wave has as many of these as its number */
-static struct { BYTE *ufo; int laser, chases, on, steered, pulled, dazed; float age, leaves, place[3], speed[3], half, time, end[3], burnt, turn[4], hit_at; int faces, tough, lives; BYTE *dot; } hunters[16];
+static struct { BYTE *ufo; int laser, shoots, burst, chases, on, steered, pulled, dazed; float age, leaves, place[3], speed[3], half, time, end[3], burnt, turn[4], hit_at; int faces, tough, lives; BYTE *dot; } hunters[16];
+static struct { float place[3], speed[3], left; } bolts[48];
 static struct { BYTE *was[64]; int count, kind; float left; } spawned = {.kind = -1};
 
 /* 8 and 9 are dying. The ones above are not: a hit that doesn't kill it puts it in 10 for a moment, and then it goes on. */
@@ -6684,8 +6700,9 @@ static void find_spawned(List *list, float seconds)
         hunters[k].ufo = ufo;
         hunters[k].chases = spawned.kind < COUNT(enemies);
         hunters[k].laser = !hunters[k].chases || spawned.kind == LASER_KIND;
+        hunters[k].shoots = spawned.kind == SHOOTER_KIND;
         if (hunters[k].chases && waves.to_come > 0) waves.to_come--;
-        mega->log("enemy %p %s", ufo, !hunters[k].chases ? "fires at you" : hunters[k].laser ? "comes to fire at you" : "comes to ram you");
+        mega->log("enemy %p %s", ufo, !hunters[k].chases ? "fires at you" : hunters[k].laser ? "comes to fire at you" : hunters[k].shoots ? "comes to shoot at you" : "comes to ram you");
     }
     if ((spawned.left -= seconds) <= 0) spawned.kind = -1;
 }
@@ -6697,6 +6714,7 @@ static void forget_enemies(void)
     health.left = full_health();
     health.calm = health.beaten = 0;
     memset(hunters, 0, sizeof hunters);
+    memset(bolts, 0, sizeof bolts);
     spawned.kind = -1;
     next_kind = -1;
 }
@@ -6799,6 +6817,49 @@ static void run_laser(BYTE *player, int i, const float *from, float away, float 
     }
     hunters[i].burnt += seconds;
     hurt(LASER_BURNS * seconds);
+}
+
+/* A burst of quick shots at where he'll be in a moment. They fly straight on, so he can get out of the way. */
+static void run_shooter(BYTE *player, int i, const float *from, float away, const float *his_speed, float seconds)
+{
+    const float *at = (float *)(player + 0x194);
+    float way[3];
+    int k, b;
+    hunters[i].time += seconds;
+    if (!hunters[i].burst && (away > BOLT_REACH || health.beaten > 0)) hunters[i].time = fminf(hunters[i].time, BOLT_RESTS - BOLT_GLOWS);
+    if (hunters[i].time < BOLT_RESTS + hunters[i].burst * BOLT_EVERY) return;
+    for (b = 0; b < COUNT(bolts) && bolts[b].left > 0; b++) {}
+    if (b < COUNT(bolts)) {
+        for (k = 0; k < 3; k++) way[k] = at[k] + his_speed[k] * (away / BOLT_SPEED) * BOLT_LEADS - from[k];
+        if (make_unit(way)) {
+            memcpy(bolts[b].place, from, 12);
+            for (k = 0; k < 3; k++) bolts[b].speed[k] = way[k] * BOLT_SPEED;
+            bolts[b].left = BOLT_LASTS;
+        }
+    }
+    if (!hunters[i].burst) mega->log("enemy %p shoots from %.0f m", hunters[i].ufo, away);
+    if (++hunters[i].burst >= BOLT_BURST) { hunters[i].burst = 0; hunters[i].time = 0; }
+}
+
+/* Both he and the shots go many meters in a frame, so what counts is how they passed each other. */
+static void run_bolts(const float *was, const float *at, float seconds)
+{
+    static const float he[3];
+    int b, k;
+    for (b = 0; b < COUNT(bolts); b++) {
+        float before[3], after[3];
+        if (bolts[b].left <= 0) continue;
+        bolts[b].left -= seconds;
+        for (k = 0; k < 3; k++) {
+            before[k] = bolts[b].place[k] - was[k];
+            bolts[b].place[k] += bolts[b].speed[k] * seconds;
+            after[k] = bolts[b].place[k] - at[k];
+        }
+        if (health.beaten > 0 || off_line(he, before, after) > BOLT_WIDE) continue;
+        bolts[b].left = 0;
+        if (!hurt(BOLT_HURTS)) say("You were shot!");
+        mega->log("a shot hit him, health %.0f", health.left);
+    }
 }
 
 static void game_remove(BYTE *scene, BYTE *ufo)
@@ -6986,7 +7047,7 @@ static void face_him(int i, const float *place, const float *at, float seconds)
 }
 
 /* Gives 0 when it's over for this one. */
-static int run_hunter(BYTE *player, int i, float fast, float seconds)
+static int run_hunter(BYTE *player, int i, float fast, const float *his_speed, float seconds)
 {
     static const float still[4] = {0, 0, 0, 1};
     const float *at = (float *)(player + 0x194);
@@ -7016,8 +7077,9 @@ static int run_hunter(BYTE *player, int i, float fast, float seconds)
         hunters[i].leaves += seconds;
         if (hunters[i].leaves > HUNT_LEAVES) { do_remove(*(BYTE **)(player + 0x610), ufo); return 0; }
     } else if (hunters[i].laser) run_laser(player, i, place, away, seconds);
+    else if (hunters[i].shoots && hunters[i].age >= 1) run_shooter(player, i, place, away, his_speed, seconds);
     if (!hunters[i].chases || hunters[i].age < 1) return 1;
-    if (!hunters[i].laser && !hunters[i].leaves && away < half + 6) {
+    if (!hunters[i].laser && !hunters[i].leaves && away < half + 6 && (!hunters[i].shoots || fast >= SMASH_SPEED)) {
         if (fast < SMASH_SPEED) knock(player, place, RAM_PUSH, 25, "An enemy rammed you!");
         else { mega->log("he flew through enemy %p at %.0f m/s", ufo, fast); earn(HIT_ENEMY); }
         do_play(BUILDING_BLAST, place, 5, 0, 0);
@@ -7025,6 +7087,7 @@ static int run_hunter(BYTE *player, int i, float fast, float seconds)
         return 0;
     }
     want = fmaxf(wave_speed(waves.number), fminf(away / 3, 1500));
+    if (hunters[i].shoots) want = away > BOLT_FAR ? want : away < BOLT_NEAR ? -BOLT_BACKS : 0;
     walks = hunters[i].laser && !hunters[i].leaves;
     if (walks) {
         way[1] = 0;
@@ -7041,7 +7104,7 @@ static int run_hunter(BYTE *player, int i, float fast, float seconds)
         place[1] += (LASER_STANDS - do_height(place)) * (1 - expf(-1.5f * seconds));
     }
     high = do_height(place) - half;
-    low = walks ? -1e9f : away > 300 ? 90 : 5;          /* over the buildings until it's close */
+    low = walks ? -1e9f : away > 300 || hunters[i].shoots ? 90 : 5;          /* over the buildings until it's close */
     if (high < low) { place[1] += fminf(low - high, 60 * seconds + (high < 0 ? -high : 0)); if (hunters[i].speed[1] < 0) hunters[i].speed[1] = 0; }
     memcpy(ufo + UFO_PLACE, place, 12);
     for (k = 0; k < 3; k++) ((float *)(ufo + UFO_SPEED))[k] = hunters[i].speed[k] * seconds;    /* it goes on like this when it dies */
@@ -7079,17 +7142,20 @@ static void run_enemies(BYTE *player, float seconds)
     static float was[3];
     const float *at = (float *)(player + 0x194);
     BYTE *planet = *(BYTE **)(player + NEAR_PLANET);
-    float moved, fast;
-    int i, chasing = 0, lasers = 0, home;
+    float moved, fast, before[3], his_speed[3];
+    int i, chasing = 0, lasers = 0, shooters = 0, home;
     List *list;
     if (!(seconds > 0)) return;
     run_health(seconds);
     moved = apart(was, at);
     fast = moved / seconds;
+    memcpy(before, was, sizeof was);
+    for (i = 0; i < 3; i++) his_speed[i] = fast < 3000 ? (at[i] - was[i]) / seconds : 0;     /* a trip isn't flying */
     memcpy(was, at, sizeof was);
     home = planet && planet == GLOBAL(BYTE *, EARTH) && !player[IN_SPACE] && fabsf(at[1]) < 20000 && !*(BYTE **)(player + GOING_TO) && !doomed();
     list = home ? enemies_here(player) : NULL;
     if (!home) {                            /* they are still there when you get back */
+        memset(bolts, 0, sizeof bolts);
         for (i = 0; i < COUNT(hunters); i++) hunters[i].on = 0;
         if (!wave_runs() || (waves.away -= seconds) > 0) return;
         waves.away = 20;
@@ -7097,6 +7163,7 @@ static void run_enemies(BYTE *player, float seconds)
         return;
     }
     waves.away = 6;
+    run_bolts(before, at, seconds);
     find_spawned(list, seconds);
     for (i = 0; i < COUNT(hunters); i++) {
         if (!hunters[i].ufo) continue;
@@ -7105,7 +7172,7 @@ static void run_enemies(BYTE *player, float seconds)
             if (!hunters[i].dazed) mega->log("enemy %p is hit but not dead", hunters[i].ufo);
             hunters[i].dazed = 1;
             hunters[i].steered = hunters[i].on = 0;
-            hunters[i].time = 0;
+            hunters[i].time = hunters[i].burst = 0;
             memset(hunters[i].speed, 0, sizeof hunters[i].speed);
             chasing += hunters[i].chases;
             continue;
@@ -7117,9 +7184,10 @@ static void run_enemies(BYTE *player, float seconds)
             hunters[i].ufo = NULL;
             continue;
         }
-        if (!run_hunter(player, i, fast, seconds)) { hunters[i].ufo = NULL; continue; }
+        if (!run_hunter(player, i, fast, his_speed, seconds)) { hunters[i].ufo = NULL; continue; }
         chasing += hunters[i].chases && !hunters[i].leaves;
         lasers += hunters[i].chases && !hunters[i].leaves && hunters[i].laser;
+        shooters += hunters[i].chases && !hunters[i].leaves && hunters[i].shoots;
     }
     waves.alive = chasing;
     if (!wave_runs() || !arena.there || (waves.wait -= seconds) > 0 || want_spawn || spawned.kind >= 0) return;
@@ -7127,7 +7195,7 @@ static void run_enemies(BYTE *player, float seconds)
     if (!waves.to_come || chasing >= wave_at_once(waves.number) || !list || list->count >= 14) return;
     waves.wait = fmaxf(3 - 0.3f * waves.number, 1);
     next_kind = wave_kinds[rand() % smaller(waves.number, COUNT(wave_kinds))];
-    if (next_kind == LASER_KIND && lasers > waves.number / 4) next_kind = wave_kinds[0];
+    if ((next_kind == LASER_KIND && lasers > waves.number / 4) || (next_kind == SHOOTER_KIND && shooters > waves.number / 4)) next_kind = wave_kinds[0];
     want_spawn = 1;
 }
 
@@ -7189,6 +7257,18 @@ static void draw_lasers(BYTE *player)
         if (fires) draw_ray(player, from, end, 0.5f, hot);
         do_shine(from, glow, fires ? 12 : 4 * hunters[i].time);
         if (!rays_drawn++) mega->log("the first laser is drawn, %.0f m long", apart(from, end));
+    }
+    for (i = 0; i < COUNT(hunters); i++) {              /* it lights up before it shoots */
+        float lit = (hunters[i].time - BOLT_RESTS) / BOLT_GLOWS + 1;
+        if (hunters[i].ufo && hunters[i].shoots && !hunters[i].leaves && lit > 0) do_shine(place_of(hunters[i].ufo), glow, 14 * fminf(lit, 1));
+    }
+    for (i = 0; i < COUNT(bolts); i++) {
+        float red[4] = {1, 0.25f, 0.08f, 1}, hot[4] = {1, 0.85f, 0.7f, 1}, tail[3];
+        if (bolts[i].left <= 0) continue;
+        for (k = 0; k < 3; k++) tail[k] = bolts[i].place[k] - bolts[i].speed[k] / BOLT_SPEED * fminf(BOLT_LONG, (BOLT_LASTS - bolts[i].left) * BOLT_SPEED);
+        draw_ray(player, tail, bolts[i].place, 1.8f, red);
+        draw_ray(player, tail, bolts[i].place, 0.6f, hot);
+        do_shine(bolts[i].place, glow, 4);
     }
 }
 
