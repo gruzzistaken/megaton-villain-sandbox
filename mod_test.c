@@ -327,6 +327,33 @@ static void test_fall(void)
     real_ufo_states=rs; do_height=game_height; do_move=game_move; do_buildings=db; do_crash=dc; do_play=play_effect; plays=0; *(float*)(g+0x25c)=dt; GLOBAL(BYTE,FREE_MODE)=mode; memset(falling,0,sizeof falling);
 }
 
+/* the wanted level: it rises and falls, enemies come after him and ram him, the ones with a ray fire, and none of it when it's off */
+static int w_kills,w_moves,w_knocks,w_rays,w_shines,w_plays; static float w_way[3],w_wide; static void w_kill(BYTE*u,const float*at){ (void)at; w_kills++; *(int*)(u+UFO_STATE_NOW)=8; } static void w_move(BYTE*u,const float*at,const float*q){ CHECK(q[3]==1); w_moves++; memcpy(u+0x60,at,12); } static void w_speed(void*p,const float*v){ (void)p; w_knocks++; memcpy(w_way,v,12); }
+static void __thiscall w_ray(void*l,const float*f,const float*to,float wide,void*look,void*c,int a,float b){ (void)l;(void)f;(void)to;(void)look;(void)c; CHECK(a==-1&&b==-1); w_rays++; w_wide=wide; } static void w_shine(const float*at,const float*c,float z){ (void)at;(void)c;(void)z; w_shines++; } static void w_play(const char*n,const float*at,float z,unsigned a,unsigned b){ (void)n;(void)at;(void)z;(void)a;(void)b; w_plays++; }
+static void test_wanted(void)
+{
+    static BYTE pl[0x1000],u[4][0x800],ball[0x400],lists[0x800]; static BYTE*all[4]={u[0],u[1],u[2],u[3]}; BYTE*oldp=GLOBAL(BYTE*,PLAYER),*olde=GLOBAL(BYTE*,EARTH),*oldr=GLOBAL(BYTE*,RAY_LISTS),mode=GLOBAL(BYTE,FREE_MODE),vr=GLOBAL(BYTE*,GAME)[0x1880]; int oldt=GLOBAL(int,TYPE_UFO),i,n,k,wp=was_playing; List oi=lists_i[15]; void(*ss)(void*,const float*)=do_set_speed; DrawBeamFn db=do_draw_beam; float*at=(float*)(pl+0x194),*p,d=1/60.f;
+    GLOBAL(BYTE*,PLAYER)=pl; GLOBAL(BYTE*,EARTH)=ball; GLOBAL(BYTE*,RAY_LISTS)=lists; GLOBAL(BYTE,FREE_MODE)=1; GLOBAL(BYTE*,GAME)[0x1880]=0; GLOBAL(int,TYPE_UFO)=15; lists_i[15].items=all; lists_i[15].count=0; *(BYTE**)(pl+0x610)=inner; *(BYTE**)(pl+NEAR_PLANET)=ball; *(void**)(pl+RAY_LOOK)=ball; was_playing=1; breaking_until=0; want_spawn=0; at[1]=300;
+    do_kill=w_kill; do_move=w_move; do_height=fall_height; do_set_speed=w_speed; do_draw_beam=w_ray; do_shine=w_shine; do_play=w_play; wanted_on=1; forget_wanted(); run_wanted(pl,d);
+    for(i=0;i<4;i++) for(k=0;k<3;k++){ *(float*)(u[i]+BOX+k*4)=-5; *(float*)(u[i]+BOX+12+k*4)=5; }
+    CHECK(!wanted.level&&!want_spawn); for(i=0;i<200;i++) add_heat(1); CHECK(wanted.heat==20); run_wanted(pl,d); CHECK(wanted.level==1&&strstr(message,"Wanted level 1")); add_heat(150); run_wanted(pl,d); CHECK(wanted.level==3); add_heat(600); add_heat(600); run_wanted(pl,d); CHECK(wanted.level==5&&wanted.heat==900);
+    for(n=0;n<300&&!want_spawn;n++) run_wanted(pl,d); CHECK(want_spawn==1&&wanted_kind>=0&&n>60&&n<200);
+    /* one that rams */
+    want_spawn=0; before_spawn(5); wanted_kind=-1; lists_i[15].count=1; p=(float*)(u[0]+0x60); p[0]=1000; p[1]=5; run_wanted(pl,d); CHECK(hunters[0].ufo==u[0]&&hunters[0].chases&&!hunters[0].laser); w_kills=w_knocks=w_moves=w_plays=0; *charge_of(pl)=2; wanted.wait=1e9f;
+    for(n=0;n<3000&&!w_kills;n++) run_wanted(pl,d); CHECK(w_kills==1&&w_knocks==1&&w_plays==1&&w_moves>60&&n>90&&n<900&&!hunters[0].ufo&&*charge_of(pl)==0&&w_way[0]<0&&w_way[1]>0&&strstr(message,"rammed")&&strstr(message,"charge")); { float s=sqrtf(dot(w_way,w_way)); CHECK(s>4&&s<6.5f); }
+    /* one that fires: aims first, then hits someone who stays, and stays away from him */
+    memset(u[1]+0x60,0,12); p=(float*)(u[1]+0x60); p[0]=400; p[1]=300; before_spawn(LASER_KIND); lists_i[15].count=2; run_wanted(pl,d); CHECK(hunters[0].ufo==u[1]&&hunters[0].laser&&hunters[0].chases); w_knocks=w_kills=w_rays=0; for(n=0;n<3000&&!hunters[0].on;n++) run_wanted(pl,d); CHECK(n>150&&n<220); draw_lasers(pl); CHECK(w_rays==1&&w_wide<.2f&&w_shines==1); for(n=0;n<3000&&!w_knocks;n++){ run_wanted(pl,d); if(n==75) { w_rays=0; draw_lasers(pl); if(hunters[0].on) CHECK(w_rays==2&&w_wide>.3f); } } CHECK(n>65&&n<90&&!w_kills&&strstr(message,"laser")&&!hunters[0].on); for(n=0;n<1200;n++) run_wanted(pl,d); CHECK(p[0]>120&&p[0]<260&&!w_kills);
+    /* he gets away from the ray when he flies off sideways */
+    hunters[0].on=0; hunters[0].time=0; w_knocks=0; for(n=0;n<3000&&!hunters[0].on;n++) run_wanted(pl,d); for(n=0;n<140;n++){ at[2]+=2; run_wanted(pl,d); } CHECK(!w_knocks); at[2]=0;
+    /* dead, gone, or he goes through it */
+    *(int*)(u[1]+UFO_STATE_NOW)=8; run_wanted(pl,d); CHECK(!hunters[0].ufo); p=(float*)(u[2]+0x60); p[0]=14; p[1]=300; before_spawn(5); lists_i[15].count=3; w_kills=w_knocks=0; run_wanted(pl,d); CHECK(hunters[0].ufo==u[2]); hunters[0].age=2; at[0]+=8; run_wanted(pl,d); CHECK(w_kills==1&&!w_knocks); at[0]=0;
+    /* one he made himself fires, but isn't moved */
+    { int e=enemy; enemy=LASER_KIND; p=(float*)(u[3]+0x60); p[0]=100; p[1]=300; before_spawn(-1); lists_i[15].count=4; run_wanted(pl,d); CHECK(hunters[0].ufo==u[3]&&!hunters[0].chases&&hunters[0].laser); w_moves=w_knocks=0; for(n=0;n<600&&!w_knocks;n++) run_wanted(pl,d); CHECK(w_knocks==1&&!w_moves); enemy=1; memset(hunters,0,sizeof hunters); before_spawn(-1); CHECK(spawned.kind==-1); enemy=e; }
+    /* it calms down, nothing happens in space, and off is off */
+    for(n=0;n<60*180&&wanted.level;n++) run_wanted(pl,d); CHECK(!wanted.level&&n>60*20&&strstr(message,"lost you")); add_heat(100); wanted.wait=0; pl[IN_SPACE]=1; run_wanted(pl,d); CHECK(wanted.level==2&&!want_spawn); pl[IN_SPACE]=0; wanted.quiet=1; { float h=wanted.heat; add_heat(100); CHECK(wanted.heat==h); } wanted.quiet=0; wanted_on=0; run_wanted(pl,d); CHECK(!wanted.level&&!wanted.heat); add_heat(100); CHECK(!wanted.heat); wanted_on=1; GLOBAL(BYTE,FREE_MODE)=0; add_heat(100); CHECK(!wanted.heat);
+    CHECK(AT(KILL_ENEMY)[0]==0x55); do_kill=game_kill; do_move=game_move; do_height=game_height; do_set_speed=ss; do_draw_beam=db; do_shine=game_glow_at; do_play=play_effect; lists_i[15]=oi; GLOBAL(int,TYPE_UFO)=oldt; GLOBAL(BYTE*,PLAYER)=oldp; GLOBAL(BYTE*,EARTH)=olde; GLOBAL(BYTE*,RAY_LISTS)=oldr; GLOBAL(BYTE,FREE_MODE)=mode; GLOBAL(BYTE*,GAME)[0x1880]=vr; was_playing=wp; want_spawn=0; message[0]=0; message_until=0; forget_wanted();
+}
+
 /* weapons in open space: all buttons stay, a megaton goes for the planet he looks at, and a blast bursts on what it hits */
 static BYTE*space_broken; static int space_break(BYTE*p){ space_broken=p; return *(int*)(p+PLANET_KIND)<3; }
 static void test_space(void)
@@ -562,7 +589,7 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
     run_chunks(1/60.f); CHECK(placed==2&&chunks.count==2); for(n=0;n<60*46;n++) run_chunks(1/60.f); CHECK(!chunks.count&&(obj[1][0x1c]&8)&&(obj[2][0x1c]&8)&&!(obj[0][0x1c]&8)&&!steps); n=placed; run_chunks(1/60.f); CHECK(placed==n);
     chunks.count=2; chunks.time=1; for(i=0;i<2;i++) chunks.chunk[i].object=obj[i+1]; lists_o[14].count=2; run_chunks(1/60.f); CHECK(!chunks.count);      /* the game dropped one */
     lists_o[14]=oldl; GLOBAL(int,TYPE_PIECE)=oldt; do_place=place_chunk; do_cool=cool_glow; lists_o[11]=oldpl; GLOBAL(int,TYPE_PLANET)=oldk; GLOBAL(BYTE*,PLAYER)=oldp; }
-  test_props(); test_map(); test_cut(); test_galaxy(); test_space(); test_fall(); test_lift();
+  test_props(); test_map(); test_cut(); test_galaxy(); test_space(); test_fall(); test_wanted(); test_lift();
   /* changing the game's effects: every setting goes back exactly, curves and colours included */
   { static BYTE copy[3][0x200],copy2[10][64]; int k,p; get_part=fake_part; for(k=0;k<3;k++)for(p=0;p<0x200;p++)parts_mem[k][p]=(BYTE)(k*7+p*3); for(k=0;k<10;k++)for(p=0;p<64;p++)points_mem[k][p]=(BYTE)(k+p*5);
     p=0; for(k=1;k<3;k++){ static const int at[]={0x28,0x3c,0xd4,0x14c}; int q; for(q=0;q<4;q++){ *(BYTE**)(parts_mem[k]+at[q]+8)=points_mem[p++]; *(int*)(parts_mem[k]+at[q]+12)=1; } *(BYTE**)(parts_mem[k]+0x11c+16)=points_mem[p++]; *(int*)(parts_mem[k]+0x11c+20)=2; }
@@ -683,6 +710,7 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
   tap(DOWN); CHECK(strstr(shown,">  Multishot:  < 1 >  (normal)")); tap(LEFT); CHECK(shots==0); tap(RIGHT); CHECK(strstr(shown,">  Multishot:  < 2 >\n")); for(i=0;i<9;i++) tap(RIGHT); CHECK(strstr(shown,"Multishot:  < 9 >"));
   tap(DOWN); CHECK(strstr(shown,">  Multishot spread:  < 5 degrees >")); tap(RIGHT); CHECK(strstr(shown,"spread:  < 10 degrees >")); for(i=0;i<9;i++) tap(LEFT); CHECK(strstr(shown,"spread:  < 1 degree >")); shots=0; spread=3;
   tap(DOWN); CHECK(strstr(shown,">  Heat vision cuts planets in half:  < off >  (normal)")); tap(RIGHT); tap(RIGHT); CHECK(cut_planets==1&&strstr(shown,"in half:  < on >\n")); tap(LEFT); CHECK(!cut_planets);
+  tap(DOWN); CHECK(strstr(shown,">  Wanted level:  < on >\n")); tap(RIGHT); tap(LEFT); tap(LEFT); CHECK(!wanted_on&&strstr(shown,"Wanted level:  < off >  (normal)")); tap(RIGHT); CHECK(wanted_on==1);
   tap(DOWN); tap(RIGHT); CHECK(strstr(shown,">  Enemy:  < ")&&strstr(shown,"(1/19)")); tap(LEFT); CHECK(strstr(shown,"(19/19)")); tap(DOWN); CHECK(row==ROW_SPEED); tap(UP); CHECK(row==ROW_ENEMY); { int s=speed; tap(0x40); tap(0x3D); CHECK(s==speed&&reload[0]==5); }
   puts(shown); tap(PAD0); message_until=0; frame(); CHECK(!shown[0]); CHECK(!hid[UP]&&!hid[LEFT]); { int s=speed,q=row; tap(RIGHT); tap(DOWN); CHECK(s==speed&&q==row); }
   tap(PAD8); CHECK(want_spawn==1); tap(PAD5); CHECK(want_spawn==5); tap(KEY_K); CHECK(want_clear==1); want_spawn=want_clear=0;

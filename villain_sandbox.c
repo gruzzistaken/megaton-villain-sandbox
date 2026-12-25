@@ -178,13 +178,14 @@ enum { PAD0 = 0x52, PAD_DOT = 0x53, PAD7 = 0x47, PAD8 = 0x48, PAD9 = 0x49, PAD5 
        UP = 0xC8, DOWN = 0xD0, LEFT = 0xCB, RIGHT = 0xCD, ENTER = 0x1C, PAD_ENTER = 0x9C, BACKSPACE = 0x0E };
 static const BYTE own_keys[] = {PAD0, PAD_DOT, PAD7, PAD8, PAD9, PAD5, KEY_K, PAD1, PAD3};
 static const BYTE menu_keys[] = {UP, DOWN, LEFT, RIGHT};     /* the mod's only while its menu is open */
-enum { ROW_SPEED, ROW_RELOADS, ROW_SHOTS = ROW_RELOADS + COUNT(powers), ROW_SPREAD, ROW_CUT, ROW_ENEMY, ROWS };
+enum { ROW_SPEED, ROW_RELOADS, ROW_SHOTS = ROW_RELOADS + COUNT(powers), ROW_SPREAD, ROW_CUT, ROW_WANTED, ROW_ENEMY, ROWS };
 /* The simple blast, megaton and heat vision: how many at once, and the degrees between two of them. */
 static const int shot_counts[] = {1, 2, 3, 4, 5, 7, 9};
 static const float spreads[] = {1, 2, 3, 5, 10, 15, 20, 30};
 static int shots, spread = 3;
 static const int off_on[] = {0, 1};
 static int cut_planets;                 /* heat vision cuts planets and stars in half */
+static int wanted_on = 1;               /* destroying things sends enemies after you */
 static int row;
 
 /* ----------------------------------------------------------------- cities */
@@ -329,6 +330,23 @@ static volatile int enemy_count;
 static DWORD message_until, clear_check, fight_check;
 static int fighting;
 static char message[160];
+
+static int in_free_mode(void);
+/* The wanted level, further down. Everything that destroys something calls add_heat. */
+static struct { float heat, calm, wait, burst; int level, quiet; } wanted;
+static void add_heat(float points)
+{
+    if (!wanted_on || wanted.quiet || !in_free_mode()) return;
+    if (points < 10) {                      /* one blast can hit hundreds of buildings */
+        if (wanted.burst >= 20) { wanted.calm = 0; return; }
+        wanted.burst += points;
+    }
+    wanted.heat = fminf(wanted.heat + points, 900);
+    wanted.calm = 0;
+}
+static void before_spawn(int kind);
+static void forget_wanted(void);
+static int wanted_kind = -1;            /* what want_spawn makes instead of the enemy you picked */
 
 static void say(const char *format, ...)
 {
@@ -896,8 +914,11 @@ static void do_jobs_once(void)
     }
     if (want_spawn) {
         char text[512];
-        int n = want_spawn, i;
+        int n = want_spawn, i, chosen = enemy;
+        int enemy = wanted_kind >= 0 ? wanted_kind : chosen;
         want_spawn = 0;
+        before_spawn(wanted_kind);
+        wanted_kind = -1;
         mega->log("spawning %d x %s", n, enemies[enemy].name);
         run_commands("CScriptSetVariable { \"in_mission\" \"yes\" } CScriptSetVariable { \"ufo_spawn\" \"\" } CScriptSetVariable { \"ia\" \"enabled\" }");
         if (enemy == COUNT(enemies) - 1)
@@ -911,6 +932,7 @@ static void do_jobs_once(void)
     if (want_clear) {
         int n;
         want_clear = 0;
+        forget_wanted();
         n = remove_everywhere(TYPE_UFO);
         n += remove_everywhere(TYPE_BOMB) + remove_everywhere(TYPE_GRAVITY_BOMB) + remove_everywhere(TYPE_DRILL_BOMB);
         run_commands("CScriptRemoveObject { type \"DISINTEGRATOR_WAVES\" } CScriptSetVariable { \"in_mission\" \"no\" }");
@@ -3845,7 +3867,13 @@ static int break_from_space(BYTE *planet)
     return 1;
 }
 
-static int (*do_break)(BYTE *) = break_from_space;       /* tests replace this */
+static int break_and_tell(BYTE *planet)
+{
+    int star = *(int *)(planet + PLANET_KIND) == 2, broke = break_from_space(planet);
+    if (broke) add_heat(star ? 300 : 150);
+    return broke;
+}
+static int (*do_break)(BYTE *) = break_and_tell;       /* tests replace this */
 
 /* Before a planet blows up, the player is pushed back from where he fired, straight back along the shot, until all of the planet
  * is in view. Then it breaks. Near a planet the player is in a scene of his own, in other units and turned another way, and it
@@ -4537,6 +4565,7 @@ static void run_ruin(BYTE *player, float seconds)
         n = remove_galaxy(ruin.at);
         step_out(step);
         mega->log("the galaxy is gone, %d points moved", n);
+        if (n) add_heat(600);
         say(home_gone() ? "The Milky Way is gone, and everything in it" : "The galaxy is gone");
     }
     white = ruin.time < GALAXY_BLAST - 0.5f ? 0 : ruin.time < GALAXY_BLAST ? (ruin.time - GALAXY_BLAST + 0.5f) * 2 : 1 - (ruin.time - GALAXY_BLAST) / 2;
@@ -5114,6 +5143,7 @@ static void photo_keys(void)
     mega->log("photo: hidden %d, speed x%g", photo, slowness[slow]);
 }
 
+static void forget_wanted(void);
 static void leave_free_mode(void)
 {
     set_time(1);
@@ -5136,6 +5166,7 @@ static void leave_free_mode(void)
     dusk.going = nova.going = rock.going = chunks.count = props.count = 0;
     breaking_until = 0;
     charge = 0;
+    forget_wanted();
 }
 
 /* What the extra charge should be, given the time held before and after one
@@ -6048,6 +6079,7 @@ static int note_hit_on(const float *at, float radius, float hole, unsigned build
     hits[hit_count].building = building;
     hits[hit_count].wait = smoke_delay;
     hits[hit_count++].hole = hole;
+    add_heat(1);
     return 1;
 }
 static void note_hit(const float *at, float radius, float hole) { note_hit_on(at, radius, hole, 0); }
@@ -6365,7 +6397,9 @@ static char fall_down(unsigned i, int state, void *more, void *most)
     mega->log("enemy %p hits %s after %.1f s, at %.0f m/s", ufo, end, falling[i].seconds, fast);
     if (*end != 'n') {
         ball[3] = fminf(fmaxf(falling[i].half + 10, 18), 45);
+        wanted.quiet++;
         do_crash(ball, inside, 0.7f);
+        wanted.quiet--;
         do_play(BUILDING_BLAST, ball, fminf(fmaxf(falling[i].half / 5, 4), 10), 0, 0);
     }
     falling[i].ufo = NULL;
@@ -6385,6 +6419,251 @@ static char __attribute__((fastcall, force_align_arg_pointer)) my_ufo_states(BYT
     answer = real_ufo_states(states, what, state, more, most);
     if (what == 1 && in_free_mode() && !doomed()) start_fall(ufo);
     return answer;
+}
+
+/* ---- the wanted level. The game's enemies only care about cities. So the more you destroy, the more enemies the mod sends that
+ * it steers itself: they fly after you and ram you. The ones with a ray stay at a distance and fire at you. The game's own ray
+ * is part of how that enemy moves, so the mod draws one of its own. */
+#define KILL_ENEMY       0x6dc460       /* thiscall(ufo, place, way, 0, effect) */
+#define UFO_STATE_NOW    0x1b0
+#define LASER_KIND       0              /* in enemies[] */
+#define HUNT_LOST        15000.0f       /* m. Too far behind; another one comes */
+#define LASER_REACH      600.0f
+#define LASER_STAYS      180.0f         /* how close those come */
+#define LASER_AIMS       1.1f           /* s, a thin line first, so you can get away */
+#define LASER_FIRES      1.4f
+#define LASER_RESTS      3.0f
+#define LASER_TURNS      2.2f           /* how fast the end of the ray follows you */
+#define RAM_PUSH         5.0f           /* the game's own megaton pushes you as hard */
+#define SMASH_SPEED      200.0f         /* m/s. When you fly at least this fast, you go through them */
+static const float wanted_from[] = {8, 40, 120, 300, 600};
+static const struct { int most; float wait, speed; } wanted_does[] = {{0, 0, 0}, {1, 10, 70}, {2, 8, 90}, {3, 6, 110}, {4, 5, 140}, {6, 4, 180}};
+static const int wanted_kinds[] = {5, 0, 1, 0, 4, 11};
+static struct { BYTE *ufo; int laser, chases, on; float age, speed[3], half, time, end[3], burnt; } hunters[16];
+static struct { BYTE *was[64]; int count, kind; float left; } spawned = {.kind = -1};
+
+static List *enemies_here(BYTE *player)
+{
+    BYTE *scene = *(BYTE **)(player + 0x610);
+    return scene ? objects(scene, TYPE_UFO) : NULL;
+}
+
+/* The game doesn't say which enemy it made, so the mod remembers the ones that were there. */
+static void before_spawn(int kind)
+{
+    BYTE *player = GLOBAL(BYTE *, PLAYER);
+    List *list = player ? enemies_here(player) : NULL;
+    unsigned i;
+    spawned.kind = -1;
+    if (kind < 0 && enemy != LASER_KIND) return;
+    if (list && list->count > COUNT(spawned.was)) return;
+    for (i = 0; list && i < list->count; i++) spawned.was[i] = list->items[i];
+    spawned.count = list ? list->count : 0;
+    spawned.kind = kind < 0 ? COUNT(enemies) : kind;        /* one you made yourself fires at you, but goes its own way */
+    spawned.left = 2;
+}
+
+static void find_spawned(List *list, float seconds)
+{
+    unsigned i;
+    int k;
+    if (spawned.kind < 0) return;
+    for (i = 0; list && i < list->count; i++) {
+        BYTE *ufo = list->items[i];
+        for (k = 0; k < spawned.count && spawned.was[k] != ufo; k++) {}
+        if (k < spawned.count || spawned.count == COUNT(spawned.was)) continue;
+        spawned.was[spawned.count++] = ufo;
+        for (k = 0; k < COUNT(hunters) && hunters[k].ufo; k++) {}
+        if (k == COUNT(hunters)) return;
+        memset(&hunters[k], 0, sizeof hunters[k]);
+        hunters[k].ufo = ufo;
+        hunters[k].chases = spawned.kind < COUNT(enemies);
+        hunters[k].laser = !hunters[k].chases || spawned.kind == LASER_KIND;
+        mega->log("enemy %p %s", ufo, !hunters[k].chases ? "fires at you" : hunters[k].laser ? "comes to fire at you" : "comes to ram you");
+    }
+    if ((spawned.left -= seconds) <= 0) spawned.kind = -1;
+}
+
+static void forget_wanted(void)
+{
+    int quiet = wanted.quiet;
+    memset(&wanted, 0, sizeof wanted);
+    wanted.quiet = quiet;
+    memset(hunters, 0, sizeof hunters);
+    spawned.kind = -1;
+    wanted_kind = -1;
+}
+
+static void game_kill(BYTE *ufo, const float *at)
+{
+    ((void (__thiscall *)(BYTE *, const float *, const void *, int, const void *))AT(KILL_ENEMY))(ufo, at, AT(0x9ebf70), 0, AT(0xa09ac4));
+}
+static void (*do_kill)(BYTE *, const float *) = game_kill;
+
+/* Away from that place. A megaton you were charging is lost. */
+static void knock(BYTE *player, const float *from, float strength, const char *what)
+{
+    const float *at = (float *)(player + 0x194);
+    float way[3], *hold = charge_of(player);
+    int k, lost = *hold > 0.3f;
+    for (k = 0; k < 3; k++) way[k] = at[k] - from[k];
+    if (!make_unit(way)) { way[0] = way[2] = 0; way[1] = 1; }
+    if (way[1] < 0.2f) way[1] = 0.2f;
+    if (GLOBAL(BYTE *, GAME)[0x1880]) strength *= 0.3f;     /* being thrown around in VR makes you sick */
+    for (k = 0; k < 3; k++) way[k] *= strength;
+    do_set_speed(player, way);
+    if (lost) *hold = charge = 0;
+    say("%s%s", what, lost ? " You lost your megaton charge" : "");
+    mega->log("%s%s", what, lost ? " The charge is gone" : "");
+}
+
+/* How far a place is from the line between two others. */
+static float off_line(const float *at, const float *from, const float *to)
+{
+    float line[3], way[3], length, along;
+    int k;
+    for (k = 0; k < 3; k++) { line[k] = to[k] - from[k]; way[k] = at[k] - from[k]; }
+    length = dot(line, line);
+    along = length > 0 ? dot(way, line) / length : 0;
+    along = along < 0 ? 0 : along > 1 ? 1 : along;
+    for (k = 0; k < 3; k++) way[k] -= line[k] * along;
+    return sqrtf(dot(way, way));
+}
+
+static void run_laser(BYTE *player, int i, const float *from, float away, float seconds)
+{
+    const float *at = (float *)(player + 0x194);
+    float step, end[3];
+    int k;
+    hunters[i].time += seconds;
+    if (!hunters[i].on) {
+        if (hunters[i].time < LASER_RESTS || away > LASER_REACH) return;
+        hunters[i].on = 1;
+        hunters[i].time = hunters[i].burnt = 0;
+        memcpy(hunters[i].end, at, 12);
+        return;
+    }
+    if (away > LASER_REACH * 1.5f || hunters[i].time > LASER_AIMS + LASER_FIRES) { hunters[i].on = 0; hunters[i].time = 0; return; }
+    step = 1 - expf(-LASER_TURNS * seconds);
+    for (k = 0; k < 3; k++) hunters[i].end[k] += (at[k] - hunters[i].end[k]) * step;
+    if (hunters[i].time < LASER_AIMS) return;
+    for (k = 0; k < 3; k++) end[k] = from[k] + (hunters[i].end[k] - from[k]) * 3;      /* it doesn't stop at you */
+    if (off_line(at, from, end) > 5) return;
+    hunters[i].burnt += seconds;
+    if (hunters[i].burnt < 0.15f) return;
+    knock(player, from, RAM_PUSH / 2, "A laser hit you!");
+    hunters[i].on = 0;
+    hunters[i].time = 0;
+}
+
+/* Gives 0 when it's over for this one. */
+static int run_hunter(BYTE *player, int i, float fast, float seconds)
+{
+    static const float still[4] = {0, 0, 0, 1};
+    const float *at = (float *)(player + 0x194);
+    BYTE *ufo = hunters[i].ufo;
+    float place[3], way[3], away, want, high, half;
+    int k;
+    memcpy(place, place_of(ufo), 12);
+    if (!hunters[i].half) {
+        const float *box = box_of(ufo);
+        half = fmaxf(fmaxf(box[3] - box[0], box[4] - box[1]), box[5] - box[2]) / 2;
+        hunters[i].half = half > 1 && half < 200 ? half : 10;
+    }
+    half = hunters[i].half;
+    hunters[i].age += seconds;
+    for (k = 0; k < 3; k++) way[k] = at[k] - place[k];
+    away = sqrtf(dot(way, way));
+    if (!(away < HUNT_LOST)) return 0;
+    if (hunters[i].laser) run_laser(player, i, place, away, seconds);
+    if (!hunters[i].chases || hunters[i].age < 1) return 1;
+    if (!hunters[i].laser && away < half + 6) {
+        if (fast < SMASH_SPEED) knock(player, place, RAM_PUSH, "An enemy rammed you!");
+        else { mega->log("he flew through enemy %p at %.0f m/s", ufo, fast); add_heat(10); }
+        do_play(BUILDING_BLAST, place, 5, 0, 0);
+        do_kill(ufo, place);
+        return 0;
+    }
+    want = fmaxf(wanted_does[wanted.level ? wanted.level : 1].speed, fminf(away / 3, 1500));
+    if (hunters[i].laser) want = away > LASER_STAYS + 40 ? want : away < LASER_STAYS - 40 ? -40 : 0;
+    for (k = 0; k < 3; k++) {
+        hunters[i].speed[k] += ((away > 0 ? way[k] / away * want : 0) - hunters[i].speed[k]) * (1 - expf(-3 * seconds));
+        place[k] += hunters[i].speed[k] * seconds;
+    }
+    high = do_height(place) - half;
+    if (high < 5) { place[1] += fminf(5 - high, 60 * seconds + (high < 0 ? -high : 0)); if (hunters[i].speed[1] < 0) hunters[i].speed[1] = 0; }
+    memcpy(ufo + UFO_PLACE, place, 12);
+    do_move(ufo, place, still);
+    return 1;
+}
+
+static void run_wanted(BYTE *player, float seconds)
+{
+    static float was[3];
+    const float *at = (float *)(player + 0x194);
+    BYTE *planet = *(BYTE **)(player + NEAR_PLANET);
+    float moved, fast;
+    int level, i, chasing = 0, home;
+    List *list;
+    if (!wanted_on) { if (wanted.heat > 0 || wanted.level || spawned.kind >= 0 || hunters[0].ufo) forget_wanted(); return; }
+    if (!(seconds > 0)) return;
+    moved = apart(was, at);
+    fast = moved / seconds;
+    memcpy(was, at, sizeof was);
+    wanted.burst = fmaxf(wanted.burst - 20 * seconds, 0);
+    wanted.calm += seconds;
+    if (wanted.calm > 20) wanted.heat = fmaxf(wanted.heat - (1 + wanted.heat * 0.04f) * seconds, 0);
+    for (level = 0; level < COUNT(wanted_from) && wanted.heat >= wanted_from[level]; level++) {}
+    if (level != wanted.level) {
+        mega->log("wanted level %d -> %d, %.0f points", wanted.level, level, wanted.heat);
+        if (level > wanted.level) { say(level == COUNT(wanted_from) ? "Wanted level %d! They're all after you" : "Wanted level %d", level); wanted.wait = 2; }
+        else if (!level) say("They lost you");
+        wanted.level = level;
+    }
+    home = planet && planet == GLOBAL(BYTE *, EARTH) && !player[IN_SPACE] && fabsf(at[1]) < 20000 && !*(BYTE **)(player + GOING_TO) && !doomed();
+    list = home ? enemies_here(player) : NULL;
+    find_spawned(list, seconds);
+    for (i = 0; i < COUNT(hunters); i++) {
+        if (!hunters[i].ufo) continue;
+        if (!list || !is_listed(list, hunters[i].ufo)) { hunters[i].ufo = NULL; continue; }
+        if (*(int *)(hunters[i].ufo + UFO_STATE_NOW) >= UFO_DYING) {
+            mega->log("the enemy after you is done for");
+            hunters[i].ufo = NULL;
+            add_heat(10);
+            continue;
+        }
+        if (hunters[i].chases && !wanted.level) { hunters[i].ufo = NULL; continue; }        /* it goes its own way now */
+        if (!run_hunter(player, i, fast, seconds)) { hunters[i].ufo = NULL; continue; }
+        chasing += hunters[i].chases;
+    }
+    if ((wanted.wait -= seconds) > 0 || !home || !wanted.level || want_spawn || spawned.kind >= 0) return;
+    wanted.wait = wanted_does[wanted.level].wait;
+    if (chasing >= wanted_does[wanted.level].most || !list || list->count >= 14) return;
+    wanted_kind = wanted_kinds[rand() % (wanted.level + 1)];
+    want_spawn = 1;
+}
+
+/* Called from the player's drawing, below. */
+static void draw_ray(BYTE *player, const float *from, const float *to, float width, float *color);
+static void game_glow_at(const float *at, const float *color, float size) { ((void (__cdecl *)(const float *, const float *, float, int, int))AT(0x640140))(at, color, size, 0, 1); }
+static void (*do_shine)(const float *, const float *, float) = game_glow_at;
+static int rays_drawn;
+static void draw_lasers(BYTE *player)
+{
+    static const float glow[4] = {1, 0.15f, 0.08f, 1};
+    int i, k;
+    for (i = 0; i < COUNT(hunters); i++) {
+        float red[4] = {1, 0.12f, 0.06f, 1}, hot[4] = {1, 0.8f, 0.7f, 1}, from[3], end[3];
+        int fires = hunters[i].time >= LASER_AIMS;
+        if (!hunters[i].ufo || !hunters[i].on) continue;
+        memcpy(from, place_of(hunters[i].ufo), 12);
+        for (k = 0; k < 3; k++) end[k] = from[k] + (hunters[i].end[k] - from[k]) * (fires ? 3 : 1);
+        if (!fires) red[3] = 0.5f;
+        draw_ray(player, from, end, fires ? 1.6f : 0.15f, red);
+        if (fires) draw_ray(player, from, end, 0.5f, hot);
+        do_shine(from, glow, fires ? 12 : 4 * hunters[i].time);
+        if (!rays_drawn++) mega->log("the first laser is drawn, %.0f m long", apart(from, end));
+    }
 }
 
 /* ---- what everything costs, for the log. One look at the clock after each part. */
@@ -6484,6 +6763,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     lap(T_FLYING);
     run_smoke((float *)(player + 0x194), seconds);
     lap(T_SMOKE);
+    run_wanted(player, seconds);
     watch_game(player, before);
     run_photo(player);          /* last: until here, seconds goes with the old speed */
     lap(T_REST);
@@ -6504,6 +6784,7 @@ static const Setting settings[] = {
     {"multishot", NULL, shot_counts, COUNT(shot_counts), &shots},
     {"multishot_spread", spreads, NULL, COUNT(spreads), &spread},
     {"heat_vision_cuts_planets", NULL, off_on, COUNT(off_on), &cut_planets},
+    {"wanted_level", NULL, off_on, COUNT(off_on), &wanted_on},
 };
 static float setting_value(const Setting *s, int i) { return s->whole ? s->whole[i] : s->from[i]; }
 
@@ -6648,6 +6929,7 @@ static void draw(int playing)
         ADD("%sMultishot:  < %d >%s\n", ARROW(ROW_SHOTS), shot_counts[shots], shots ? "" : "  (normal)");
         ADD("%sMultishot spread:  < %g degree%s >\n", ARROW(ROW_SPREAD), spreads[spread], spreads[spread] == 1 ? "" : "s");
         ADD("%sHeat vision cuts planets in half:  < %s >%s\n", ARROW(ROW_CUT), cut_planets ? "on" : "off", cut_planets ? "" : "  (normal)");
+        ADD("%sWanted level:  < %s >%s\n", ARROW(ROW_WANTED), wanted_on ? "on" : "off", wanted_on ? "" : "  (normal)");
         ADD("%sEnemy:  < %s >  (%d/%d)\n\n", ARROW(ROW_ENEMY), enemies[enemy].name, enemy + 1, COUNT(enemies));
 #undef ARROW
         ADD("Up / Down: select     Left / Right: change\n");
@@ -6666,6 +6948,7 @@ static void draw(int playing)
             "In VR: press both thumbsticks in to open the menu. To charge, hold a trigger with\nboth hands close together. To fire, push them forward.\nThe right stick up and down looks up and down.\n\n"
             "This goes away by itself. Keypad 0 shows the menu.\n");
     }
+    if (playing && wanted.level && !typing && !photo) ADD("%sWANTED  %.*s\n", n ? "\n" : "", wanted.level * 2, "* * * * * ");
     if (playing && message_until && (int)(message_until - GetTickCount()) > 0) ADD("%s%s\n", n ? "\n" : "", message);
     if (n >= (int)sizeof text) n = sizeof text - 1;
     if (n && text[n - 1] == '\n') text[n - 1] = 0;
@@ -6755,6 +7038,9 @@ static int menu_arrows(void)
     } else if (row == ROW_CUT) {
         cut_planets = step(cut_planets, by, COUNT(off_on));
         mega->log("heat vision cuts planets: %s", cut_planets ? "on" : "off");
+    } else if (row == ROW_WANTED) {
+        wanted_on = step(wanted_on, by, COUNT(off_on));
+        mega->log("wanted level: %s", wanted_on ? "on" : "off");
     } else {
         int i = row - ROW_RELOADS;
         reload[i] = step(reload[i], by, COUNT(reloads));
@@ -6778,7 +7064,7 @@ static void frame(void)
         if (!playing) mega->flash(0);       /* a supernova carries on after a pause */
         mega->log(playing ? "playing Free Mode" : "not playing (menu, loading or another mode)");
         for (i = 0; i < COUNT(own_keys); i++) mega->hide_key(own_keys[i], playing);
-        if (!playing) { stop_typing(); want_spawn = want_clear = 0; want_city[0] = go_on.city[0] = 0; }
+        if (!playing) { stop_typing(); want_spawn = want_clear = 0; wanted_kind = -1; want_city[0] = go_on.city[0] = 0; }
     }
     read_vr(playing);
     if (closing && !typing) {               /* the keys come back once all are up */
@@ -7160,6 +7446,15 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_draw_beam(void
     }
 }
 
+/* The same way the game draws the player's heat ray. */
+#define RAY_LISTS   0xa8b844
+#define RAY_LOOK    0x810               /* in the player */
+static void draw_ray(BYTE *player, const float *from, const float *to, float width, float *color)
+{
+    BYTE *lists = GLOBAL(BYTE *, RAY_LISTS);
+    if (do_draw_beam && lists && *(void **)(player + RAY_LOOK)) do_draw_beam(lists + 0x52c, from, to, width, player + RAY_LOOK, color, -1, -1);
+}
+
 static void game_draw_trail(int object, BYTE *points, BYTE *ways)
 {
     ((void (__cdecl *)(int, BYTE *, BYTE *, void *, void *, float, float))AT(DRAW_TRAIL))(object, points, ways, AT(TRAIL_LOOK), AT(TRAIL_COLOR), 10, 1);
@@ -7179,6 +7474,7 @@ __attribute__((cdecl, force_align_arg_pointer)) void trails(BYTE *player)
     static int seen;
     float color[4] = {(beam.color >> 16 & 255) / 255.0f, (beam.color >> 8 & 255) / 255.0f, (beam.color & 255) / 255.0f, (beam.color >> 24) / 255.0f};
     int i, drawn = 0;
+    if (player && player == GLOBAL(BYTE *, PLAYER) && in_free_mode()) draw_lasers(player);
     if (!player || player != beam.player || player != GLOBAL(BYTE *, PLAYER)) return;
     for (i = 0; i < beam.count; i++) {
         Beam *b;

@@ -44,6 +44,8 @@ Your weapons also work in open space, where the normal game switches them off. T
 
 ## Cut a planet in half
 
+The more you destroy, the higher your wanted level gets, up to 5. Enemies then come after you: some ram you, which knocks you away and costs you a megaton you were charging, and some keep their distance and fire a laser at you. A thin line shows where a laser will hit, so fly sideways to dodge it. Fly fast into an enemy and you go right through it. Leave everything alone for a while and they lose you. You can turn "Wanted level" off in the menu.
+
 Turn on "Heat vision cuts planets in half" in the menu. Then fly out until you can see the whole planet, and draw a line right across it with heat vision. It splits along your line, and the halves drift apart with a glowing cut. It works on rocky planets, moons, gas planets and stars, but not on black holes or neutron stars. If you cut the Earth, the game restarts after about 20 seconds, like it does after a megaton.
 
 ## Go anywhere
