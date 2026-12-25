@@ -784,7 +784,8 @@ static void stop_breaking(void);
 static int home_gone(void);
 /* The Earth and the planets only appear when the game loads the Milky Way in the normal way. Straight from a star in another
  * galaxy it doesn't, and the trip never arrives. So from a scene that isn't on the map, the trip first goes to where the game
- * itself starts when you begin: just outside the Milky Way. A moment later it goes on from there. */
+ * itself starts when you begin: just outside the Milky Way. A moment later it goes on from there. The same from outside the
+ * galaxies: the scenes inside may still be the old ones with their names, and then they lose them on the way. */
 #define HOME_FIRST    "go_home"
 #define HOME_WAIT     1000
 static struct { char city[sizeof want_city]; DWORD since; int second; } go_on;
@@ -801,6 +802,12 @@ static int make_home_place(void)
     GLOBAL(BYTE *, CURRENT_SCENE) = scene;
     GLOBAL(BYTE *, LAST_PLACE) = last;
     return find_place(HOME_FIRST) != NULL;
+}
+
+static int outside_all(void)
+{
+    BYTE *player = GLOBAL(BYTE *, PLAYER);
+    return player && first_scene() && *(BYTE **)(player + 0x610) == first_scene() && inner_scene(first_scene());
 }
 
 /* How many of the scenes here aren't on the map. Also logs them all, from the outside in. */
@@ -855,7 +862,7 @@ static void do_jobs_once(void)
             ready = !home_gone() && !is_destroyed("earth") && make_place(city);
             snprintf(text, sizeof text, "CScriptTeleportPlayer { pos { \"%s\" { 0.0 500.0 0.0 } } }", city);
         }
-        if (ready && strncmp(city, "go_galaxy", 9) && count_unmapped() && !go_on.second && make_home_place()) {
+        if (ready && strncmp(city, "go_galaxy", 9) && (count_unmapped() || outside_all()) && !go_on.second && make_home_place()) {
             mega->log("going to the Milky Way first, %s comes after that", city);
             strcpy(go_on.city, picked);
             go_on.since = now;
@@ -880,7 +887,7 @@ static void do_jobs_once(void)
                 if (fake) fill_places(fake, NULL);
             }
             mega->log("travel done");
-            if (travel.gave_up) { trip_next = go_on.city[0] = 0; say("Couldn't get there. Try again"); }
+            if (travel.gave_up) { trip_next = go_on.city[0] = 0; say("Couldn't get there. If that keeps happening, restart the game"); }
         } else {
             mega->log("could not find %s on the map", city);
             say(!strncmp(city, "go_galaxy", 9) ? "Couldn't find a galaxy" : planet || home_gone() || is_destroyed("earth") ? "It isn't there any more" : "The game can't find that city");
@@ -6324,7 +6331,7 @@ static char __attribute__((fastcall, force_align_arg_pointer)) my_ufo_states(BYT
     if (state != UFO_DYING) return real_ufo_states(states, what, state, more, most);
     for (i = 0; i < COUNT(falling) && falling[i].ufo != ufo; i++) {}
     if (what == 0 && i < COUNT(falling)) return fall_down(i, state, more, most);
-    if (i < COUNT(falling)) falling[i].ufo = NULL;
+    if (i < COUNT(falling) && (what == 1 || what == 3)) falling[i].ufo = NULL;     /* there are other calls too, while it falls */
     answer = real_ufo_states(states, what, state, more, most);
     if (what == 1 && in_free_mode() && !doomed()) start_fall(ufo);
     return answer;
