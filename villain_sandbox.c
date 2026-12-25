@@ -369,7 +369,7 @@ static const struct { const char *name, *about, *step[SHOP_STEPS]; int cost[SHOP
     {"Kills hit the next enemy", "The closest enemy within this distance takes a hit too", {"no", "300 m", "600 m", "1 km"}, {0, 1200, 3500, 9000}, {0, 300, 600, 1000}},
     {"Point multiplier", "More points for everything you destroy", {"x1", "x1.25", "x1.5", "x2"}, {0, 600, 2000, 6000}, {100, 125, 150, 200}},
     {"Second chance", "Saves you once with half your health, instead of ending the run", {"no", "one"}, {0, 1500}, {0, 1}}};       /* once it saved you, you can buy it again */
-static struct { int picked, on, level[SHOP], row, before[6]; } rogue;     /* picked in the main menu; it starts once you're in the game */
+static struct { int picked, on, level[SHOP], row, before[6], swaps; } rogue;     /* picked in the main menu; it starts once you're in the game */
 
 static int gives(int what) { return shop[what].gives[rogue.level[what]]; }
 static float full_health(void) { return rogue.on ? (float)gives(BUY_HEALTH) : HEALTH_FULL; }
@@ -410,7 +410,7 @@ static float wave_speed(int n) { return (float)(n <= LAST_WAVE ? smaller(110 + 3
 static float wave_harder(int n) { return n <= 1 ? 1 : n <= LAST_WAVE ? 1 + 0.05f * (n - 1) : fminf(1.95f * powf(1.1f, (float)(n - LAST_WAVE)), 10); }
 static const int boss_kinds[] = {17, 14, 10};       /* in enemies[], see run_hunter */
 static int wave_bonus(int n) { return 100 + 100 * n; }
-static int swap_price(void) { return (50 + 50 * waves.number) * (waves.swaps + 1); }        /* half of what the wave gave, and more each time */
+static int swap_price(void) { return 100 * (rogue.swaps + 1); }        /* more each time, until the run is over */
 static void fill_shop(void);
 static int enemies_left(void) { return waves.to_come + waves.alive; }
 static int wave_runs(void) { return rogue.on && waves.number && !waves.shop && !(health.beaten > 0); }
@@ -517,6 +517,7 @@ static void new_run(void)
 {
     memset(rogue.level, 0, sizeof rogue.level);
     memset(&score, 0, sizeof score);
+    rogue.swaps = 0;
     use_run();
 }
 static void start_run(void)
@@ -587,6 +588,7 @@ static void swap_shop(void)
     if (score.points < costs) { say("You need %d more points", costs - score.points); return; }
     score.points -= costs;
     waves.swaps++;
+    rogue.swaps++;
     mega->log("swapped the shop for %d, %d points left", costs, score.points);
     fill_shop();
     rogue.row = COUNT(waves.offer);         /* stays there, to do it again */
