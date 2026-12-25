@@ -407,14 +407,14 @@ static void test_slice(void)
     step_in=sl_in; step_out=sl_out; do_place_prop=sl_place; do_read_matrix=sl_mat; do_cut_model=sl_c; do_whole_model=sl_w; hot_look=scene;
     for(i=0;i<8;i++) for(k=0;k<3;k++) pts[i*3+k]=i>>k&1?4:-4; *(float**)(mod+0x1c)=pts; *(unsigned*)(mod+0x20)=8;
     { BYTE*s=inner; List op=lists_i[14],ou=lists_i[15]; int ot=GLOBAL(int,TYPE_UFO),otp=GLOBAL(int,TYPE_PIECE); GLOBAL(int,TYPE_UFO)=15; GLOBAL(int,TYPE_PIECE)=14; lists_i[14].items=sl_all; lists_i[15].items=all;
-    for(round=0;round<9;round++){ float from=-.04f,to=.04f; int cut;
+    for(round=0;round<11;round++){ float from=-.04f,to=.04f; int cut;
         memset(u,0,sizeof u); memset(kid,0,sizeof kid); memset(halves,0,sizeof halves); halves_going=0; memset(&slice,0,sizeof slice); sl_made=sl_whole=sl_cut=sl_removes=sl_kills=plays=fall_crashes=0; *(BYTE**)(pl+0x610)=s; pl[IN_SPACE]=0; cut_enemies=round!=1; rogue.on=round==2; lists_i[15].count=1; lists_i[14].count=0; want_spawn=0;
         *(BYTE**)(u[0]+0x110)=*(BYTE**)(kid[0]+0x110)=*(BYTE**)(kid[1]+0x110)=mod; *(BYTE**)(u[0]+FIRST_CHILD)=kid[0]; *(BYTE**)(kid[0]+NEXT_CHILD)=kid[1];
         { float h=300; ((float*)(u[0]+0x70))[1]=h; ((float*)(kid[0]+0x70))[1]=h+20; ((float*)(kid[1]+0x70))[1]=h-20; for(k=0;k<3;k++){ box[k]=k==1?h-24:-4; box[3+k]=k==1?h+24:4; } memcpy(u[0]+0x60,(float[3]){0,h,0},12); if(!*(int*)(u[0]+UFO_PLACE)) memcpy(u[0]+UFO_PLACE,(float[3]){0,h,0},12); eye[0]=0; eye[1]=round==6?h+23:h; eye[2]=-200; }
-        ((float*)(pl+BEAM_END))[0]=0; ((float*)(pl+BEAM_END))[1]=300; ((float*)(pl+BEAM_END))[2]=round==3?-150:100;
+        ((float*)(pl+BEAM_END))[0]=0; ((float*)(pl+BEAM_END))[1]=300; ((float*)(pl+BEAM_END))[2]=round==3?-150:100; if(round>=9){ eye[2]=-540; ((float*)(pl+BEAM_END))[2]=round==9?-40:-60; }      /* a ray that ends in the open reaches further than one that something stops */
         if(round==7) pl[IN_SPACE]=1;
         for(n=0;n<60&&!sl_removes;n++){ float t=from+(to-from)*n/59; *(float*)(pl+BEAM_ON)=round==4?0:1; way[0]=round==5?0:t; way[1]=0; way[2]=1; if(round==5&&n==20) CHECK(slice_kill(u[0])&&!sl_kills); run_slice(pl,d); }
-        cut=sl_removes; CHECK(cut==(round==0||round==5||round==6||round==8)); CHECK(sl_steps==0&&!sl_kills); if(!cut){ CHECK(!sl_made&&!halves_going); continue; }
+        cut=sl_removes; CHECK(cut==(round==0||round==5||round==6||round==8||round==9)); CHECK(sl_steps==0&&!sl_kills); if(!cut){ CHECK(!sl_made&&!halves_going); continue; }
         CHECK(halves_going&&halves[0].parts&&halves[1].parts&&strstr(message,"cut it in half")); if(round==0) CHECK(sl_cut==2&&sl_whole==2&&halves[0].parts==2&&halves[1].parts==2);
         lists_i[15].count=0; lists_i[14].count=sl_made; cut_enemies=round!=5;      /* turned off while they fall */
         if(round==8){ lists_i[14].count=0; run_slice(pl,d); CHECK(!halves[0].parts&&!halves[1].parts); run_slice(pl,d); CHECK(!halves_going&&!fall_crashes); continue; }

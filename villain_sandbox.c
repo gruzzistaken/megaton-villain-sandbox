@@ -7255,12 +7255,26 @@ static void run_bolts(const float *was, const float *at, float seconds)
     }
 }
 
+/* What glows and burns on an enemy goes with it. The charge of the biggest one is an effect of its own. */
+#define STOP_EFFECTS_ON  0x892560       /* cdecl(object) */
+#define STOP_EFFECT      0x4f3260       /* cdecl(name, on an object or 0, 1) */
+#define HUGE_ENEMY       700.0f         /* m wide */
+static void stop_effects(BYTE *object, int deep)
+{
+    BYTE *child;
+    int many = 0;
+    const float *box = box_of(object);
+    if (!deep && box[3] - box[0] > HUGE_ENEMY) ((void (__cdecl *)(const char *, BYTE *, int))AT(STOP_EFFECT))("charge_runes", NULL, 1);
+    ((void (__cdecl *)(BYTE *))AT(STOP_EFFECTS_ON))(object);
+    for (child = *(BYTE **)(object + FIRST_CHILD); child && deep < 6 && many++ < 100; child = *(BYTE **)(child + NEXT_CHILD)) stop_effects(child, deep + 1);
+}
 static void game_remove(BYTE *scene, BYTE *ufo)
 {
     List *list = objects(scene, TYPE_UFO);
     unsigned i;
     for (i = 0; list && i < list->count; i++) {
         if (list->items[i] != ufo || (ufo[0x1c] & 8)) continue;
+        stop_effects(ufo, 0);
         ufo[0x1c] |= 8;
         ((RemoveFn)AT(0x873db0))(scene, GLOBAL(int, TYPE_UFO), i);
         return;
@@ -8340,6 +8354,8 @@ static int slice_kill(BYTE *ufo)
     return 1;
 }
 
+/* The ray ends after 500 m when nothing is in its way, so it reaches further on something so big that it still looks close. */
+#define BEAM_FREE 495.0f
 static void run_slice(BYTE *player, float seconds)
 {
     const float *eye = (float *)(player + 0x194);
@@ -8358,7 +8374,7 @@ static void run_slice(BYTE *player, float seconds)
         for (i = 0; i < list->count; i++) {
             const float *box = box_of(list->items[i]);
             float far_ = meets_box(eye, way, box, 1);
-            if (far_ < 0 || far_ >= best || far_ > most + apart(box, box + 3) / 2 || *(int *)(list->items[i] + UFO_STATE_NOW) == UFO_DYING + 1) continue;
+            if (far_ < 0 || far_ >= best || far_ > most + apart(box, box + 3) * (most < BEAM_FREE ? 0.5f : 1) || *(int *)(list->items[i] + UFO_STATE_NOW) == UFO_DYING + 1) continue;
             best = far_;
             hit = list->items[i];
         }

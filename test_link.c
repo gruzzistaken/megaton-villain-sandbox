@@ -329,6 +329,24 @@ static void test_do(BYTE *player, float seconds)
             for (k = 0; k < 3; k++) spot[k] = ((float *)(player + 0x194))[k] + ((float *)(player + LOOKS_AT))[k] * off;
             if (list && list->count) { step_in(step, *(BYTE **)(player + 0x610)); land_hard(player, list->items[0], spot, wide, fast); step_out(step); }
         }
+        else if (!strcmp(word, "effects")) {    /* every effect that plays now: its name and where */
+            List *all = objects(*(BYTE **)(player + 0x610), 0xa97eec);
+            unsigned i; int j;
+            mega->log("test: %u effects, %u enemies", all ? all->count : 0, enemies_here(player) ? enemies_here(player)->count : 0);
+            for (i = 0; all && i < all->count && i < 300; i++) {
+                BYTE *o = all->items[i], *def;
+                if (IsBadReadPtr(o, 0x1a0)) { mega->log("test: effect %u is bad: %p", i, o); continue; }
+                def = *(BYTE **)(o + 0x19c);
+                if (IsBadReadPtr(def, 0x24)) def = NULL;
+                char text[400] = "";
+                for (j = 0; def && j < 0x20; j += 4) {
+                    const char *t = *(const char **)(def + j);
+                    if (!t || IsBadStringPtrA(t, 41) || t[0] < 'A' || t[0] > 'z' || t[1] < '0' || t[1] > 'z' || t[2] < '0' || t[2] > 'z') continue;
+                    snprintf(text + strlen(text), sizeof text - strlen(text), " +%x %.40s", j, t);
+                }
+                mega->log("test: effect %p flags %02x at %.0f %.0f %.0f%s", o, o[0x1c], ((float *)(o + 0xa0))[0], ((float *)(o + 0xa0))[1], ((float *)(o + 0xa0))[2], text);
+            }
+        }
         else if (!strcmp(word, "play")) {       /* an effect of the game, so big and so many metres ahead */
             char name[64] = ""; float big = 1, far_ = 500, spot[3];
             sscanf(rest, "%63s %f %f", name, &big, &far_);
