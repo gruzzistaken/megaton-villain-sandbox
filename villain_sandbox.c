@@ -374,7 +374,7 @@ static const struct { const char *name, *about, *step[SHOP_STEPS]; int cost[SHOP
     {"Kills hit the next enemy", "The closest enemy within this distance takes a hit too", {"no", "300 m", "600 m", "1 km"}, {0, 1200, 3500, 9000}, {0, 300, 600, 1000}},
     {"Point multiplier", "More points for everything you destroy", {"x1", "x1.25", "x1.5", "x2"}, {0, 600, 2000, 6000}, {100, 125, 150, 200}},
     {"Second chance", "Saves you once with half your health, instead of ending the run", {"no", "one"}, {0, 1500}, {0, 1}},
-    {"Curving blasts", "Your basic blasts curve towards the nearest enemy", {"0%", "25%", "50%", "100%"}, {0, 500, 1500, 4000}, {0, 40, 80, 160}},     /* degrees a second */
+    {"Curving blasts", "Your basic blasts curve towards the nearest enemy", {"0%", "25%", "50%", "100%"}, {0, 500, 1500, 9000}, {0, 40, 80, 160}},     /* degrees a second. The last one nearly aims for you, so it costs more and hits less hard, see soft_blast */
     {"Poison blasts", "Enemies your basic blast flies past keep taking hits", {"no", "30 m", "60 m", "100 m"}, {0, 800, 2500, 6000}, {0, 30, 60, 100}},
     {"Blast speed", "Your basic blasts fly faster and further", {"x1", "x1.5", "x2", "x3"}, {0, 400, 1200, 3000}, {100, 150, 200, 300}},
     {"Shield", "Blocks one hit completely, then needs this long to come back", {"no", "30 s", "20 s", "10 s"}, {0, 700, 2000, 5000}, {0, 30, 20, 10}},
@@ -384,6 +384,8 @@ static const struct { const char *name, *about, *step[SHOP_STEPS]; int cost[SHOP
 static struct { int picked, on, level[SHOP], row, before[6], swaps; } rogue;     /* picked in the main menu; it starts once you're in the game */
 
 static int gives(int what) { return shop[what].gives[rogue.level[what]]; }
+static int soft_blast(void) { return rogue.on && rogue.level[BUY_CURVE] == 3; }
+static const char *about(int what) { return what == BUY_CURVE && rogue.level[what] >= 2 ? "Almost aims for you, but your basic blasts do a third less damage" : shop[what].about; }
 static float full_health(void) { return rogue.on ? (float)gives(BUY_HEALTH) : HEALTH_FULL; }
 static int may_blast(void) { return !rogue.on || gives(BUY_UNLOCK); }
 static int needs_blast(int what) { return (what == BUY_CHARGE || what == BUY_MEGATON) && !may_blast(); }
@@ -7115,7 +7117,7 @@ static int job_of(int kind)
     }
     return RAMS;
 }
-static struct { BYTE *ufo; int kind, job, boss; float rest; int laser, shoots, burst, chases, on, steered, pulled, dazed; float age, leaves, place[3], speed[3], half, time, end[3], burnt, turn[4], hit_at; int faces, tough, lives, struck, doses; float poison; BYTE *dot; } hunters[16];
+static struct { BYTE *ufo; int kind, job, boss, soft; float rest; int laser, shoots, burst, chases, on, steered, pulled, dazed; float age, leaves, place[3], speed[3], half, time, end[3], burnt, turn[4], hit_at; int faces, tough, lives, struck, doses; float poison; BYTE *dot; } hunters[16];
 static struct { float place[3], speed[3], left; } bolts[48];
 static struct { BYTE *was[64]; int count, kind; float left; } spawned = {.kind = -1};
 
@@ -7524,6 +7526,32 @@ static void hit_boss(int i, int many)
     say_lives(i);
     mega->log("boss %p was hit, %d to go", hunters[i].ufo, hunters[i].lives);
 }
+/* What takes health off a red dot: 1 for a shot that hits it, less for one that lands next to it. With the last step of the
+ * curve that's a third less. */
+#define DOT_HURT         0x4f3390
+#define BY_SHOT          0x9ff824       /* "shoot" */
+#define BY_BLAST         0xa09ac4       /* "gigaton", what lands next to it */
+#define SOFTER           (2 / 3.0f)
+void *hurt_go;
+__attribute__((naked)) void game_hurts(void)
+{
+    __asm__("subl $0x30, %esp\n\tpushl %ebx\n\tpushl %ebp\n\tpushl %esi\n\tjmp *_hurt_go");
+}
+static int (__thiscall *hurt_it)(BYTE *, const float *, const float *, float, int, const char *);
+static int __attribute__((thiscall, force_align_arg_pointer)) my_hurt(BYTE *dot, const float *at, const float *way, float much, int simple, const char *by)
+{
+    if (soft_blast() && (by == (char *)AT(BY_SHOT) || by == (char *)AT(BY_BLAST)) && (int)(megaton_until - GetTickCount()) <= 0) {
+        much *= SOFTER;
+        mega->log("a soft blast takes %.2f off a red dot that has %.2f", much, *(float *)(dot + DOT_LEFT));
+    }
+    return hurt_it(dot, at, way, much, simple, by);
+}
+/* A boss counts whole hits: two of every three. */
+static int soft_hit(int i)
+{
+    hunters[i].soft = (hunters[i].soft + 1) % 3;
+    return hunters[i].soft != 1;
+}
 static void shot_landed(BYTE *shot)
 {
     const float *at = (float *)(shot + SHOT_HIT_AT), *there = (float *)(shot + SHOT_AT);
@@ -7537,11 +7565,11 @@ static void shot_landed(BYTE *shot)
             if (at[k] < box[k] - BOSS_NEAR || at[k] > box[k + 3] + BOSS_NEAR) in = 0;
             if (there[k] < box[k] - BOSS_NEAR || there[k] > box[k + 3] + BOSS_NEAR) in_there = 0;
         }
-        if (in || in_there) { hit_boss(i, *(int *)(shot + SHOT_KIND) == 1 ? 3 : 1); return; }
+        if (in || in_there) { hit_boss(i, *(int *)(shot + SHOT_KIND) == 1 ? 3 : soft_blast() ? soft_hit(i) : 1); return; }
     }
 }
 /* What you bought for the basic blast. It flies 400 m/s for 2.5 s in the game. */
-#define CURVE_SEES       0.5f           /* it goes for the nearest one that's within 60 degrees of its way */
+static const float curve_sees[] = {1, 0.985f, 0.94f, 0.5f};      /* it goes for the nearest one that's within 10, 20 or 60 degrees of its way, so the first two only help when you nearly hit */
 #define POISON_DOSES     3
 #define POISON_EVERY     2.0f           /* s */
 /* Its red dot that still works, the one it shows him if it can, or else its middle. */
@@ -7576,7 +7604,7 @@ static void better_blast(BYTE *shot, float seconds)
             mega->log("enemy %p is poisoned", hunters[i].ufo);
         }
         away = sqrtf(dot(want, want));
-        if (away >= best || away > *(float *)(shot + SHOT_RANGE) || !make_unit(want) || dot(want, way) < CURVE_SEES) continue;
+        if (away >= best || away > *(float *)(shot + SHOT_RANGE) || !make_unit(want) || dot(want, way) < curve_sees[rogue.level[BUY_CURVE]]) continue;
         best = away;
         to = i;
     }
@@ -9240,7 +9268,7 @@ static void paint_shop(const char *told)
         int what = waves.offer[i], y = 66 + i * SHOP_LINE, costs = what < 0 ? 0 : price(what), color = i == rogue.row ? PURPLE : costs && score.points >= costs ? WHITE : GRAY;
         if (!costs) { words("Sold", 10, y, 26, color, TA_LEFT); continue; }
         words(shop[what].name, 10, y, 26, color, TA_LEFT);
-        words(shop[what].about, 10, y + 32, 18, 0xd0d0d0, TA_LEFT);
+        words(about(what), 10, y + 32, 18, 0xd0d0d0, TA_LEFT);
         snprintf(text, sizeof text, "%s \xe2\x86\x92 %s", shop[what].step[rogue.level[what]], shop[what].step[rogue.level[what] + 1]);
         words(text, 420, y, 26, color, TA_LEFT);
         snprintf(text, sizeof text, "%d", costs);
@@ -9356,7 +9384,7 @@ static void draw(int playing)
                 mark = i == rogue.row ? ">  " : "    ";
                 if (costs) ADD("%s%s:  %s   next: %s for %d%s\n", mark, shop[what].name, shop[what].step[rogue.level[what]], shop[what].step[rogue.level[what] + 1], costs, score.points >= costs ? "  (you can buy it)" : "");
                 else ADD("%sSold\n", mark);
-                if (costs && i == rogue.row) ADD("        %s\n", shop[what].about);
+                if (costs && i == rogue.row) ADD("        %s\n", about(what));
             }
             ADD("%sSwap for 4 others: %d\n%sStart wave %d\n", rogue.row == SWAP_ROW ? ">  " : "    ", swap_price(), rogue.row == NEXT_WAVE ? ">  " : "    ", waves.number + 1);
             ADD("\nUp / Down: select     Enter: buy     Keypad 0: next wave\n");
@@ -10380,9 +10408,13 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
     connect_attacks();
     {
         static const BYTE kills[] = {0x55, 0x8b, 0xec, 0x83, 0xe4, 0xf0};
+        static const BYTE hurts[] = {0x83, 0xec, 0x30, 0x53, 0x55, 0x56};
         kill_go = AT(KILL_ENEMY + sizeof kills);
         kill_it = (void *)game_kills;
         if (!change_code(KILL_ENEMY, kills, sizeof kills, my_kill)) mega->log("the laser walkers aren't tougher");
+        hurt_go = AT(DOT_HURT + sizeof hurts);
+        hurt_it = (void *)game_hurts;
+        if (!change_code(DOT_HURT, hurts, sizeof hurts, my_hurt)) mega->log("curved blasts do full damage");
     }
     add_item = (AddItemFn)AT(ADD_ITEM);
     if (!change_call(ADDS_FREE, ADD_ITEM, my_add_free)) mega->log("Roguelike isn't in the main menu");

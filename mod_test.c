@@ -394,6 +394,7 @@ static BYTE*sl_c(BYTE*m,const float*w,float off,float side,float size){ (void)m;
 static void sl_mat(BYTE*o,float*m){ memset(m,0,64); m[0]=m[5]=m[10]=m[15]=1; memcpy(m+12,o+0x70,12); }
 static void sl_play(const char*n,const float*at,float size,unsigned p,unsigned q){ plays++; CHECK((!strcmp(n,BUILDING_BLAST)||!strcmp(n,EARTH_FLIES)||!strcmp(n,DUST_FLIES))&&isfinite(at[1])&&size>=.15f&&size<=10&&!p&&!q); }
 static void sl_place(BYTE*o,const float*m){ (void)o; memcpy(sl_last,m,64); }
+static float h_much; static int __thiscall h_hurt(BYTE*d_,const float*a,const float*w,float much,int s_,const char*by){ (void)d_;(void)a;(void)w;(void)s_;(void)by; h_much=much; return 1; }
 static void test_slice(void)
 {
     static BYTE pl[0x1000],u[2][0x800],kid[2][0x200],mod[0x300],shot[0x400],scene[0x400]; static float pts[24]; static BYTE*all[2]={u[0],u[1]};
@@ -414,6 +415,11 @@ static void test_slice(void)
       #define FLY(s_) for(t=0;t<(int)((s_)*60);t++){ better_blast(sh,d); for(k=0;k<3;k++) a[k]+=v[k]*d; *(float*)(sh+SHOT_GONE)+=400*d; }
       for(i=0;i<3;i++){ memset(u[i],0,sizeof u[i]); hunters[i].ufo=u[i]; hunters[i].chases=1; hunters[i].half=5; } e=(float*)(u[0]+0x60); e[0]=100; e[2]=300; e=(float*)(u[1]+0x60); e[0]=-60; e[2]=600; e=(float*)(u[2]+0x60); e[2]=-90; sl_kills=0;
       BLAST; FLY(1); CHECK(!a[0]&&fabsf(a[2]-400)<1); rogue.level[BUY_CURVE]=3; BLAST; { float best=1e9f; for(n=0;n<60;n++){ FLY(1/60.f); best=fminf(best,apart(a,(float*)(u[0]+0x60))); CHECK(fabsf(sqrtf(dot(v,v))-400)<1); } printf("the blast passes at %.1f m\n",best); CHECK(best<8); }
+      /* the first two steps only help near an enemy: this one is 18 degrees off */
+      rogue.level[BUY_CURVE]=1; BLAST; FLY(.5f); CHECK(a[0]<=0); rogue.level[BUY_CURVE]=2; BLAST; FLY(.5f); CHECK(a[0]>5);
+      { BYTE dot[2][0x40]={{0}}, *parts[2]={dot[0],dot[1]}; float *l=(float*)(dot[0]+DOT_LEFT); *(BYTE**)dot[0]=*(BYTE**)dot[1]=AT(DOT_TABLE); *(BYTE**)(dot[0]+DOT_OBJECT)=*(BYTE**)(dot[1]+DOT_OBJECT)=u[0]; *(BYTE***)(u[0]+0x20)=parts; *(unsigned*)(u[0]+0x24)=1;
+        CHECK(!soft_blast()); rogue.level[BUY_CURVE]=3; CHECK(soft_blast()&&strstr(about(BUY_CURVE),"third")); { void*g=(void*)hurt_it; int kk; const char*by[3]={(char*)AT(BY_SHOT),(char*)AT(BY_BLAST),"dash"}; hurt_it=h_hurt; megaton_until=0; for(kk=0;kk<3;kk++){ h_much=0; CHECK(my_hurt(dot[0],NULL,NULL,1,0,by[kk])==1&&fabsf(h_much-(kk==2?1:2/3.f))<.001f); } megaton_until=GetTickCount()+5000; my_hurt(dot[0],NULL,NULL,1,0,by[1]); CHECK(h_much==1); megaton_until=0; rogue.level[BUY_CURVE]=2; my_hurt(dot[0],NULL,NULL,1,0,by[0]); CHECK(h_much==1); rogue.level[BUY_CURVE]=3; hurt_it=g; } *l=0;
+        hunters[0].soft=0; for(n=k=0;k<9;k++) n+=soft_hit(0); CHECK(n==6); hunters[0].soft=0; *(BYTE***)(u[0]+0x20)=NULL; *(unsigned*)(u[0]+0x24)=0; }
       hunters[0].leaves=1; rogue.level[BUY_CURVE]=1; BLAST; FLY(1); CHECK(a[0]<-5); hunters[1].ufo=NULL; BLAST; FLY(1); CHECK(!a[0]); hunters[0].leaves=0; hunters[1].ufo=u[1];      /* never one behind it, or one that leaves */
       rogue.level[BUY_CURVE]=0; rogue.level[BUY_FAST]=2; BLAST; FLY(1); CHECK(fabsf(a[2]-800)<1&&*(float*)(sh+SHOT_RANGE)==2000); rogue.level[BUY_FAST]=0;
       rogue.level[BUY_POISON]=1; BLAST; FLY(2); CHECK(!hunters[0].doses&&!hunters[1].doses); rogue.level[BUY_POISON]=2; BLAST; FLY(2); CHECK(!hunters[0].doses&&hunters[1].doses==3&&!hunters[2].doses); run_poison(1,1); CHECK(!sl_kills); run_poison(1,1.1f); CHECK(sl_kills==1&&hunters[1].doses==2); hunters[1].boss=1; hunters[1].lives=5; run_poison(1,2.1f); run_poison(1,2.1f); run_poison(1,2.1f); CHECK(hunters[1].lives==3&&sl_kills==1&&!hunters[1].doses); run_poison(0,9); CHECK(sl_kills==1);
