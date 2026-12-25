@@ -122,9 +122,9 @@ static int count_everywhere(unsigned type)
 }
 
 /* Marks an object as finished and queues it for removal, as the game does. */
+typedef char (__thiscall *RemoveFn)(BYTE *, int, unsigned);
 static int remove_everywhere(unsigned type)
 {
-    typedef char (__thiscall *RemoveFn)(BYTE *, int, unsigned);
     BYTE *scene;
     int removed = 0, depth = 0;
     for (scene = first_scene(); scene && depth < 16; scene = inner_scene(scene), depth++) {
@@ -6428,6 +6428,7 @@ static char __attribute__((fastcall, force_align_arg_pointer)) my_ufo_states(BYT
 #define UFO_STATE_NOW    0x1b0
 #define LASER_KIND       0              /* in enemies[] */
 #define HUNT_LOST        15000.0f       /* m. Too far behind; another one comes */
+#define HUNT_LEAVES      8.0f           /* s, straight up, and then it's gone */
 #define LASER_REACH      600.0f
 #define LASER_STAYS      180.0f         /* how close those come */
 #define LASER_AIMS       1.1f           /* s, a thin line first, so you can get away */
@@ -6439,7 +6440,7 @@ static char __attribute__((fastcall, force_align_arg_pointer)) my_ufo_states(BYT
 static const float wanted_from[] = {8, 40, 120, 300, 600};
 static const struct { int most; float wait, speed; } wanted_does[] = {{0, 0, 0}, {1, 10, 70}, {2, 8, 90}, {3, 6, 110}, {4, 5, 140}, {6, 4, 180}};
 static const int wanted_kinds[] = {5, 0, 1, 0, 4, 11};
-static struct { BYTE *ufo; int laser, chases, on, steered, pulled; float age, place[3], speed[3], half, time, end[3], burnt; } hunters[16];
+static struct { BYTE *ufo; int laser, chases, on, steered, pulled; float age, leaves, place[3], speed[3], half, time, end[3], burnt; } hunters[16];
 static struct { BYTE *was[64]; int count, kind; float left; } spawned = {.kind = -1};
 
 static List *enemies_here(BYTE *player)
@@ -6556,13 +6557,56 @@ static void run_laser(BYTE *player, int i, const float *from, float away, float 
     hunters[i].time = 0;
 }
 
+static void game_remove(BYTE *scene, BYTE *ufo)
+{
+    List *list = objects(scene, TYPE_UFO);
+    unsigned i;
+    for (i = 0; list && i < list->count; i++) {
+        if (list->items[i] != ufo || (ufo[0x1c] & 8)) continue;
+        ufo[0x1c] |= 8;
+        ((RemoveFn)AT(0x873db0))(scene, GLOBAL(int, TYPE_UFO), i);
+        return;
+    }
+}
+static void (*do_remove)(BYTE *, BYTE *) = game_remove;
+
+/* What an enemy does to a city is a part of its own, that the game runs every frame. The ones after you are after you only, so
+ * the game doesn't get to run it for them. */
+typedef char (__thiscall *AttackFn)(BYTE *part, float seconds);
+static const DWORD attack_tables[] = {0xa03944, 0xa030c4, 0xa02f6c, 0xa03284, 0xa06564};     /* of the kinds in wanted_kinds */
+#define ATTACK_RUNS      0x10           /* in those */
+#define ATTACK_OF        4              /* in the part: the enemy */
+static AttackFn real_attacks[COUNT(attack_tables)];
+static char __attribute__((thiscall, force_align_arg_pointer)) my_attack(BYTE *part, float seconds)
+{
+    BYTE *ufo = *(BYTE **)(part + ATTACK_OF);
+    int i;
+    for (i = 0; ufo && i < COUNT(hunters); i++) if (hunters[i].ufo == ufo && hunters[i].chases && *(int *)(ufo + UFO_STATE_NOW) < UFO_DYING) return 0;
+    for (i = 0; i < COUNT(attack_tables); i++) if (*(BYTE **)part == AT(attack_tables[i])) return real_attacks[i](part, seconds);
+    return 0;
+}
+
+static void connect_attacks(void)
+{
+    static const DWORD was[] = {0x5cf980, 0x49f590, 0x49f590, 0x49f590, 0x4f6570};
+    DWORD old;
+    int i;
+    for (i = 0; i < COUNT(attack_tables); i++) {
+        void **slot = (void **)AT(attack_tables[i] + ATTACK_RUNS);
+        if (*slot != AT(was[i]) || !VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old)) { mega->log("enemies of kind %d still attack the city when they're after you", i); continue; }
+        real_attacks[i] = (AttackFn)*slot;
+        *slot = (void *)my_attack;
+        VirtualProtect(slot, sizeof *slot, old, &old);
+    }
+}
+
 /* Gives 0 when it's over for this one. */
 static int run_hunter(BYTE *player, int i, float fast, float seconds)
 {
     static const float still[4] = {0, 0, 0, 1};
     const float *at = (float *)(player + 0x194);
     BYTE *ufo = hunters[i].ufo;
-    float place[3], way[3], away, want, high, half;
+    float place[3], way[3], away, want, high, low, half;
     int k;
     if (hunters[i].steered) memcpy(place, hunters[i].place, 12);
     else memcpy(place, place_of(ufo), 12);
@@ -6575,10 +6619,18 @@ static int run_hunter(BYTE *player, int i, float fast, float seconds)
     hunters[i].age += seconds;
     for (k = 0; k < 3; k++) way[k] = at[k] - place[k];
     away = sqrtf(dot(way, way));
-    if (!(away < HUNT_LOST)) return 0;
-    if (hunters[i].laser) run_laser(player, i, place, away, seconds);
+    if (!hunters[i].chases && !(away < HUNT_LOST)) return 0;
+    if (!hunters[i].leaves && hunters[i].chases && (!wanted.level || !(away < HUNT_LOST))) {
+        hunters[i].leaves = 0.001f;
+        hunters[i].on = 0;
+        mega->log("enemy %p flies away", ufo);
+    }
+    if (hunters[i].leaves) {
+        hunters[i].leaves += seconds;
+        if (hunters[i].leaves > HUNT_LEAVES) { do_remove(*(BYTE **)(player + 0x610), ufo); return 0; }
+    } else if (hunters[i].laser) run_laser(player, i, place, away, seconds);
     if (!hunters[i].chases || hunters[i].age < 1) return 1;
-    if (!hunters[i].laser && away < half + 6) {
+    if (!hunters[i].laser && !hunters[i].leaves && away < half + 6) {
         if (fast < SMASH_SPEED) knock(player, place, RAM_PUSH, "An enemy rammed you!");
         else { mega->log("he flew through enemy %p at %.0f m/s", ufo, fast); add_heat(10); }
         do_play(BUILDING_BLAST, place, 5, 0, 0);
@@ -6589,10 +6641,12 @@ static int run_hunter(BYTE *player, int i, float fast, float seconds)
     if (hunters[i].laser) want = away > LASER_STAYS + 40 ? want : away < LASER_STAYS - 40 ? -40 : 0;
     for (k = 0; k < 3; k++) {
         hunters[i].speed[k] += ((away > 0 ? way[k] / away * want : 0) - hunters[i].speed[k]) * (1 - expf(-3 * seconds));
+        if (hunters[i].leaves) hunters[i].speed[k] = k == 1 ? hunters[i].leaves * 100 : hunters[i].speed[k] * expf(-seconds);
         place[k] += hunters[i].speed[k] * seconds;
     }
     high = do_height(place) - half;
-    if (high < 5) { place[1] += fminf(5 - high, 60 * seconds + (high < 0 ? -high : 0)); if (hunters[i].speed[1] < 0) hunters[i].speed[1] = 0; }
+    low = away > 300 ? 90 : 5;          /* over the buildings until it's close */
+    if (high < low) { place[1] += fminf(low - high, 60 * seconds + (high < 0 ? -high : 0)); if (hunters[i].speed[1] < 0) hunters[i].speed[1] = 0; }
     memcpy(ufo + UFO_PLACE, place, 12);
     for (k = 0; k < 3; k++) ((float *)(ufo + UFO_SPEED))[k] = hunters[i].speed[k] * seconds;    /* it goes on like this when it dies */
     memcpy(hunters[i].place, place, 12);
@@ -6630,8 +6684,12 @@ static void run_wanted(BYTE *player, float seconds)
     float moved, fast;
     int level, i, chasing = 0, home;
     List *list;
-    if (!wanted_on) { if (wanted.heat > 0 || wanted.level || spawned.kind >= 0 || hunters[0].ufo) forget_wanted(); return; }
     if (!(seconds > 0)) return;
+    if (!wanted_on) {                       /* the ones after you leave */
+        wanted.heat = wanted.level = 0;
+        spawned.kind = -1;
+        for (i = 0; i < COUNT(hunters); i++) if (!hunters[i].chases) hunters[i].ufo = NULL;
+    }
     moved = apart(was, at);
     fast = moved / seconds;
     memcpy(was, at, sizeof was);
@@ -6647,6 +6705,7 @@ static void run_wanted(BYTE *player, float seconds)
     }
     home = planet && planet == GLOBAL(BYTE *, EARTH) && !player[IN_SPACE] && fabsf(at[1]) < 20000 && !*(BYTE **)(player + GOING_TO) && !doomed();
     list = home ? enemies_here(player) : NULL;
+    if (!home) { for (i = 0; i < COUNT(hunters); i++) hunters[i].on = 0; return; }        /* they are still there when you get back */
     find_spawned(list, seconds);
     for (i = 0; i < COUNT(hunters); i++) {
         if (!hunters[i].ufo) continue;
@@ -6657,9 +6716,8 @@ static void run_wanted(BYTE *player, float seconds)
             add_heat(10);
             continue;
         }
-        if (hunters[i].chases && !wanted.level) { hunters[i].ufo = NULL; continue; }        /* it goes its own way now */
         if (!run_hunter(player, i, fast, seconds)) { hunters[i].ufo = NULL; continue; }
-        chasing += hunters[i].chases;
+        chasing += hunters[i].chases && !hunters[i].leaves;
     }
     if ((wanted.wait -= seconds) > 0 || !home || !wanted.level || want_spawn || spawned.kind >= 0) return;
     wanted.wait = wanted_does[wanted.level].wait;
@@ -7871,6 +7929,7 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
         move_it = (void *)game_moves;
         if (!change_code(MOVE_OBJECT, moves, sizeof moves, my_move_object)) mega->log("enemies won't come after you");
     }
+    connect_attacks();
     if (!connect_menu()) mega->log("Free Mode may stay locked until a menu is opened and closed");
     if (!show_free_in_vr()) mega->log("Free Mode stays out of the menu in VR");
     if (!connect_pitch()) mega->log("the stick doesn't look up and down in VR");
