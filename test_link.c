@@ -296,6 +296,8 @@ static void test_do(BYTE *player, float seconds)
         else if (!strcmp(word, "points")) score.points = (int)n[0];
         else if (!strcmp(word, "health")) health.left = n[0];
         else if (!strcmp(word, "buy") && n[0] >= 0 && n[0] < SHOP) buy((int)n[0]);
+        else if (!strcmp(word, "war")) { war_team[0] = (int)n[0]; war_team[1] = (int)n[1]; war_size = (int)n[2]; start_war(player); }      /* in war_kinds, war_kinds, war_sizes */
+        else if (!strcmp(word, "unseen")) unseen = (int)n[0];
         else if (!strcmp(word, "calm")) link.calm = n[0];           /* they hold their fire */
         else if (!strcmp(word, "beside")) link.beside = n[0];      /* aims so many degrees next to it, to the right */
         else if (!strcmp(word, "foe")) { next_kind = (int)n[0]; if (waves.to_come < 1) waves.to_come = 1; want_spawn = 1; }     /* one of the wave, of this kind */
