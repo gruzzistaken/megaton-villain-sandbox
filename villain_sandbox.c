@@ -6439,7 +6439,7 @@ static char __attribute__((fastcall, force_align_arg_pointer)) my_ufo_states(BYT
 static const float wanted_from[] = {8, 40, 120, 300, 600};
 static const struct { int most; float wait, speed; } wanted_does[] = {{0, 0, 0}, {1, 10, 70}, {2, 8, 90}, {3, 6, 110}, {4, 5, 140}, {6, 4, 180}};
 static const int wanted_kinds[] = {5, 0, 1, 0, 4, 11};
-static struct { BYTE *ufo; int laser, chases, on; float age, speed[3], half, time, end[3], burnt; } hunters[16];
+static struct { BYTE *ufo; int laser, chases, on, steered, pulled; float age, place[3], speed[3], half, time, end[3], burnt; } hunters[16];
 static struct { BYTE *was[64]; int count, kind; float left; } spawned = {.kind = -1};
 
 static List *enemies_here(BYTE *player)
@@ -6564,7 +6564,8 @@ static int run_hunter(BYTE *player, int i, float fast, float seconds)
     BYTE *ufo = hunters[i].ufo;
     float place[3], way[3], away, want, high, half;
     int k;
-    memcpy(place, place_of(ufo), 12);
+    if (hunters[i].steered) memcpy(place, hunters[i].place, 12);
+    else memcpy(place, place_of(ufo), 12);
     if (!hunters[i].half) {
         const float *box = box_of(ufo);
         half = fmaxf(fmaxf(box[3] - box[0], box[4] - box[1]), box[5] - box[2]) / 2;
@@ -6593,8 +6594,32 @@ static int run_hunter(BYTE *player, int i, float fast, float seconds)
     high = do_height(place) - half;
     if (high < 5) { place[1] += fminf(5 - high, 60 * seconds + (high < 0 ? -high : 0)); if (hunters[i].speed[1] < 0) hunters[i].speed[1] = 0; }
     memcpy(ufo + UFO_PLACE, place, 12);
+    for (k = 0; k < 3; k++) ((float *)(ufo + UFO_SPEED))[k] = hunters[i].speed[k] * seconds;    /* it goes on like this when it dies */
+    memcpy(hunters[i].place, place, 12);
+    hunters[i].steered = 1;
     do_move(ufo, place, still);
+    if ((int)hunters[i].age / 5 != (int)(hunters[i].age - seconds) / 5) mega->log("enemy %p is %.0f m from him, going %.0f m/s. The game pulled at it %d times", ufo, away, sqrtf(dot(hunters[i].speed, hunters[i].speed)), hunters[i].pulled);
     return 1;
+}
+
+/* Every enemy has a place it wants to be, and the game moves it there each frame, whatever the mod did. So for one that's after
+ * you, only the turn of that move counts. */
+void *move_go;
+__attribute__((naked)) void game_moves(void)
+{
+    __asm__("pushl %ebp\n\tmovl %esp, %ebp\n\tandl $-16, %esp\n\tjmp *_move_go");
+}
+
+static void (__thiscall *move_it)(BYTE *, const float *, const float *);
+static void __attribute__((thiscall, force_align_arg_pointer)) my_move_object(BYTE *object, const float *place, const float *turn)
+{
+    int i;
+    for (i = 0; i < COUNT(hunters); i++) {
+        if (hunters[i].ufo != object || !hunters[i].steered || *(int *)(object + UFO_STATE_NOW) >= UFO_DYING) continue;
+        if (place != hunters[i].place && apart(place, hunters[i].place) > 0.01f) { hunters[i].pulled++; place = hunters[i].place; }
+        break;
+    }
+    move_it(object, place, turn);
 }
 
 static void run_wanted(BYTE *player, float seconds)
@@ -7839,6 +7864,12 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
         real_ufo_states = (StatesFn)*slot;
         *slot = (void *)my_ufo_states;
         VirtualProtect(slot, sizeof *slot, old, &old);
+    }
+    {
+        static const BYTE moves[] = {0x55, 0x8b, 0xec, 0x83, 0xe4, 0xf0};
+        move_go = AT(MOVE_OBJECT + sizeof moves);
+        move_it = (void *)game_moves;
+        if (!change_code(MOVE_OBJECT, moves, sizeof moves, my_move_object)) mega->log("enemies won't come after you");
     }
     if (!connect_menu()) mega->log("Free Mode may stay locked until a menu is opened and closed");
     if (!show_free_in_vr()) mega->log("Free Mode stays out of the menu in VR");
