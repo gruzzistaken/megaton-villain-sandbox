@@ -6447,7 +6447,7 @@ static char __attribute__((fastcall, force_align_arg_pointer)) my_ufo_states(BYT
 #define RAM_PUSH         5.0f           /* the game's own megaton pushes you as hard */
 #define SMASH_SPEED      200.0f         /* m/s. When you fly at least this fast, you go through them */
 static const float wanted_from[] = {8, 40, 120, 300, 600};
-static const struct { int most; float wait, speed; } wanted_does[] = {{0, 0, 0}, {1, 10, 70}, {2, 8, 90}, {3, 6, 110}, {4, 5, 140}, {6, 4, 180}};
+static const struct { int most; float wait, speed; } wanted_does[] = {{0, 0, 0}, {1, 10, 140}, {2, 8, 180}, {3, 6, 220}, {4, 5, 280}, {6, 4, 360}};      /* the speed, m/s, is for those that ram him */
 static const int wanted_kinds[] = {5, 0, 1, 0, 4, 11};
 static struct { BYTE *ufo; int laser, chases, on, steered, pulled; float age, leaves, place[3], speed[3], half, time, end[3], burnt; } hunters[16];
 static struct { BYTE *was[64]; int count, kind; float left; } spawned = {.kind = -1};
