@@ -6440,7 +6440,8 @@ static char __attribute__((fastcall, force_align_arg_pointer)) my_ufo_states(BYT
 #define LASER_WALKS      45.0f          /* m/s */
 #define LASER_HURRIES    130.0f         /* when it's too far to fire */
 #define LASER_AIMS       1.1f           /* s, a thin line first, so you can get away */
-#define LASER_FIRES      1.4f
+#define LASER_FIRES      4.0f
+#define LASER_BURNS      15.0f          /* health a second, for as long as it's on him */
 #define LASER_RESTS      3.0f
 #define LASER_TURNS      2.2f           /* how fast the end of the ray follows you */
 #define RAM_PUSH         5.0f           /* the game's own megaton pushes you as hard */
@@ -6584,17 +6585,21 @@ static void run_laser(BYTE *player, int i, const float *from, float away, float 
         memcpy(hunters[i].end, at, 12);
         return;
     }
-    if (away > LASER_REACH * 1.5f || hunters[i].time > LASER_AIMS + LASER_FIRES) { hunters[i].on = 0; hunters[i].time = 0; return; }
+    if (away > LASER_REACH * 1.5f || hunters[i].time > LASER_AIMS + LASER_FIRES) { if (hunters[i].burnt > 0) mega->log("the laser stops, it was on him for %.1f s, health %.0f", hunters[i].burnt, health.left); hunters[i].on = 0; hunters[i].time = 0; return; }
     step = 1 - expf(-LASER_TURNS * seconds);
     for (k = 0; k < 3; k++) hunters[i].end[k] += (at[k] - hunters[i].end[k]) * step;
     if (hunters[i].time < LASER_AIMS) return;
     for (k = 0; k < 3; k++) end[k] = from[k] + (hunters[i].end[k] - from[k]) * 3;      /* it doesn't stop at you */
-    if (off_line(at, from, end) > 5) return;
+    if (health.beaten > 0 || off_line(at, from, end) > 5) return;
+    if (hunters[i].burnt == 0) {            /* no push, that would throw him out of the ray */
+        float *hold = charge_of(player);
+        int lost = *hold > 0.3f;
+        if (lost) *hold = charge = 0;
+        say("A laser is burning you!%s", lost ? " You lost your megaton charge" : "");
+        mega->log("a laser is on him, health %.0f", health.left);
+    }
     hunters[i].burnt += seconds;
-    if (hunters[i].burnt < 0.15f) return;
-    knock(player, from, RAM_PUSH / 2, 15, "A laser hit you!");
-    hunters[i].on = 0;
-    hunters[i].time = 0;
+    if (hurt(LASER_BURNS * seconds)) say("They beat you! You lost your wanted level");
 }
 
 static void game_remove(BYTE *scene, BYTE *ufo)
