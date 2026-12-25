@@ -337,7 +337,8 @@ static int quiet;                       /* what the mod breaks itself, like with
 #define HEALTH_RESTS     6.0f           /* s after a hit, then it grows back */
 #define HEALTH_GROWS     10.0f          /* a second */
 #define BEATEN_LASTS     1.6f           /* s of white */
-static struct { float left, calm, beaten; } health = {HEALTH_FULL, 0, 0};
+static struct { float left, calm, beaten, safe; } health = {HEALTH_FULL, 0, 0, 0};
+#define CHANCE_SAFE      2.0f           /* s that nothing hurts after a second chance */
 
 /* ---- destruction points, and Roguelike: the same Free Mode, but you start with the game's own powers and buy better ones with
  * the points. Nothing of it is saved. When they beat you it's all gone and you start again. What you picked for the sandbox
@@ -351,7 +352,7 @@ static const struct { const char *one, *many; int points; } destroyed[HIT_KINDS]
     {"planet", "planets", 2000}, {"star", "stars", 5000}, {"galaxy", "galaxies", 20000}};
 static struct { int points, all, count[HIT_KINDS], kind, many; DWORD until; } score;     /* all is without what you spent. The last three are the line that shows up for a moment */
 
-enum { BUY_UNLOCK, BUY_CHARGE, BUY_MEGATON, BUY_HEAT, BUY_PARALYZE, BUY_SHOTS, BUY_HEALTH, BUY_SMASH, SHOP };
+enum { BUY_UNLOCK, BUY_CHARGE, BUY_MEGATON, BUY_HEAT, BUY_PARALYZE, BUY_SHOTS, BUY_HEALTH, BUY_SMASH, BUY_KILL_HEAL, BUY_ARMOR, BUY_REST, BUY_JUMP, BUY_POINTS, BUY_CHANCE, SHOP };
 #define SHOP_STEPS 5
 static const struct { const char *name, *step[SHOP_STEPS]; int cost[SHOP_STEPS], gives[SHOP_STEPS]; } shop[SHOP] = {
     {"Megaton", {"locked", "yes"}, {0, 25000}, {0, 1}},      /* one of them flattens a good part of the city */
@@ -361,7 +362,13 @@ static const struct { const char *name, *step[SHOP_STEPS]; int cost[SHOP_STEPS],
     {"Paralyze cooldown", {"45 s", "20 s", "10 s", "5 s", "2 s"}, {0, 300, 800, 2000, 5000}, {6, 5, 4, 3, 2}},
     {"Multishot", {"1", "2", "3", "5", "7"}, {0, 1000, 2500, 6000, 12000}, {0, 1, 2, 4, 5}},
     {"Health", {"100", "150", "200", "300"}, {0, 500, 1500, 4000}, {100, 150, 200, 300}},
-    {"Fly through buildings", {"locked", "yes"}, {0, 800}, {0, 1}}};
+    {"Fly through buildings", {"locked", "yes"}, {0, 800}, {0, 1}},
+    {"Heal for each kill", {"0", "5", "10", "20"}, {0, 400, 1200, 3000}, {0, 5, 10, 20}},
+    {"Armor", {"0%", "15%", "30%", "45%", "60%"}, {0, 400, 1200, 3000, 7000}, {100, 85, 70, 55, 40}},                    /* gives: how much of a hit is left */
+    {"Health grows back", {"x1", "x2", "x4"}, {0, 300, 1000}, {1, 2, 4}},
+    {"Kills hit the next enemy", {"no", "300 m", "600 m", "1 km"}, {0, 1200, 3500, 9000}, {0, 300, 600, 1000}},
+    {"Points you get", {"x1", "x1.25", "x1.5", "x2"}, {0, 600, 2000, 6000}, {100, 125, 150, 200}},
+    {"Second chance", {"no", "one"}, {0, 1500}, {0, 1}}};       /* once it saved you, you can buy it again */
 static struct { int picked, on, level[SHOP], row, before[6]; } rogue;     /* picked in the main menu; it starts once you're in the game */
 
 static int gives(int what) { return shop[what].gives[rogue.level[what]]; }
@@ -382,7 +389,7 @@ static int menu_open;
 /* The enemies come in waves. After each one the shop opens, and closing it starts the next. */
 #define WAVE_COMES       4.0f           /* s before the first enemy */
 #define BANNER_LASTS     2200           /* thousandths of a second */
-static struct { int number, to_come, alive, shop, bonus, bosses, debut, won; float wait, away, harder; } waves;     /* bosses: a bit for each that still has to come */
+static struct { int number, to_come, alive, shop, bonus, bosses, debut, won, offer[4], swaps; float wait, away, harder; } waves;     /* bosses: a bit for each that still has to come. offer: what the shop has now, -1 is an empty place */
 static struct { char big[32], small[96]; DWORD until; } banner;
 static int smaller(int a, int b) { return a < b ? a : b; }
 /* Every 5th wave has a boss and half the others, and the one after it is a short one. The run is won after LAST_WAVE, and from
@@ -403,6 +410,8 @@ static float wave_speed(int n) { return (float)(n <= LAST_WAVE ? smaller(110 + 3
 static float wave_harder(int n) { return n <= 1 ? 1 : n <= LAST_WAVE ? 1 + 0.05f * (n - 1) : fminf(1.95f * powf(1.1f, (float)(n - LAST_WAVE)), 10); }
 static const int boss_kinds[] = {17, 14, 10};       /* in enemies[], see run_hunter */
 static int wave_bonus(int n) { return 100 + 100 * n; }
+static int swap_price(void) { return (50 + 50 * waves.number) * (waves.swaps + 1); }        /* half of what the wave gave, and more each time */
+static void fill_shop(void);
 static int enemies_left(void) { return waves.to_come + waves.alive; }
 static int wave_runs(void) { return rogue.on && waves.number && !waves.shop && !(health.beaten > 0); }
 static void show_banner(const char *big, const char *small, int time)
@@ -501,7 +510,7 @@ static void end_wave(void)
     waves.bonus = wave_bonus(waves.number);
     score.points += waves.bonus;
     score.all += waves.bonus;
-    rogue.row = 0;
+    fill_shop();                            /* now that he has the points */
     mega->log("wave %d is over, %d points", waves.number, score.points);
 }
 static void new_run(void)
@@ -537,22 +546,73 @@ static void stop_run(void)
     menu_open = 0;
     mega->log("the run is over, the sandbox has its own settings back");
 }
+#define SWAP_ROW         COUNT(waves.offer)     /* the lines below what you can buy */
+#define NEXT_WAVE        (SWAP_ROW + 1)
 static int price(int what) { int next = rogue.level[what] + 1; return next < SHOP_STEPS ? shop[what].cost[next] : 0; }    /* 0: you have the best one */
-static void buy(int what)
+/* Four different ones that you can still buy, and not the ones that were there just now. One of them you can pay for, if there is
+ * any. What's far too expensive comes up less often. */
+static unsigned dice;
+static int lucky(int below)
+{
+    if (!dice) dice = GetTickCount() | 1;
+    dice = dice * 1664525 + 1013904223;
+    return (int)((dice >> 8) % (unsigned)below);
+}
+static void fill_shop(void)
+{
+    int was[COUNT(waves.offer)], i, k, what, round;
+    memcpy(was, waves.offer, sizeof was);
+    for (i = 0; i < COUNT(waves.offer); i++) waves.offer[i] = -1;
+    for (i = 0; i < COUNT(waves.offer); i++) {
+        for (round = i ? 1 : 0; round < 3; round++) {       /* 0: one he can pay for, 1: any, 2: also what was there just now */
+            int weight[SHOP], all = 0;
+            for (what = 0; what < SHOP; what++) {
+                int costs = price(what);
+                weight[what] = !costs || needs_blast(what) || (!round && score.points < costs) ? 0 : score.points * 2 >= costs ? 3 : 1;
+                for (k = 0; k < COUNT(was); k++) if (waves.offer[k] == what || (round < 2 && waves.swaps && was[k] == what)) weight[what] = 0;
+                all += weight[what];
+            }
+            if (!all) continue;
+            for (k = lucky(all), what = 0; k >= weight[what]; what++) k -= weight[what];
+            waves.offer[i] = what;
+            break;
+        }
+    }
+    rogue.row = 0;
+    for (i = 0; i < COUNT(waves.offer); i++) if (waves.offer[i] >= 0) mega->log("the shop has %s for %d", shop[waves.offer[i]].name, price(waves.offer[i]));
+}
+static void swap_shop(void)
+{
+    int costs = swap_price();
+    if (score.points < costs) { say("You need %d more points", costs - score.points); return; }
+    score.points -= costs;
+    waves.swaps++;
+    mega->log("swapped the shop for %d, %d points left", costs, score.points);
+    fill_shop();
+    rogue.row = COUNT(waves.offer);         /* stays there, to do it again */
+}
+static int buy(int what)
 {
     int costs = price(what);
     float full = full_health();
-    if (!costs) { say("You already have the best one"); return; }
-    if (needs_blast(what)) { say("You need the megaton itself first"); return; }
-    if (score.points < costs) { say("You need %d more points", costs - score.points); return; }
+    if (!costs) { say("You already have the best one"); return 0; }
+    if (needs_blast(what)) { say("You need the megaton itself first"); return 0; }
+    if (score.points < costs) { say("You need %d more points", costs - score.points); return 0; }
     score.points -= costs;
     rogue.level[what]++;
     use_run();
     health.left += full_health() - full;
     say("%s: %s", shop[what].name, shop[what].step[rogue.level[what]]);
     mega->log("bought %s %s for %d, %d points left", shop[what].name, shop[what].step[rogue.level[what]], costs, score.points);
+    return 1;
+}
+static void buy_offer(int place)
+{
+    if (waves.offer[place] < 0) say("You already bought that one");
+    else if (buy(waves.offer[place])) waves.offer[place] = -1;
 }
 
+static int worth(int kind) { return rogue.on ? destroyed[kind].points * gives(BUY_POINTS) / 100 : destroyed[kind].points; }
 static void earn(int kind)
 {
     if (quiet || !in_free_mode()) return;
@@ -561,8 +621,9 @@ static void earn(int kind)
     score.many++;
     score.until = GetTickCount() + 2500;
     score.count[kind]++;
-    score.points += destroyed[kind].points;
-    score.all += destroyed[kind].points;
+    score.points += worth(kind);
+    score.all += worth(kind);
+    if (rogue.on && (kind == HIT_ENEMY || kind == HIT_WALKER || kind == HIT_BOSS) && !(health.beaten > 0)) health.left = fminf(health.left + gives(BUY_KILL_HEAL), full_health());
     if (kind != HIT_BUILDING) mega->log("%s destroyed, %d points", destroyed[kind].one, score.points);
 }
 /* A planet can break in more than one way, and one way leads to another. */
@@ -7028,7 +7089,7 @@ static int job_of(int kind)
     }
     return RAMS;
 }
-static struct { BYTE *ufo; int kind, job, boss; float rest; int laser, shoots, burst, chases, on, steered, pulled, dazed; float age, leaves, place[3], speed[3], half, time, end[3], burnt, turn[4], hit_at; int faces, tough, lives; BYTE *dot; } hunters[16];
+static struct { BYTE *ufo; int kind, job, boss; float rest; int laser, shoots, burst, chases, on, steered, pulled, dazed; float age, leaves, place[3], speed[3], half, time, end[3], burnt, turn[4], hit_at; int faces, tough, lives, struck; BYTE *dot; } hunters[16];
 static struct { float place[3], speed[3], left; } bolts[48];
 static struct { BYTE *was[64]; int count, kind; float left; } spawned = {.kind = -1};
 
@@ -7089,7 +7150,7 @@ static void forget_enemies(void)
     if (rogue.on) waves.alive = 0;
     if (health.beaten > 0) mega->flash(0);
     health.left = full_health();
-    health.calm = health.beaten = 0;
+    health.calm = health.beaten = health.safe = 0;
     memset(hunters, 0, sizeof hunters);
     memset(bolts, 0, sizeof bolts);
     spawned.kind = -1;
@@ -7105,10 +7166,19 @@ static void (*do_kill)(BYTE *, const float *) = game_kill;
 /* The game has no health for the player, so this is the mod's own. When it's empty the run is over, and they leave. */
 static int hurt(float points)
 {
-    if (health.beaten > 0) return 0;
+    if (health.beaten > 0 || health.safe > 0) return 0;
+    if (rogue.on) points *= gives(BUY_ARMOR) / 100.0f;
     health.left -= rogue.on && waves.harder > 0 ? points * waves.harder : points;
     health.calm = 0;
     if (health.left > 0) return 0;
+    if (rogue.on && gives(BUY_CHANCE)) {
+        rogue.level[BUY_CHANCE] = 0;
+        health.left = full_health() / 2;
+        health.safe = CHANCE_SAFE;
+        show_banner("SECOND CHANCE", "You're back with half your health", BANNER_LASTS);
+        mega->log("a second chance is used");
+        return 1;
+    }
     health.left = 0;
     health.beaten = BEATEN_LASTS;
     if (rogue.on) {
@@ -7133,7 +7203,11 @@ static void run_health(float seconds)
         return;
     }
     health.calm += seconds;
-    if (health.calm > HEALTH_RESTS && health.left < full_health()) health.left = fminf(health.left + HEALTH_GROWS * seconds, full_health());
+    if (health.safe > 0) health.safe -= seconds;
+    {
+        int fast = rogue.on ? gives(BUY_REST) : 1;
+        if (health.calm > HEALTH_RESTS / fast && health.left < full_health()) health.left = fminf(health.left + HEALTH_GROWS * fast * seconds, full_health());
+    }
 }
 
 /* Away from that place. A megaton you were charging is lost. */
@@ -8406,6 +8480,27 @@ static int pick_kind(const int *here)
     return k;
 }
 
+/* "Kills hit the next enemy": the closest one around takes a hit too. That one doesn't pass it on, or a wave is gone at once. */
+static void jump_on(int from)
+{
+    float best = rogue.on ? (float)gives(BUY_JUMP) : 0;
+    int i, next = -1;
+    if (!(best > 0) || hunters[from].struck) return;
+    for (i = 0; i < COUNT(hunters); i++) {
+        BYTE *ufo = hunters[i].ufo;
+        float away;
+        if (i == from || !ufo || !hunters[i].chases || hunters[i].leaves || is_dying(ufo) || is_dazed(ufo)) continue;
+        if ((away = apart(place_of(ufo), place_of(hunters[from].ufo))) < best) { best = away; next = i; }
+    }
+    if (next < 0) return;
+    mega->log("it jumps on to enemy %p, %.0f m away", hunters[next].ufo, best);
+    hunters[next].struck = 1;
+    do_play(BUILDING_BLAST, place_of(hunters[next].ufo), 5, 0, 0);
+    if (hunters[next].boss) hit_boss(next, 1);
+    else do_kill(hunters[next].ufo, place_of(hunters[next].ufo));
+    if (!is_dying(hunters[next].ufo)) hunters[next].struck = 0;     /* it lives on, and its end is his own work */
+}
+
 static void run_enemies(BYTE *player, float seconds)
 {
     static float was[3];
@@ -8450,6 +8545,7 @@ static void run_enemies(BYTE *player, float seconds)
         if (is_dying(hunters[i].ufo)) {
             mega->log("the enemy after you is done for");
             earn(hunters[i].boss ? HIT_BOSS : hunters[i].laser ? HIT_WALKER : HIT_ENEMY);
+            jump_on(i);
             hunters[i].ufo = NULL;
             continue;
         }
@@ -8962,9 +9058,8 @@ static void paint_bar(unsigned *out, float full)
 /* ---- the shop, and the big words at the start of a wave: only letters, so you still see the game. Windows draws them twice as
  * big as they get, which makes the edges smooth. */
 #define SHOP_W           820
-#define SHOP_H           518
-#define SHOP_SIZE        0.575f         /* of the screen's height */
-#define NEXT_WAVE        SHOP           /* the line below the others */
+#define SHOP_H           386
+#define SHOP_SIZE        0.428f         /* of the screen's height */
 #define WHITE            0xffffff
 #define PURPLE           0xb478ff       /* the line you're on */
 #define GRAY             0xa0a0a0       /* too expensive */
@@ -9034,17 +9129,23 @@ static void paint_shop(const char *told)
     words("SHOP", 10, 4, 40, WHITE, TA_LEFT);
     snprintf(text, sizeof text, "%d points", score.points);
     words(text, SHOP_W - 10, 4, 40, WHITE, TA_RIGHT);
-    for (i = 0; i < SHOP; i++) {
-        int y = 66 + i * 42, costs = price(i), color = i == rogue.row ? PURPLE : costs && score.points >= costs && !needs_blast(i) ? WHITE : GRAY;
-        words(shop[i].name, 10, y, 26, color, TA_LEFT);
-        if (costs) snprintf(text, sizeof text, "%s \xe2\x86\x92 %s", shop[i].step[rogue.level[i]], shop[i].step[rogue.level[i] + 1]);
-        else snprintf(text, sizeof text, "%s", shop[i].step[rogue.level[i]]);
+    for (i = 0; i < COUNT(waves.offer); i++) {
+        int what = waves.offer[i], y = 66 + i * 42, costs = what < 0 ? 0 : price(what), color = i == rogue.row ? PURPLE : costs && score.points >= costs ? WHITE : GRAY;
+        if (!costs) { words("Sold", 10, y, 26, color, TA_LEFT); continue; }
+        words(shop[what].name, 10, y, 26, color, TA_LEFT);
+        snprintf(text, sizeof text, "%s \xe2\x86\x92 %s", shop[what].step[rogue.level[what]], shop[what].step[rogue.level[what] + 1]);
         words(text, 420, y, 26, color, TA_LEFT);
         snprintf(text, sizeof text, "%d", costs);
-        words(costs ? text : "max", SHOP_W - 10, y, 26, color, TA_RIGHT);
+        words(text, SHOP_W - 10, y, 26, color, TA_RIGHT);
+    }
+    {
+        int y = 66 + SWAP_ROW * 42 + 8, color = rogue.row == SWAP_ROW ? PURPLE : score.points >= swap_price() ? WHITE : GRAY;
+        words("Swap for 4 others", 10, y, 26, color, TA_LEFT);
+        snprintf(text, sizeof text, "%d", swap_price());
+        words(text, SHOP_W - 10, y, 26, color, TA_RIGHT);
     }
     snprintf(text, sizeof text, waves.number >= LAST_WAVE ? "Go on to wave %d (endless)" : "Start wave %d", waves.number + 1);
-    words(text, 10, 66 + SHOP * 42 + 14, 30, rogue.row == NEXT_WAVE ? PURPLE : WHITE, TA_LEFT);
+    words(text, 10, 66 + NEXT_WAVE * 42 + 20, 30, rogue.row == NEXT_WAVE ? PURPLE : WHITE, TA_LEFT);
     words(*told ? told : vr_seen ? "Stick: choose     Trigger: buy     Both sticks in: next wave" : "Up / Down: choose     Enter: buy     Keypad 0: next wave", 10, SHOP_H - 38, 20, WHITE, TA_LEFT);
     finish_ink(SHOP_W, SHOP_H);
 }
@@ -9068,8 +9169,8 @@ static void show_middle(int on)
     const char *told = message_until && (int)(message_until - GetTickCount()) > 0 ? message : "";
     if (mega->version < 5) return;
     if (on && waves.shop && menu_open) {
-        n = snprintf(now, sizeof now, "shop %d %d %d %d %d ", rogue.row, score.points, score.all, waves.number, vr_seen);
-        for (i = 0; i < SHOP; i++) n += snprintf(now + n, sizeof now - n, "%d", rogue.level[i]);
+        n = snprintf(now, sizeof now, "shop %d %d %d %d %d %d ", waves.swaps, rogue.row, score.points, score.all, waves.number, vr_seen);
+        for (i = 0; i < COUNT(waves.offer); i++) n += snprintf(now + n, sizeof now - n, "%d ", waves.offer[i]);
         snprintf(now + n, sizeof now - n, " %s", told);
     } else if (on && banner.until && (int)(banner.until - GetTickCount()) > 0) snprintf(now, sizeof now, "banner %s %s", banner.big, banner.small);
     if (!strcmp(now, last)) return;
@@ -9097,7 +9198,7 @@ static void show_hud(int on)
     if (on) {
         int top = 0;
         if (score.many && (int)(score.until - GetTickCount()) > 0)
-            snprintf(news, sizeof news, "+%d  %d %s", score.many * destroyed[score.kind].points, score.many, score.many == 1 ? destroyed[score.kind].one : destroyed[score.kind].many);
+            snprintf(news, sizeof news, "+%d  %d %s", score.many * worth(score.kind), score.many, score.many == 1 ? destroyed[score.kind].one : destroyed[score.kind].many);
         int i, bosses = 0, lives = 0;
         for (i = 0; i < COUNT(hunters); i++) if (hunters[i].ufo && hunters[i].boss && !hunters[i].leaves) { bosses++; lives += hunters[i].lives; }
         snprintf(wave_text, sizeof wave_text, waves.number > LAST_WAVE ? "WAVE %d" : "WAVE %d / %d", waves.number, LAST_WAVE);
@@ -9142,12 +9243,13 @@ static void draw(int playing)
         if (rogue.on && mega->version >= 5) {}       /* it's a picture */
         else if (rogue.on) {
             ADD("ROGUELIKE SHOP\nYou have %d points\n\n", score.points);
-            for (i = 0; i < SHOP; i++) {
-                int costs = price(i);
+            for (i = 0; i < COUNT(waves.offer); i++) {
+                int what = waves.offer[i], costs = what < 0 ? 0 : price(what);
                 mark = i == rogue.row ? ">  " : "    ";
-                if (costs) ADD("%s%s:  %s   next: %s for %d%s\n", mark, shop[i].name, shop[i].step[rogue.level[i]], shop[i].step[rogue.level[i] + 1], costs, score.points >= costs ? "  (you can buy it)" : "");
-                else ADD("%s%s:  %s   (the best)\n", mark, shop[i].name, shop[i].step[rogue.level[i]]);
+                if (costs) ADD("%s%s:  %s   next: %s for %d%s\n", mark, shop[what].name, shop[what].step[rogue.level[what]], shop[what].step[rogue.level[what] + 1], costs, score.points >= costs ? "  (you can buy it)" : "");
+                else ADD("%sSold\n", mark);
             }
+            ADD("%sSwap for 4 others: %d\n%sStart wave %d\n", rogue.row == SWAP_ROW ? ">  " : "    ", swap_price(), rogue.row == NEXT_WAVE ? ">  " : "    ", waves.number + 1);
             ADD("\nUp / Down: select     Enter: buy     Keypad 0: next wave\n");
             if (vr_seen) ADD("VR: sticks to select, trigger to buy, both sticks in: next wave\n");
         } else
@@ -9269,10 +9371,11 @@ static int menu_arrows(void)
 {
     int down = repeats(DOWN), up = repeats(UP), right = repeats(RIGHT), left = repeats(LEFT), by = right - left;
     if (rogue.on) {
-        rogue.row = (rogue.row + down - up + SHOP + 1) % (SHOP + 1);
+        rogue.row = (rogue.row + down - up + NEXT_WAVE + 1) % (NEXT_WAVE + 1);
         if (pressed(ENTER) || mega->key_pressed(PAD_ENTER)) {
             if (rogue.row == NEXT_WAVE) next_wave();
-            else buy(rogue.row);
+            else if (rogue.row == SWAP_ROW) swap_shop();
+            else buy_offer(rogue.row);
         }
         return 0;
     }

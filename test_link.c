@@ -287,6 +287,9 @@ static void test_do(BYTE *player, float seconds)
         else if (!strcmp(word, "points")) score.points = (int)n[0];
         else if (!strcmp(word, "health")) health.left = n[0];
         else if (!strcmp(word, "buy") && n[0] >= 0 && n[0] < SHOP) buy((int)n[0]);
+        else if (!strcmp(word, "row")) rogue.row = (int)n[0];       /* the line of the shop */
+        else if (!strcmp(word, "enter")) { if (rogue.row == NEXT_WAVE) next_wave(); else if (rogue.row == SWAP_ROW) swap_shop(); else buy_offer(rogue.row); }
+        else if (!strcmp(word, "kill1")) { BYTE *ufo = closest_enemy(player); if (ufo) do_kill(ufo, place_of(ufo)); }
         else if (!strcmp(word, "next")) next_wave();
         else if (!strcmp(word, "die")) { health.calm = 0; hurt(1e9f); }
         else if (!strcmp(word, "trip")) { pick_arena(0); }           /* the next city at once */
