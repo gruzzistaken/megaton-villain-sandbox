@@ -261,6 +261,8 @@ static void test_do(BYTE *player, float seconds)
         else if (!strcmp(word, "look")) { memcpy(link.look, n, 12); link.aim = 2; }
         else if (!strcmp(word, "key")) { test_key = (int)n[0]; link.wait = 0.15f; }
         else if (!strcmp(word, "type")) { snprintf(typed, sizeof typed, "%s", rest); search(); }
+        else if (!strcmp(word, "down")) {               /* the same from top to bottom */
+            link.sweep = 0; link.sweeps = n[0]; link.across[0] = link.across[2] = 0; link.across[1] = -1; }
         else if (!strcmp(word, "sweep")) {              /* the view goes from left to right over what it's aimed at */
             link.sweep = 0; link.sweeps = n[0]; memcpy(link.across, test_side, 12); }
         else if (!strcmp(word, "tower")) test_tower(player, n[0], n[1]);

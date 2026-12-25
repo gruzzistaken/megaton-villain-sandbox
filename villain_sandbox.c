@@ -7751,10 +7751,12 @@ static void __attribute__((thiscall, force_align_arg_pointer)) my_move_object(BY
 #define HALVES_GRIP      0.35f          /* how much they slow each other down where they slide */
 #define HALVES_TURN      1.2f           /* radians/s at most */
 #define HALVES_LIGHT     30.0f          /* m from its middle. Bigger ones turn slower */
+#define HALVES_OPEN      2.5f           /* times as fast when cut from top to bottom: they fall open like a book */
 #define HALVES_FLASH     "planetary_explosion"  /* a glow that gets brighter for 6 s, then a flash */
 #define HALVES_LIE       6.0f           /* s, that a huge one lies on the ground before it blows up */
 #define HALVES_CRUSH     0.25f          /* s, between the places it crushes */
 #define HALVES_PIT       1.05f          /* of its size: the crater of a huge one, or it would hide it */
+#define HALVES_PIT_SIDE  0.72f          /* when it was cut from top to bottom: they land next to each other and both make one */
 #define HALVES_DIG       0.09f          /* of its size, how deep a huge one goes into the ground */
 #define HALVES_WAIT      0.35f          /* s, before they really fall */
 typedef struct { BYTE *object; float m[16]; } HalfPart;
@@ -8103,7 +8105,7 @@ static void bump_halves(void)
 static int lie_down(BYTE *player, EnemyHalf *h, const float *at, float seconds)
 {
     static const float up[3] = {0, 1, 0};
-    float ground = -do_height(at) - h->dug, least = 1e30f, place[HALVES_POINTS][3], spot[3] = {0}, turn[3], slip[3], push[3], hit, into, slide;
+    float ground = -do_height(at) - h->dug, least = 1e30f, place[HALVES_POINTS][3], spot[3] = {0}, turn[3], slip[3], push[3], hit, into, slide, wide;
     int i, k, many = 0, low[HALVES_POINTS], lows = 0;
     for (i = 0; i < HALVES_POINTS; i++) { turned(h, h->point[i], place[i]); least = fminf(least, place[i][1]); }
     if (least < ground) {
@@ -8115,12 +8117,11 @@ static int lie_down(BYTE *player, EnemyHalf *h, const float *at, float seconds)
         into = -slip[1];
         if (!(h->landed > 0)) { h->landed = 0.01f; h->crush = 0;
             mega->log("half an enemy comes down after %.1f s, at %.0f m/s, and lies there", h->seconds, into);
-            for (k = 0; k < 3; k++) push[k] = at[k] + spot[k];
             for (i = 0; i < COUNT(halves) && (&halves[i] == h || !halves[i].parts || !(halves[i].landed > 0)); i++) {}
-            if (i == COUNT(halves)) {                       /* one for both */
-                do_play(HALVES_FLASH, at, 1, 0, 0);
-                land_hard(player, h->part[0].object, push, h->reach * HALVES_PIT, into);
-            }
+            if (i == COUNT(halves)) do_play(HALVES_FLASH, at, 1, 0, 0);        /* one for both */
+            wide = h->reach * (fabsf(h->way[1]) < 0.6f ? HALVES_PIT_SIDE : HALVES_PIT);
+            if (i == COUNT(halves) || hypotf(halves[i].middle[0] + halves[i].move[0] - at[0], halves[i].middle[2] + halves[i].move[2] - at[2]) > wide * 0.6f)
+                land_hard(player, h->part[0].object, at, wide, into);          /* not when it lands on the other one */
         }
         if (into > 0) {
             hit = into * 1.05f / spot_gives(h, spot, up);
@@ -8203,7 +8204,7 @@ static int cut_enemy(BYTE *player, BYTE *ufo, const float *way, const float *thr
         weigh_half(h);
         h->swing[0] = way[2] * side; h->swing[1] = 0; h->swing[2] = -way[0] * side;     /* they tip over, away from each other */
         if (!make_unit(h->swing)) { h->swing[0] = 1; h->swing[2] = 0; }
-        for (k = 0; k < 3; k++) h->swing[k] *= spin * fminf(1, HALVES_LIGHT / h->reach);
+        for (k = 0; k < 3; k++) h->swing[k] *= spin * fminf(1, HALVES_LIGHT * (fabsf(way[1]) < 0.6f ? HALVES_OPEN : 1) / h->reach);
         h->half = size[1] / 2;
         for (n = 0; n < COUNT(halves) - 1 && halves[n].parts; n++) {}
         drop_half(&halves[n], 1);
