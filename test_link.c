@@ -50,6 +50,7 @@ static void test_read(void)
     DeleteFileA(path);
 }
 
+static BYTE *closest_enemy(BYTE *player);
 static int closest_hunter(BYTE *player)
 {
     int i, best = -1;
@@ -127,7 +128,7 @@ static void test_tree(BYTE *object, int deep, int *count)
 static int test_done(void)              /* what "until" waits for */
 {
     if (!strcmp(link.until, "shop")) return waves.shop;
-    if (!strcmp(link.until, "enemy")) return waves.alive > 0;
+    if (!strcmp(link.until, "enemy")) return waves.alive > 0 || (!rogue.on && enemy_count > 0);
     if (!strcmp(link.until, "over")) return health.beaten > 0;
     if (!strcmp(link.until, "play")) return was_playing;
     if (!strcmp(link.until, "there")) return arena.there;
@@ -239,7 +240,13 @@ static void test_do(BYTE *player, float seconds)
         else if (!strcmp(word, "sea")) test_scenes("asked");
         else if (!strcmp(word, "fire")) link.hold[0] = n[0];
         else if (!strcmp(word, "right")) link.hold[1] = n[0];
-        else if (!strcmp(word, "enemy") && n[0] >= 0 && n[0] < COUNT(enemies)) { if (rogue.on) waves.to_come++; next_kind = (int)n[0]; want_spawn = 1; }
+        else if (!strcmp(word, "enemy") && n[0] >= 0 && n[0] < COUNT(enemies)) { if (rogue.on) { waves.to_come++; next_kind = (int)n[0]; } else enemy = (int)n[0]; want_spawn = 1; }
+        else if (!strcmp(word, "near_")) {              /* go this far from the closest enemy, a little above it */
+            BYTE *ufo = closest_enemy(player);
+            if (!ufo) mega->log("test: no enemy to go to");
+            else { float to[3]; memcpy(to, place_of(ufo), 12); to[0] += n[0]; to[1] += n[0] * 0.2f; move_player(player, to); }
+        }
+        else if (!strcmp(word, "slice")) cut_enemies = (int)n[0];
         else if (!strcmp(word, "wave")) { waves.shop = 0; start_wave((int)n[0]); }
         else if (!strcmp(word, "hold")) waves.wait = n[0];          /* no enemies of its own for so long */
         else if (!strcmp(word, "points")) score.points = (int)n[0];
@@ -277,6 +284,21 @@ static int __attribute__((fastcall, force_align_arg_pointer)) test_pointer(void 
 }
 
 
+/* The closest enemy of any mode, that isn't dying. */
+static BYTE *closest_enemy(BYTE *player)
+{
+    List *list = enemies_here(player);
+    BYTE *best = NULL;
+    float least = 1e9f;
+    unsigned i;
+    for (i = 0; list && i < list->count; i++) {
+        float away = apart(place_of(list->items[i]), (float *)(player + 0x194));
+        if (*(int *)(list->items[i] + UFO_STATE_NOW) == 8 || *(int *)(list->items[i] + UFO_STATE_NOW) == 9 || away >= least) continue;
+        least = away; best = list->items[i];
+    }
+    return best;
+}
+
 static void test_aim(BYTE *player)
 {
     const float *look = (float *)(player + LOOKS_AT), *side = look + 3, *at = (float *)(player + 0x194), *spot;
@@ -284,10 +306,14 @@ static void test_aim(BYTE *player)
     BYTE *dots[16], *dot_at = NULL;
     int i = closest_hunter(player), k, n;
     memcpy(test_side, side, 12);
-    if (link.aim == 2) {
+    if (link.aim >= 2) {
         memcpy(way, link.look, 12);
+        if (link.aim == 3) {            /* 3 is any enemy, by its middle, and stays on where it was while there is none */
+            BYTE *ufo = closest_enemy(player);
+            if (ufo) { const float *box = box_of(ufo); for (k = 0; k < 3; k++) link.look[k] = way[k] = (box[k] + box[k + 3]) / 2 - at[k]; }
+        }
         if (link.sweeps > 0) {
-            float all = sqrtf(dot(way, way)), part = (link.sweep / link.sweeps * 2 - 1) * 0.42f;
+            float all = sqrtf(dot(way, way)), part = (link.sweep / link.sweeps * 2 - 1) * (link.aim == 3 ? 0.25f : 0.42f);
             for (k = 0; k < 3; k++) way[k] = way[k] / all + link.across[k] * part;
             if ((link.sweep += test_seconds) >= link.sweeps) link.sweeps = 0;
         }

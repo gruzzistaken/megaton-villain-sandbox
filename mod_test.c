@@ -379,6 +379,52 @@ static void test_waves(BYTE *pl, List *list, BYTE **all, float d)
     k=arena.there; arena.there=1; start_wave(LAST_WAVE); waves.to_come=0; waves.wait=0; want_spawn=0; spawned.kind=-1; memset(hunters,0,sizeof hunters); run_enemies(pl,d); CHECK(waves.won&&!waves.shop&&!strcmp(banner.big,"YOU WON")); for(n=0;n<400;n++) run_enemies(pl,d); CHECK(!waves.shop); for(n=0;n<60;n++) run_enemies(pl,d); CHECK(waves.shop); arena.there=k; start_wave(21); CHECK(!waves.won&&waves.to_come==wave_size(21));
     memset(hunters,0,sizeof hunters); memset(bolts,0,sizeof bolts); list->count=0; memset(&score,0,sizeof score); want_spawn=0; next_kind=-1; message_until=0; at[0]=at[2]=0; at[1]=300; do_set_speed=ss; start_wave(9); waves.harder=1; health.left=1e9f; banner.until=0;
 }
+/* bosses that are hit, and enemies cut in half */
+static int sl_kills,sl_removes,sl_steps,sl_made,sl_whole,sl_cut,sl_x; static BYTE sl_obj[64][0x200]; static BYTE*sl_all[64]; static float sl_last[16];
+static void sl_kill(BYTE*u,const float*w){ (void)u;(void)w; sl_kills++; }
+static void sl_remove(BYTE*s,BYTE*u){ (void)s;(void)u; sl_removes++; }
+static void sl_in(BYTE*a,BYTE*b){ (void)a;(void)b; sl_steps++; }
+static void sl_out(BYTE*a){ (void)a; sl_steps--; }
+static BYTE*sl_new(void){ BYTE*o; CHECK(sl_steps==1&&sl_made<64); o=sl_obj[sl_made]; sl_all[sl_made++]=o; return o; }
+static BYTE*sl_w(BYTE*m){ (void)m; sl_whole++; return sl_new(); }
+static BYTE*sl_c(BYTE*m,const float*w,float off,float side,float size){ (void)m; CHECK(fabsf(dot(w,w)-1)<1e-3f&&size>0&&fabsf(side)==1&&fabsf(off)<100); sl_cut++; return sl_new(); }
+static void sl_mat(BYTE*o,float*m){ memset(m,0,64); m[0]=m[5]=m[10]=m[15]=1; memcpy(m+12,o+0x70,12); }
+static void sl_play(const char*n,const float*at,float size,unsigned p,unsigned q){ plays++; CHECK(!strcmp(n,BUILDING_BLAST)&&isfinite(at[1])&&size>=.5f&&size<=10&&!p&&!q); }
+static void sl_place(BYTE*o,const float*m){ (void)o; memcpy(sl_last,m,64); }
+static void test_slice(void)
+{
+    static BYTE pl[0x1000],u[2][0x800],kid[2][0x200],mod[0x300],shot[0x400],scene[0x400]; static float pts[24]; static BYTE*all[2]={u[0],u[1]};
+    BYTE*oldp=GLOBAL(BYTE*,PLAYER),mode=GLOBAL(BYTE,FREE_MODE); int i,k,n,round; void(*dk)(BYTE*,const float*)=do_kill; void(*dr)(BYTE*,BYTE*)=do_remove; void(*pp)(BYTE*,const float*)=do_place_prop; void(*dc)(const float*,const float*,float)=do_crash; int(*db)(const float*,unsigned*,int)=do_buildings; void(*si)(BYTE*,BYTE*)=step_in,(*so)(BYTE*)=step_out; float d=1/60.f,*eye=(float*)(pl+0x194),*way=(float*)(pl+BEAM_WAY),*box=(float*)(u[0]+BOX);
+    do_kill=sl_kill; do_remove=sl_remove; do_height=fall_height; do_crash=fall_crash; do_buildings=fall_houses; do_play=sl_play; fall_house=0; GLOBAL(BYTE*,PLAYER)=pl; GLOBAL(BYTE,FREE_MODE)=1; breaking_until=0;
+    /* a boss: a shot takes 1, a megaton 3, one that misses nothing, and heat vision 1 each 0.4 s */
+    forget_enemies(); memset(u,0,sizeof u); for(k=0;k<3;k++){ box[k]=-10; box[3+k]=10; } hunters[0].ufo=u[0]; hunters[0].boss=1; hunters[0].lives=10; hunters[0].half=10; rogue.on=1;
+    memset(shot,0,sizeof shot); *(int*)(shot+SHOT_KIND)=0; ((float*)(shot+SHOT_HIT_AT))[0]=12; ((float*)(shot+SHOT_AT))[0]=500; shot_landed(shot); CHECK(hunters[0].lives==9); *(int*)(shot+SHOT_KIND)=1; shot_landed(shot); CHECK(hunters[0].lives==6);
+    ((float*)(shot+SHOT_HIT_AT))[0]=40; shot_landed(shot); CHECK(hunters[0].lives==6); rogue.on=0; ((float*)(shot+SHOT_HIT_AT))[0]=0; shot_landed(shot); CHECK(hunters[0].lives==6); rogue.on=1; hunters[0].boss=0; shot_landed(shot); CHECK(hunters[0].lives==6); hunters[0].boss=1;
+    eye[0]=-300; ((float*)(pl+BEAM_END))[0]=300; hunters[0].age=5; hunters[0].hit_at=0; burn_boss(pl,0); CHECK(hunters[0].lives==6); *(float*)(pl+BEAM_ON)=1; for(n=0;n<60;n++){ hunters[0].age+=d; burn_boss(pl,0); } CHECK(hunters[0].lives==3); ((float*)(pl+BEAM_END))[1]=300; hunters[0].age+=9; burn_boss(pl,0); CHECK(hunters[0].lives==3&&!sl_kills);
+    hit_boss(0,3); CHECK(sl_kills==1&&hunters[0].lives==1); *(int*)(u[0]+UFO_STATE_NOW)=UFO_DYING; hit_boss(0,3); CHECK(sl_kills==1); forget_enemies(); rogue.on=0;
+    /* cutting. An enemy of three objects: the first is crossed, one is above and one below */
+    step_in=sl_in; step_out=sl_out; do_place_prop=sl_place; do_read_matrix=sl_mat; do_cut_model=sl_c; do_whole_model=sl_w; hot_look=inside_look=scene;
+    for(i=0;i<8;i++) for(k=0;k<3;k++) pts[i*3+k]=i>>k&1?4:-4; *(float**)(mod+0x1c)=pts; *(unsigned*)(mod+0x20)=8;
+    { BYTE*s=inner; List op=lists_i[14],ou=lists_i[15]; int ot=GLOBAL(int,TYPE_UFO),otp=GLOBAL(int,TYPE_PIECE); GLOBAL(int,TYPE_UFO)=15; GLOBAL(int,TYPE_PIECE)=14; lists_i[14].items=sl_all; lists_i[15].items=all;
+    for(round=0;round<9;round++){ float from=-.04f,to=.04f; int cut;
+        memset(u,0,sizeof u); memset(kid,0,sizeof kid); memset(halves,0,sizeof halves); halves_going=0; memset(&slice,0,sizeof slice); sl_made=sl_whole=sl_cut=sl_removes=sl_kills=plays=fall_crashes=0; *(BYTE**)(pl+0x610)=s; pl[IN_SPACE]=0; cut_enemies=round!=1; rogue.on=round==2; lists_i[15].count=1; lists_i[14].count=0; want_spawn=0;
+        *(BYTE**)(u[0]+0x110)=*(BYTE**)(kid[0]+0x110)=*(BYTE**)(kid[1]+0x110)=mod; *(BYTE**)(u[0]+FIRST_CHILD)=kid[0]; *(BYTE**)(kid[0]+NEXT_CHILD)=kid[1];
+        { float h=300; ((float*)(u[0]+0x70))[1]=h; ((float*)(kid[0]+0x70))[1]=h+20; ((float*)(kid[1]+0x70))[1]=h-20; for(k=0;k<3;k++){ box[k]=k==1?h-24:-4; box[3+k]=k==1?h+24:4; } memcpy(u[0]+0x60,(float[3]){0,h,0},12); if(!*(int*)(u[0]+UFO_PLACE)) memcpy(u[0]+UFO_PLACE,(float[3]){0,h,0},12); eye[0]=0; eye[1]=round==6?h+23:h; eye[2]=-200; }
+        ((float*)(pl+BEAM_END))[0]=0; ((float*)(pl+BEAM_END))[1]=300; ((float*)(pl+BEAM_END))[2]=round==3?-150:100;
+        if(round==7) pl[IN_SPACE]=1;
+        for(n=0;n<60&&!sl_removes;n++){ float t=from+(to-from)*n/59; *(float*)(pl+BEAM_ON)=round==4?0:1; way[0]=round==5?0:t; way[1]=0; way[2]=1; if(round==5&&n==20) CHECK(slice_kill(u[0])&&!sl_kills); run_slice(pl,d); }
+        cut=sl_removes; CHECK(cut==(round==0||round==5||round==6||round==8)); CHECK(sl_steps==0&&!sl_kills); if(!cut){ CHECK(!sl_made&&!halves_going); continue; }
+        CHECK(halves_going&&halves[0].parts&&halves[1].parts&&strstr(message,"cut it in half")); if(round==0) CHECK(sl_cut==2&&sl_whole==2&&halves[0].parts==2&&halves[1].parts==2);
+        lists_i[15].count=0; lists_i[14].count=sl_made; cut_enemies=round!=5;      /* turned off while they fall */
+        if(round==8){ lists_i[14].count=0; run_slice(pl,d); CHECK(!halves[0].parts&&!halves[1].parts); run_slice(pl,d); CHECK(!halves_going&&!fall_crashes); continue; }
+        for(n=0;n<1500&&halves_going;n++) run_slice(pl,d); CHECK(!halves_going&&fall_crashes==2&&n>120&&n<600&&plays>2&&!halves[0].parts&&!halves[1].parts&&sl_steps==0&&isfinite(sl_last[13])); }
+    lists_i[14]=op; lists_i[15]=ou; GLOBAL(int,TYPE_UFO)=ot; GLOBAL(int,TYPE_PIECE)=otp; }
+    /* the glowing side lies in the plane */
+    { Heap shell={0},hot={0}; Corner c[3]; float up[3]={0,1,0}; unsigned t; memset(c,0,sizeof c); c[0].at[0]=-1; c[1].at[0]=1; c[2].at[1]=2; CHECK(put_side(&shell,c,up,1,1)&&shell.count>=3); CHECK(close_cut(&shell,1,up,1,1,4,&hot)&&hot.count>=6); for(t=0;t<hot.count;t++) CHECK(fabsf(hot.corner[t].at[1]-1)<1e-3f&&hot.corner[t].face[1]==-1); drop_heap(&shell); drop_heap(&hot); }
+    { float b[6]={-1,-1,-1,1,1,1},f0[3]={0,0,-10},w[3]={0,0,1},side[3]={1,0,0},in[3]={0}; CHECK(meets_box(f0,w,b,0)==9&&meets_box(f0,side,b,0)<0&&meets_box(in,w,b,0)==0); w[2]=-1; CHECK(meets_box(f0,w,b,0)<0); }
+    do_kill=dk; do_remove=dr; do_place_prop=pp; do_crash=dc; do_buildings=db; do_height=game_height; do_play=play_effect; step_in=si; step_out=so; do_read_matrix=game_box; do_cut_model=cut_model; do_whole_model=whole_model; hot_look=inside_look=NULL; halves_scene=NULL; memset(halves,0,sizeof halves); halves_going=0; memset(&slice,0,sizeof slice);
+    cut_enemies=0; rogue.on=0; plays=0; GLOBAL(BYTE*,PLAYER)=oldp; GLOBAL(BYTE,FREE_MODE)=mode; memset(&score,0,sizeof score); message[0]=0; message_until=0; forget_enemies();
+}
 static void test_enemies(void)
 {
     static BYTE pl[0x1000],u[4][0x800],ball[0x400],lists[0x800]; static BYTE*all[4]={u[0],u[1],u[2],u[3]}; int sp=speed,r0=reload[0],r1=reload[1],r2=reload[2],sh=shots,cp=cut_planets; BYTE*oldp=GLOBAL(BYTE*,PLAYER),*olde=GLOBAL(BYTE*,EARTH),*oldr=GLOBAL(BYTE*,RAY_LISTS),mode=GLOBAL(BYTE,FREE_MODE),vr=GLOBAL(BYTE*,GAME)[0x1880]; int oldt=GLOBAL(int,TYPE_UFO),i,n,k,wp=was_playing; List oi=lists_i[15]; void(*ss)(void*,const float*)=do_set_speed; DrawBeamFn db=do_draw_beam; float*at=(float*)(pl+0x194),*p,d=1/60.f;
@@ -733,7 +779,7 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
     run_chunks(1/60.f); CHECK(placed==2&&chunks.count==2); for(n=0;n<60*46;n++) run_chunks(1/60.f); CHECK(!chunks.count&&(obj[1][0x1c]&8)&&(obj[2][0x1c]&8)&&!(obj[0][0x1c]&8)&&!steps); n=placed; run_chunks(1/60.f); CHECK(placed==n);
     chunks.count=2; chunks.time=1; for(i=0;i<2;i++) chunks.chunk[i].object=obj[i+1]; lists_o[14].count=2; run_chunks(1/60.f); CHECK(!chunks.count);      /* the game dropped one */
     lists_o[14]=oldl; GLOBAL(int,TYPE_PIECE)=oldt; do_place=place_chunk; do_cool=cool_glow; lists_o[11]=oldpl; GLOBAL(int,TYPE_PLANET)=oldk; GLOBAL(BYTE*,PLAYER)=oldp; }
-  test_props(); test_map(); test_cut(); test_galaxy(); test_space(); test_fall(); test_enemies(); test_rogue(); test_lift();
+  test_props(); test_map(); test_cut(); test_galaxy(); test_space(); test_fall(); test_slice(); test_enemies(); test_rogue(); test_lift();
   /* changing the game's effects: every setting goes back exactly, curves and colours included */
   { static BYTE copy[3][0x200],copy2[10][64]; int k,p; get_part=fake_part; for(k=0;k<3;k++)for(p=0;p<0x200;p++)parts_mem[k][p]=(BYTE)(k*7+p*3); for(k=0;k<10;k++)for(p=0;p<64;p++)points_mem[k][p]=(BYTE)(k+p*5);
     p=0; for(k=1;k<3;k++){ static const int at[]={0x28,0x3c,0xd4,0x14c}; int q; for(q=0;q<4;q++){ *(BYTE**)(parts_mem[k]+at[q]+8)=points_mem[p++]; *(int*)(parts_mem[k]+at[q]+12)=1; } *(BYTE**)(parts_mem[k]+0x11c+16)=points_mem[p++]; *(int*)(parts_mem[k]+0x11c+20)=2; }
@@ -854,6 +900,7 @@ int main(int c,char**v){ int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_
   tap(DOWN); CHECK(strstr(shown,">  Multishot:  < 1 >  (normal)")); tap(LEFT); CHECK(shots==0); tap(RIGHT); CHECK(strstr(shown,">  Multishot:  < 2 >\n")); for(i=0;i<9;i++) tap(RIGHT); CHECK(strstr(shown,"Multishot:  < 9 >"));
   tap(DOWN); CHECK(strstr(shown,">  Multishot spread:  < 5 degrees >")); tap(RIGHT); CHECK(strstr(shown,"spread:  < 10 degrees >")); for(i=0;i<9;i++) tap(LEFT); CHECK(strstr(shown,"spread:  < 1 degree >")); shots=0; spread=3;
   tap(DOWN); CHECK(strstr(shown,">  Heat vision cuts planets in half:  < off >  (normal)")); tap(RIGHT); tap(RIGHT); CHECK(cut_planets==1&&strstr(shown,"in half:  < on >\n")); tap(LEFT); CHECK(!cut_planets);
+  tap(DOWN); CHECK(strstr(shown,">  Heat vision cuts enemies in half:  < off >  (normal)")); tap(RIGHT); CHECK(cut_enemies==1&&!cut_planets&&strstr(shown,"enemies in half:  < on >\n")); tap(LEFT); CHECK(!cut_enemies);
   tap(DOWN); tap(RIGHT); CHECK(strstr(shown,">  Enemy:  < ")&&strstr(shown,"(1/19)")); tap(LEFT); CHECK(strstr(shown,"(19/19)")); tap(DOWN); CHECK(row==ROW_SPEED); tap(UP); CHECK(row==ROW_ENEMY); { int s=speed; tap(0x40); tap(0x3D); CHECK(s==speed&&reload[0]==5); }
   puts(shown); tap(PAD0); message_until=0; frame(); CHECK(!shown[0]); CHECK(!hid[UP]&&!hid[LEFT]); { int s=speed,q=row; tap(RIGHT); tap(DOWN); CHECK(s==speed&&q==row); }
   tap(PAD8); CHECK(want_spawn==1); tap(PAD5); CHECK(want_spawn==5); tap(KEY_K); CHECK(want_clear==1); want_spawn=want_clear=0;

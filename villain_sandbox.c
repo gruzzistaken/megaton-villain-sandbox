@@ -178,13 +178,14 @@ enum { PAD0 = 0x52, PAD_DOT = 0x53, PAD7 = 0x47, PAD8 = 0x48, PAD9 = 0x49, PAD5 
        UP = 0xC8, DOWN = 0xD0, LEFT = 0xCB, RIGHT = 0xCD, ENTER = 0x1C, PAD_ENTER = 0x9C, BACKSPACE = 0x0E };
 static const BYTE own_keys[] = {PAD0, PAD_DOT, PAD7, PAD8, PAD9, PAD5, KEY_K, PAD1, PAD3};
 static const BYTE menu_keys[] = {UP, DOWN, LEFT, RIGHT};     /* the mod's only while its menu is open */
-enum { ROW_SPEED, ROW_RELOADS, ROW_SHOTS = ROW_RELOADS + COUNT(powers), ROW_SPREAD, ROW_CUT, ROW_ENEMY, ROWS };
+enum { ROW_SPEED, ROW_RELOADS, ROW_SHOTS = ROW_RELOADS + COUNT(powers), ROW_SPREAD, ROW_CUT, ROW_SLICE, ROW_ENEMY, ROWS };
 /* The simple blast, megaton and heat vision: how many at once, and the degrees between two of them. */
 static const int shot_counts[] = {1, 2, 3, 4, 5, 7, 9};
 static const float spreads[] = {1, 2, 3, 5, 10, 15, 20, 30};
 static int shots, spread = 3;
 static const int off_on[] = {0, 1};
 static int cut_planets;                 /* heat vision cuts planets and stars in half */
+static int cut_enemies;                 /* and enemies. Not in Roguelike */
 static int row;
 
 /* ----------------------------------------------------------------- cities */
@@ -2738,14 +2739,15 @@ static void add_to_model(BYTE **model, const Heap *heap, BYTE *look, BYTE *plane
 }
 
 /* The model's bounds, its shape for bumps, and its lists for the graphics card. */
-static void finish_model(BYTE **model)
+static void finish_shape(BYTE **model, int bumps)
 {
     BYTE **ready;
     ready = ((BYTE **(__thiscall *)(BYTE **))AT(0x856c10))(model);
-    ready = ((BYTE **(__thiscall *)(BYTE **, float, int))AT(0x856f40))(ready, 0.15f, 0);
+    if (bumps) ready = ((BYTE **(__thiscall *)(BYTE **, float, int))AT(0x856f40))(ready, 0.15f, 0);
     *(DWORD *)(*ready + 0x18) &= 0xfddfffff;
     ((void (__thiscall *)(BYTE *, BYTE *, int))AT(0x85e260))(*ready + 0x88, *ready + 0x1c, 0);
 }
+static void finish_model(BYTE **model) { finish_shape(model, 1); }
 /* Puts a finished model in the scene as an object of its own. */
 static BYTE *new_object(BYTE **model)
 {
@@ -6483,6 +6485,7 @@ static void (*do_break_line)(const float *) = game_break_line;
 #define THROUGH_FOR      0.6f           /* seconds after the last hole, or as long as a building is near */
 static int change_call(DWORD where, DWORD from, void *to);
 typedef struct { DWORD v[12]; } Touch;
+static int halves_going;               /* of enemies, below */
 typedef int (__cdecl *TouchFn)(Touch);
 static TouchFn real_touch[3];
 static int bumps, touches, turns;
@@ -6494,7 +6497,7 @@ static List *without_pieces(List *types)
     static void *kept[64];
     static List fewer;
     unsigned i, n = 0;
-    if (!(chunks_going() || (props.count && props.time < 60)) || !types || types->count > COUNT(kept)) return types;
+    if (!(chunks_going() || halves_going || (props.count && props.time < 60)) || !types || types->count > COUNT(kept)) return types;
     for (i = 0; i < types->count; i++) if ((int)(size_t)types->items[i] != GLOBAL(int, TYPE_PIECE)) kept[n++] = types->items[i];
     fewer.items = (void *)kept;
     fewer.count = n;
@@ -7168,6 +7171,7 @@ static void run_tough(int i)
     mega->log("enemy %p was hit on a red dot, %d to go", hunters[i].ufo, left);
 }
 
+static int slice_kill(BYTE *ufo);
 void *kill_go;
 __attribute__((naked)) void game_kills(void)
 {
@@ -7180,6 +7184,7 @@ static void __attribute__((thiscall, force_align_arg_pointer)) my_kill(BYTE *ufo
 {
     int i, k, n;
     BYTE *dots[16];
+    if (slice_kill(ufo)) return;
     for (i = 0; i < COUNT(hunters); i++) {
         if (hunters[i].ufo != ufo || hunters[i].lives <= 1 || is_dying(ufo)) continue;
         n = find_dots(ufo, dots, COUNT(dots), 0, 0);
@@ -7549,6 +7554,319 @@ static void __attribute__((thiscall, force_align_arg_pointer)) my_move_object(BY
     move_it(object, place, turn);
 }
 
+/* ---- enemies cut in half by heat vision. An enemy is a few objects that hang on each other, each with a model. The ones that are
+ * all on one side of the cut go to that half as they are, the others go through the plane, like a planet does, with a glowing side
+ * where they were cut. The game's own enemy is taken away, and the halves fall and blow up where they land. */
+#define HALF_PARTS       96
+#define SLICE_ENOUGH     0.8f           /* how far the ray has to go over it. 2 is from edge to edge */
+#define SLICE_LEAST      0.25f          /* and when it leaves it */
+#define SLICE_MOST       0.35f          /* this turn is enough for one that fills the view */
+#define SLICE_WAITS      0.35f          /* s, that a dead one waits for the ray to go over it, for the way of the cut */
+#define HALVES_PART      9.0f           /* m/s, from each other */
+#define HALVES_WAIT      0.35f          /* s, before they really fall */
+typedef struct { BYTE *object; float m[16]; } HalfPart;
+typedef struct { HalfPart part[HALF_PARTS]; int parts; float middle[3], move[3], speed[3], axis[3], spin, turn, half, seconds, fire; } EnemyHalf;
+static EnemyHalf halves[12];
+static BYTE *halves_scene, *hot_look, *inside_look;
+static struct { BYTE *ufo, *killed; float first[3], last[3], wide, waits; int letting; } slice;
+
+static void game_box(BYTE *object, float *m)
+{
+    if (*(int *)(object + 0x70) == -1) ((void (__thiscall *)(BYTE *))AT(0x80a030))(object);
+    memcpy(m, object + 0x70, 64);
+    m[3] = m[7] = m[11] = 0;
+    m[15] = 1;
+}
+static void (*do_read_matrix)(BYTE *, float *) = game_box;
+
+/* The glowing side: the edges that lie in the plane, each with the middle of them all. */
+static int close_cut(const Heap *shells, int count, const float *way, float off, float side, float size, Heap *to)
+{
+    Corner middle, c[3];
+    int s, k, j, round;
+    unsigned t, n = 0;
+    memset(&middle, 0, sizeof middle);
+    for (round = 0; round < 2; round++) {
+        for (s = 0; s < count; s++) for (t = 0; t + 2 < shells[s].count; t += 3) for (k = 0; k < 3; k++) {
+            const Corner *a = &shells[s].corner[t + k], *b = &shells[s].corner[t + (k + 1) % 3];
+            if (fabsf(dot(a->at, way) - off) > size * 1e-4f || fabsf(dot(b->at, way) - off) > size * 1e-4f) continue;
+            if (!round) { for (j = 0; j < 3; j++) middle.at[j] += (a->at[j] + b->at[j]) / 2; n++; continue; }
+            c[0] = middle; c[1] = *a; c[2] = *b;
+            for (j = 0; j < 3; j++) {
+                int i;
+                for (i = 0; i < 3; i++) c[j].face[i] = -side * way[i];
+                c[j].uv[0] = (c[j].at[0] + c[j].at[1]) / size;
+                c[j].uv[1] = (c[j].at[2] - c[j].at[1]) / size;
+                c[j].deep = j ? 0.5f : 1;
+                c[j].from = 0;
+            }
+            if (!put_triangle(to, &c[0], &c[1], &c[2]) || !put_triangle(to, &c[0], &c[2], &c[1])) return 0;
+        }
+        if (!n) return 1;
+        if (!round) for (j = 0; j < 3; j++) middle.at[j] /= n;
+    }
+    return 1;
+}
+
+/* One side of a model, as a new object. */
+static BYTE *cut_model(BYTE *like, const float *way, float off, float side, float size)
+{
+    BYTE *parts = *(BYTE **)(like + 0x294), *model = NULL, *object = NULL;
+    Heap shell[MAX_PARTS] = {{0}}, hot = {0};
+    Ball ball;
+    float middle[3];
+    int k, ok;
+    memset(&ball, 0, sizeof ball);
+    ball.at = *(float **)(like + 0x1c); ball.count = *(unsigned *)(like + 0x20); ball.uv = *(DWORD **)(like + 0x4c);
+    ball.index = *(unsigned **)(like + 0x7c); ball.corners = *(unsigned *)(like + 0x80);
+    if (*(unsigned *)(like + 0x2c) >= ball.count) ball.facing = *(DWORD **)(like + 0x28);
+    ball.parts = *(unsigned *)(like + 0x298);
+    if (!ball.index || !ball.corners || *(unsigned *)(like + 0x50) < ball.count || !parts || !ball.parts || ball.parts > MAX_PARTS) return NULL;
+    for (k = 0; k < (int)ball.parts; k++) ball.end[k] = *(unsigned *)(parts + k * 20 + 4) + *(unsigned *)(parts + k * 20 + 12);
+    ok = cut_shell(&ball, way, off, side, shell) && close_cut(shell, ball.parts, way, off, side, size, &hot);
+    if (ok) ((BYTE **(__thiscall *)(BYTE **, const char *))AT(0x464cc0))(&model, (const char *)AT(0xa5c66b));
+    light_above = 0;
+    for (k = 0; k < (int)ball.parts; k++) {
+        if (model) { weld(&shell[k]); add_to_model(&model, &shell[k], *(BYTE **)(parts + k * 20), like, 1, NULL); }
+        drop_heap(&shell[k]);
+    }
+    if (model && hot_look && inside_look) {
+        weld(&hot);
+        add_to_model(&model, &hot, inside_look, like, 0, full_light);
+        light_above = size * 0.002f;        /* the glow is light, so it needs something solid behind it */
+        add_to_model(&model, &hot, hot_look, like, 0, full_light);
+        light_above = 0;
+    }
+    drop_heap(&hot);
+    if (!model) return NULL;
+    if (model_size(model, middle)) { finish_shape(&model, 0); object = new_object(&model); }      /* its shape for bumps takes 50 ms, and a half needs none */
+    drop_model(&model);
+    return object;
+}
+static BYTE *whole_model(BYTE *like) { BYTE *model = like; return new_object(&model); }
+static BYTE *(*do_cut_model)(BYTE *, const float *, float, float, float) = cut_model;
+static BYTE *(*do_whole_model)(BYTE *) = whole_model;
+
+static void add_half_part(EnemyHalf *h, BYTE *object, const float *m)
+{
+    if (!object || h->parts >= HALF_PARTS) return;
+    h->part[h->parts].object = object;
+    memcpy(h->part[h->parts++].m, m, 64);
+}
+
+/* An object of the enemy, and what hangs on it. The plane: way, through a place. */
+static void cut_parts(BYTE *object, const float *way, const float *through, EnemyHalf *two, int deep)
+{
+    BYTE *child, *model = *(BYTE **)(object + 0x110);
+    int many = 0, i, k;
+    const float *at = model ? *(const float **)(model + 0x1c) : NULL;
+    unsigned count = at ? *(unsigned *)(model + 0x20) : 0, n;
+    if (count && !(object[0x1c] & 8)) {
+        float m[16], here[3], off = 0, low = 1e30f, high = -1e30f, length;
+        do_read_matrix(object, m);
+        for (i = 0; i < 3; i++) here[i] = dot(way, m + i * 4);
+        for (k = 0; k < 3; k++) off += way[k] * (through[k] - m[12 + k]);
+        length = sqrtf(dot(here, here));
+        if (length > 1e-6f) {
+            for (i = 0; i < 3; i++) here[i] /= length;
+            off /= length;
+            for (n = 0; n < count; n++) { float d = dot(at + n * 3, here) - off; low = fminf(low, d); high = fmaxf(high, d); }
+            if (low >= 0 || high <= 0) add_half_part(&two[low >= 0], do_whole_model(model), m);
+            else for (i = 0; i < 2; i++) add_half_part(&two[i], do_cut_model(model, here, off, i ? 1.0f : -1.0f, high - low), m);
+        }
+    }
+    for (child = *(BYTE **)(object + FIRST_CHILD); child && deep < 6 && many++ < 100; child = *(BYTE **)(child + NEXT_CHILD)) cut_parts(child, way, through, two, deep + 1);
+}
+
+static void drop_half(EnemyHalf *h, int there)
+{
+    static BYTE __attribute__((aligned(16))) step[0x1000];
+    int k;
+    if (there && h->parts) {
+        step_in(step, halves_scene);
+        for (k = 0; k < h->parts; k++) remove_piece(halves_scene, h->part[k].object);
+        step_out(step);
+    }
+    h->parts = 0;
+}
+
+static int cut_enemy(BYTE *player, BYTE *ufo, const float *way, const float *through)
+{
+    static BYTE __attribute__((aligned(16))) step[0x1000];
+    static BYTE *lava;
+    static EnemyHalf two[2];
+    BYTE *scene = *(BYTE **)(player + 0x610);
+    const float *box = box_of(ufo);
+    float middle[3], size[3], spin = chance(0.5f, 1.1f);
+    int i, k, n;
+    DWORD start = GetTickCount();
+    if (!scene) return 0;
+    if (halves_scene != scene) { for (i = 0; i < COUNT(halves); i++) halves[i].parts = 0; halves_scene = scene; }
+    memset(two, 0, sizeof two);
+    for (k = 0; k < 3; k++) { middle[k] = (box[k] + box[k + 3]) / 2; size[k] = box[k + 3] - box[k]; }
+    step_in(step, scene);
+    if (!hot_look && (hot_look = light_look("VillainEnemyCut", &lava, "Lava"))) colour_look(hot_look, 3, 0.9f, 0.2f, 1);
+    if (!inside_look && (inside_look = new_look("Constant", "VillainEnemyInside"))) colour_look(inside_look, 0.35f, 0.05f, 0.01f, 1);
+    cut_parts(ufo, way, through, two, 0);
+    if (!two[0].parts || !two[1].parts) {           /* it moved, and the ray went past it: then through its middle */
+        for (i = 0; i < 2; i++) { for (k = 0; k < two[i].parts; k++) remove_piece(scene, two[i].part[k].object); two[i].parts = 0; }
+        cut_parts(ufo, way, middle, two, 0);
+    }
+    step_out(step);
+    mega->log("enemy %p cut in half, %.0f x %.0f x %.0f m, %d and %d parts, in %lu ms", ufo, size[0], size[1], size[2], two[0].parts, two[1].parts, GetTickCount() - start);
+    if (!two[0].parts || !two[1].parts) { mega->log("that isn't two halves"); drop_half(&two[0], 1); drop_half(&two[1], 1); return 0; }
+    for (i = 0; i < 2; i++) {
+        EnemyHalf *h = &two[i];
+        float side = i ? 1.0f : -1.0f;
+        for (k = 0; k < 3; k++) {
+            h->middle[k] = middle[k] + way[k] * side * fabsf(dot(size, size)) / (sqrtf(dot(size, size)) + 0.01f) * 0.12f;
+            h->speed[k] = way[k] * side * HALVES_PART;
+        }
+        h->axis[0] = way[2] * side; h->axis[1] = 0; h->axis[2] = -way[0] * side;        /* they tip over, away from each other */
+        if (!make_unit(h->axis)) { h->axis[0] = 1; h->axis[2] = 0; }
+        h->spin = spin;
+        h->half = size[1] / 2;
+        for (n = 0; n < COUNT(halves) - 1 && halves[n].parts; n++) {}
+        drop_half(&halves[n], 1);
+        halves[n] = *h;
+    }
+    halves_going = 1;
+    for (i = 0; i < COUNT(hunters); i++) if (hunters[i].ufo == ufo) hunters[i].ufo = NULL;
+    do_play(BUILDING_BLAST, middle, fminf(fmaxf(size[1] / 40, 0.7f), 2.5f), 0, 0);      /* small, or it hides the halves */
+    do_remove(scene, ufo);
+    return 1;
+}
+
+static void run_halves(BYTE *player, float seconds)
+{
+    BYTE *scene = *(BYTE **)(player + 0x610);
+    List *pieces;
+    unsigned found[8], j;
+    int i, k, n, left = 0;
+    if (!halves_going || !(seconds > 0)) return;
+    pieces = scene ? objects(scene, TYPE_PIECE) : NULL;
+    for (i = 0; i < COUNT(halves); i++) {
+        EnemyHalf *h = &halves[i];
+        float __attribute__((aligned(16))) turn[16], matrix[16];
+        float at[4], inside[3], high, fast;
+        const char *end = NULL;
+        if (!h->parts) continue;
+        for (n = 0; n < h->parts; n++) {
+            for (j = 0; pieces && j < pieces->count && pieces->items[j] != h->part[n].object; j++) {}
+            if (!pieces || j == pieces->count) break;
+        }
+        if (scene != halves_scene || n < h->parts) { mega->log("a half is gone, he's somewhere else"); if (scene == halves_scene) drop_half(h, 1); h->parts = 0; continue; }
+        h->seconds += seconds;
+        h->speed[1] -= FALL_PULL * seconds * fminf(h->seconds / HALVES_WAIT, 1);
+        fast = sqrtf(dot(h->speed, h->speed));
+        if (fast > FALL_FASTEST) for (k = 0; k < 3; k++) h->speed[k] *= FALL_FASTEST / fast;
+        h->turn += h->spin * seconds;
+        for (k = 0; k < 3; k++) { h->move[k] += h->speed[k] * seconds; at[k] = h->middle[k] + h->move[k]; }
+        turn_matrix(h->axis, h->turn, turn);
+        around(turn, h->middle, h->move);
+        for (n = 0; n < h->parts; n++) { times(h->part[n].m, turn, matrix); do_place_prop(h->part[n].object, matrix); }
+        high = do_height(at) - h->half * 0.4f;
+        at[3] = 5;
+        if (!(high > 0)) end = "the ground";
+        else if (h->seconds > 0.6f && do_buildings(at, found, COUNT(found))) end = "a building";
+        else if (h->seconds > FALL_LASTS * 2) end = "nothing";
+        left++;
+        if (!end) {
+            if ((h->fire -= seconds) <= 0) {
+                h->fire = FALL_FIRE * 2.5f;
+                for (k = 0; k < 3; k++) inside[k] = at[k] + chance(-0.4f, 0.4f) * h->half;
+                do_play(BUILDING_BLAST, inside, fminf(fmaxf(h->half / 25, 0.5f), 2), 0, 0);
+            }
+            continue;
+        }
+        mega->log("half an enemy hits %s after %.1f s, at %.0f m/s", end, h->seconds, fminf(fast, FALL_FASTEST));
+        if (*end != 'n') {
+            for (k = 0; k < 3; k++) inside[k] = at[k] + (fast > 0 ? h->speed[k] / fast : 0) * 5;
+            at[3] = fminf(fmaxf(h->half * 0.8f + 8, 14), 45);
+            quiet++;
+            do_crash(at, inside, 0.7f);
+            quiet--;
+            do_play(BUILDING_BLAST, at, fminf(fmaxf(h->half / 5, 4), 10), 0, 0);
+        }
+        drop_half(h, 1);
+        left--;
+    }
+    if (!left) halves_going = 0;
+}
+
+/* Where a ray goes into a box, or -1. */
+static float meets_box(const float *from, const float *way, const float *box, float wider)
+{
+    float in = 0, out = 1e30f;
+    int k;
+    for (k = 0; k < 3; k++) {
+        float low = box[k] - wider - from[k], high = box[k + 3] + wider - from[k], a, b;
+        if (fabsf(way[k]) < 1e-6f) { if (low > 0 || high < 0) return -1; continue; }
+        a = low / way[k]; b = high / way[k];
+        in = fmaxf(in, fminf(a, b));
+        out = fminf(out, fmaxf(a, b));
+    }
+    return in <= out ? in : -1;
+}
+
+static int may_slice(BYTE *player) { return cut_enemies && !rogue.on && player && !player[IN_SPACE] && in_free_mode() && !doomed(); }
+
+static void do_slice(BYTE *player, BYTE *ufo)
+{
+    float way[3], up[3] = {chance(-1, 1), chance(0.3f, 1), chance(-1, 1)};
+    cross(way, slice.first, slice.last);
+    if (slice.wide < 0.04f || !make_unit(way)) { cross(way, slice.last, up); if (!make_unit(way)) { way[0] = way[2] = 0; way[1] = 1; } }     /* it hardly moved, so any way will do */
+    if (cut_enemy(player, ufo, way, (float *)(player + 0x194))) { say("You cut it in half"); earn(HIT_ENEMY); }
+    else if (slice.killed) { slice.letting = 1; do_kill(ufo, place_of(ufo)); slice.letting = 0; }
+    slice.ufo = slice.killed = NULL;
+}
+
+/* While the ray is on an enemy, it isn't killed but cut. That's done in the next frame, not in the middle of the game's own work. */
+static int slice_kill(BYTE *ufo)
+{
+    BYTE *player = GLOBAL(BYTE *, PLAYER);
+    if (slice.letting || !may_slice(player) || !(*(float *)(player + BEAM_ON) > 0) || slice.ufo != ufo) return 0;
+    slice.killed = ufo;
+    return 1;
+}
+
+static void run_slice(BYTE *player, float seconds)
+{
+    const float *eye = (float *)(player + 0x194);
+    float way[3], best = 1e30f, most;
+    BYTE *hit = NULL;
+    List *list;
+    unsigned i;
+    run_halves(player, seconds);
+    if (!may_slice(player) || !(seconds > 0) || !(list = enemies_here(player))) { slice.ufo = slice.killed = NULL; return; }
+    if (slice.ufo && !is_listed(list, slice.ufo)) slice.ufo = slice.killed = NULL;
+    if (*(float *)(player + BEAM_ON) > 0) {
+        memcpy(way, player + BEAM_WAY, sizeof way);
+        if (!make_unit(way)) return;
+        most = apart(eye, (float *)(player + BEAM_END));
+        for (i = 0; i < list->count; i++) {
+            const float *box = box_of(list->items[i]);
+            float far_ = meets_box(eye, way, box, 1);
+            if (far_ < 0 || far_ >= best || far_ > most + apart(box, box + 3) / 2 || *(int *)(list->items[i] + UFO_STATE_NOW) == UFO_DYING + 1) continue;
+            best = far_;
+            hit = list->items[i];
+        }
+    }
+    if (slice.killed) slice.waits += seconds;
+    if (slice.ufo && (hit != slice.ufo || slice.waits > SLICE_WAITS)) {
+        if (slice.killed || slice.wide >= SLICE_LEAST) { do_slice(player, slice.ufo); return; }
+        slice.ufo = NULL;
+    }
+    if (!hit) return;
+    if (!slice.ufo) { slice.ufo = hit; slice.wide = slice.waits = 0; memcpy(slice.first, way, sizeof way); }
+    memcpy(slice.last, way, sizeof way);
+    {
+        const float *box = box_of(hit);
+        slice.wide = acosf(fminf(dot(slice.first, way), 1)) / fminf(atan2f(apart(box, box + 3) / 2 * 0.6f, apart(eye, place_of(hit))), SLICE_MOST);
+    }
+    if (slice.wide >= SLICE_ENOUGH) do_slice(player, hit);
+}
+
 /* A boss comes first, then a kind that's new in this wave, then anything. */
 static int pick_kind(const int *here)
 {
@@ -7902,6 +8220,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     run_smoke((float *)(player + 0x194), seconds);
     lap(T_SMOKE);
     run_enemies(player, seconds);
+    run_slice(player, seconds);
     run_wall(player, seconds);
     watch_game(player, before);
     run_photo(player);          /* last: until here, seconds goes with the old speed */
@@ -7923,6 +8242,7 @@ static const Setting settings[] = {
     {"multishot", NULL, shot_counts, COUNT(shot_counts), &shots},
     {"multishot_spread", spreads, NULL, COUNT(spreads), &spread},
     {"heat_vision_cuts_planets", NULL, off_on, COUNT(off_on), &cut_planets},
+    {"heat_vision_cuts_enemies", NULL, off_on, COUNT(off_on), &cut_enemies},
 };
 static float setting_value(const Setting *s, int i) { return s->whole ? s->whole[i] : s->from[i]; }
 
@@ -8313,6 +8633,7 @@ static void draw(int playing)
         ADD("%sMultishot:  < %d >%s\n", ARROW(ROW_SHOTS), shot_counts[shots], shots ? "" : "  (normal)");
         ADD("%sMultishot spread:  < %g degree%s >\n", ARROW(ROW_SPREAD), spreads[spread], spreads[spread] == 1 ? "" : "s");
         ADD("%sHeat vision cuts planets in half:  < %s >%s\n", ARROW(ROW_CUT), cut_planets ? "on" : "off", cut_planets ? "" : "  (normal)");
+        ADD("%sHeat vision cuts enemies in half:  < %s >%s\n", ARROW(ROW_SLICE), cut_enemies ? "on" : "off", cut_enemies ? "" : "  (normal)");
         ADD("%sEnemy:  < %s >  (%d/%d)\n\n", ARROW(ROW_ENEMY), enemies[enemy].name, enemy + 1, COUNT(enemies));
 #undef ARROW
         ADD("Up / Down: select     Left / Right: change\n");
@@ -8442,6 +8763,9 @@ static int menu_arrows(void)
     } else if (row == ROW_CUT) {
         cut_planets = step(cut_planets, by, COUNT(off_on));
         mega->log("heat vision cuts planets: %s", cut_planets ? "on" : "off");
+    } else if (row == ROW_SLICE) {
+        cut_enemies = step(cut_enemies, by, COUNT(off_on));
+        mega->log("heat vision cuts enemies: %s", cut_enemies ? "on" : "off");
     } else {
         int i = row - ROW_RELOADS;
         reload[i] = step(reload[i], by, COUNT(reloads));
