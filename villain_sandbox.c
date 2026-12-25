@@ -374,7 +374,7 @@ static const struct { const char *name, *about, *step[SHOP_STEPS]; int cost[SHOP
     {"Kills hit the next enemy", "The closest enemy within this distance takes a hit too", {"no", "300 m", "600 m", "1 km"}, {0, 1200, 3500, 9000}, {0, 300, 600, 1000}},
     {"Point multiplier", "More points for everything you destroy", {"x1", "x1.25", "x1.5", "x2"}, {0, 600, 2000, 6000}, {100, 125, 150, 200}},
     {"Second chance", "Saves you once with half your health, instead of ending the run", {"no", "one"}, {0, 1500}, {0, 1}},
-    {"Curving blasts", "Your basic blasts curve towards the nearest enemy", {"no", "a little", "more", "a lot"}, {0, 500, 1500, 4000}, {0, 40, 80, 160}},     /* degrees a second */
+    {"Curving blasts", "Your basic blasts curve towards the nearest enemy", {"0%", "25%", "50%", "100%"}, {0, 500, 1500, 4000}, {0, 40, 80, 160}},     /* degrees a second */
     {"Poison blasts", "Enemies your basic blast flies past keep taking hits", {"no", "30 m", "60 m", "100 m"}, {0, 800, 2500, 6000}, {0, 30, 60, 100}},
     {"Blast speed", "Your basic blasts fly faster and further", {"x1", "x1.5", "x2", "x3"}, {0, 400, 1200, 3000}, {100, 150, 200, 300}},
     {"Shield", "Blocks one hit completely, then needs this long to come back", {"no", "30 s", "20 s", "10 s"}, {0, 700, 2000, 5000}, {0, 30, 20, 10}},
