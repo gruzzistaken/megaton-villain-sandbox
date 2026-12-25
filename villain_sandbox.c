@@ -7569,6 +7569,7 @@ static void __attribute__((thiscall, force_align_arg_pointer)) my_move_object(BY
 #define HULL_DEEP        0.08f          /* of its size, how far the inside lies behind that */
 #define HULL_DECKS       11             /* rooms along its longest side */
 #define HULL_HOT         0.05f          /* like HULL_THICK, how far the edge glows */
+#define HALVES_HUGE      100.0f         /* m from its middle. Where a bigger one lands, the game would cut the half itself into pieces, for up to 27 s */
 #define HALVES_WAIT      0.35f          /* s, before they really fall */
 typedef struct { BYTE *object; float m[16]; } HalfPart;
 typedef struct { HalfPart part[HALF_PARTS]; int parts; float middle[3], move[3], speed[3], axis[3], spin, turn, half, seconds, fire; } EnemyHalf;
@@ -7870,7 +7871,10 @@ static void run_halves(BYTE *player, float seconds)
             for (k = 0; k < 3; k++) inside[k] = at[k] + (fast > 0 ? h->speed[k] / fast : 0) * 5;
             at[3] = fminf(fmaxf(h->half * 0.8f + 8, 14), 45);
             quiet++;
-            do_crash(at, inside, 0.7f);
+            DWORD took = GetTickCount();
+            do_crash(at, h->half < HALVES_HUGE ? inside : NULL, 0.7f);
+            took = GetTickCount() - took;
+            if (took > 100) mega->log("that landing took %lu ms", took);
             quiet--;
             do_play(BUILDING_BLAST, at, fminf(fmaxf(h->half / 5, 4), 10), 0, 0);
         }
