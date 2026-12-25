@@ -7405,20 +7405,18 @@ static void paint_bar(unsigned *out, float full)
     }
 }
 
-/* ---- the shop, and the big words at the start of a wave. Windows draws them twice as big as they get, which makes the edges
- * smooth. */
-#define SHOP_W           1000
-#define SHOP_H           700
-#define SHOP_SIZE        0.76f          /* of the screen's height */
-#define CARDS            3              /* in a row */
-#define NEXT_WAVE        SHOP           /* the button below the cards */
-#define PURPLE           RGB(115, 0, 217)
-#define WHITE            RGB(255, 255, 255)
-#define DARK             RGB(16, 10, 26)
-#define CARD             RGB(38, 26, 60)
-#define GRAY             RGB(150, 140, 170)
+/* ---- the shop, and the big words at the start of a wave: only letters, so you still see the game. Windows draws them twice as
+ * big as they get, which makes the edges smooth. */
+#define SHOP_W           820
+#define SHOP_H           560
+#define SHOP_SIZE        0.62f          /* of the screen's height */
+#define NEXT_WAVE        SHOP           /* the line below the others */
+#define WHITE            0xffffff
+#define PURPLE           0xb478ff       /* the line you're on */
+#define GRAY             0xa0a0a0       /* too expensive */
 static HDC ink;
 static unsigned *inked, shop_pixels[SHOP_W * SHOP_H];
+static int row_colors[SHOP_H];         /* the letters are drawn white, and each row of the picture has its own color */
 static int start_ink(void)
 {
     BITMAPINFO info = {{sizeof info.bmiHeader, SHOP_W * 2, -SHOP_H * 2, 1, 32, BI_RGB, 0, 0, 0, 0, 0}, {{0}}};
@@ -7431,188 +7429,79 @@ static int start_ink(void)
     SetBkMode(ink, TRANSPARENT);
     return 1;
 }
-static void box(int x, int y, int w, int h, COLORREF color)
+static void clear_ink(void)
 {
-    const RECT all = {x * 2, y * 2, (x + w) * 2, (y + h) * 2};
-    HBRUSH brush = CreateSolidBrush(color);
-    FillRect(ink, &all, brush);
-    DeleteObject(brush);
+    GdiFlush();
+    memset(inked, 0, SHOP_W * SHOP_H * 16);
 }
-/* White at the top, and all purple from halfway down, like the health bar. */
-static void purple_box(int x, int y, int w, int h)
-{
-    int i;
-    for (i = 0; i < h; i++) {
-        float down = fminf(i / (float)(h - 1) * 2, 1);
-        box(x, y + i, w, 1, RGB((int)(255 - 140 * down), (int)(255 - 255 * down), (int)(255 - 38 * down)));
-    }
-}
-static void words(const char *text, int x, int y, int high, COLORREF color, UINT where)
+static void words(const char *text, int x, int y, int high, int color, UINT where)
 {
     WCHAR wide[128];
     HFONT font = CreateFontA(-high * 2, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Arial");
     HGDIOBJ was = SelectObject(ink, font);
-    int n = MultiByteToWideChar(CP_UTF8, 0, text, -1, wide, COUNT(wide));
-    SetTextColor(ink, color);
+    int k, n = MultiByteToWideChar(CP_UTF8, 0, text, -1, wide, COUNT(wide));
+    for (k = y; k < y + high + 6 && k < SHOP_H; k++) row_colors[k] = color;
+    SetTextColor(ink, RGB(255, 255, 255));
     SetTextAlign(ink, where | TA_TOP);
     if (n > 1) TextOutW(ink, x * 2, y * 2, wide, n - 1);
     DeleteObject(SelectObject(ink, was));
 }
 
-static void shape(const float (*at)[2], int n, float x, float y, float r)      /* corners from -1 to 1 */
-{
-    POINT to[40];
-    int i;
-    for (i = 0; i < n; i++) { to[i].x = (int)((x + at[i][0] * r) * 2); to[i].y = (int)((y + at[i][1] * r) * 2); }
-    Polygon(ink, to, n);
-}
-static void line_to(float x, float y, float r, float ax, float ay, float bx, float by)
-{
-    MoveToEx(ink, (int)((x + ax * r) * 2), (int)((y + ay * r) * 2), NULL);
-    LineTo(ink, (int)((x + bx * r) * 2), (int)((y + by * r) * 2));
-}
-static void round_at(float x, float y, float r, float ax, float ay, float w, float h)
-{
-    Ellipse(ink, (int)((x + (ax - w) * r) * 2), (int)((y + (ay - h) * r) * 2), (int)((x + (ax + w) * r) * 2), (int)((y + (ay + h) * r) * 2));
-}
-/* A picture for each thing you can buy. */
-static void icon(int what, float x, float y, float r, COLORREF color, COLORREF behind)
-{
-    static const float bolt[][2] = {{0.25f, -1}, {-0.6f, 0.15f}, {-0.05f, 0.15f}, {-0.25f, 1}, {0.6f, -0.2f}, {0.05f, -0.2f}};
-    static const float cross_[][2] = {{-0.3f, -0.9f}, {0.3f, -0.9f}, {0.3f, -0.3f}, {0.9f, -0.3f}, {0.9f, 0.3f}, {0.3f, 0.3f}, {0.3f, 0.9f}, {-0.3f, 0.9f}, {-0.3f, 0.3f}, {-0.9f, 0.3f}, {-0.9f, -0.3f}, {-0.3f, -0.3f}};
-    static const float house[][2] = {{-0.45f, -0.95f}, {0.45f, -0.95f}, {0.45f, 0.95f}, {-0.45f, 0.95f}};
-    static const float arrow[][2] = {{-1, -0.13f}, {0.45f, -0.13f}, {0.45f, -0.45f}, {1, 0}, {0.45f, 0.45f}, {0.45f, 0.13f}, {-1, 0.13f}};
-    static const float upper[][2] = {{-0.95f, 0.35f}, {0.75f, -0.75f}, {0.85f, -0.6f}, {-0.85f, 0.5f}};
-    HPEN pen = CreatePen(PS_SOLID, 1, color), thick = CreatePen(PS_SOLID, (int)(r * 0.28f), color), gap = CreatePen(PS_SOLID, (int)(r * 0.2f), behind);
-    HBRUSH full = CreateSolidBrush(color), hole = CreateSolidBrush(behind);
-    HGDIOBJ old_pen = SelectObject(ink, pen), old_brush = SelectObject(ink, full);
-    int i;
-    switch (what) {
-    case BUY_CHARGE: shape(bolt, COUNT(bolt), x, y, r); break;
-    case BUY_MEGATON: {                     /* a blast */
-        float star[32][2];
-        for (i = 0; i < 24; i++) { float a = i * 0.2617994f, l = i & 1 ? 0.55f : i % 4 ? 0.8f : 1; star[i][0] = sinf(a) * l; star[i][1] = -cosf(a) * l; }
-        shape((const float (*)[2])star, 24, x, y, r);
-        SelectObject(ink, hole); SelectObject(ink, gap);
-        round_at(x, y, r, 0, 0, 0.22f, 0.22f);
-        break;
-    }
-    case BUY_HEAT:                          /* an eye with two rays */
-        round_at(x, y, r, 0, -0.3f, 0.95f, 0.5f);
-        SelectObject(ink, hole); round_at(x, y, r, 0, -0.3f, 0.36f, 0.36f);
-        SelectObject(ink, full); round_at(x, y, r, 0, -0.3f, 0.17f, 0.17f);
-        SelectObject(ink, thick); line_to(x, y, r, -0.35f, 0.4f, -0.6f, 0.95f); line_to(x, y, r, 0.35f, 0.4f, 0.6f, 0.95f);
-        break;
-    case BUY_PARALYZE:                      /* frozen */
-        SelectObject(ink, thick);
-        for (i = 0; i < 6; i++) {
-            float a = i * 1.0471976f, u = sinf(a), v = -cosf(a);
-            line_to(x, y, r, 0, 0, u * 0.92f, v * 0.92f);
-            line_to(x, y, r, u * 0.55f, v * 0.55f, u * 0.75f + v * 0.25f, v * 0.75f - u * 0.25f);
-            line_to(x, y, r, u * 0.55f, v * 0.55f, u * 0.75f - v * 0.25f, v * 0.75f + u * 0.25f);
-        }
-        break;
-    case BUY_SHOTS:
-        for (i = -1; i < 2; i++) {
-            round_at(x, y, r, i * 0.68f, i ? -0.1f : -0.45f, 0.27f, 0.27f);
-            SelectObject(ink, thick); line_to(x, y, r, i * 0.62f, i ? 0.35f : 0, i * 0.35f, 0.9f); SelectObject(ink, pen);
-        }
-        break;
-    case BUY_HEALTH: shape(cross_, COUNT(cross_), x, y, r); break;
-    case BUY_SMASH:
-        shape(house, COUNT(house), x, y, r);
-        SelectObject(ink, hole); SelectObject(ink, gap);
-        for (i = 0; i < 6; i++) round_at(x, y, r, i & 1 ? 0.2f : -0.2f, (i / 2 == 0 ? -0.7f : i / 2 == 1 ? 0.6f : 0.82f), 0.05f, 0.04f);
-        shape(arrow, COUNT(arrow), x, y, r);
-        SelectObject(ink, full); SelectObject(ink, pen);
-        shape(arrow, COUNT(arrow), x, y, r * 0.94f);
-        break;
-    case BUY_CUT:
-        round_at(x, y, r, 0, 0, 0.9f, 0.9f);
-        SelectObject(ink, hole); SelectObject(ink, gap);
-        shape(upper, COUNT(upper), x, y, r * 1.15f);
-        break;
-    case BUY_BREAKER:                       /* a planet with a ring, in pieces */
-        round_at(x, y, r, 0, 0, 0.68f, 0.68f);
-        SelectObject(ink, gap);
-        line_to(x, y, r, -0.1f, -0.75f, 0.12f, -0.2f); line_to(x, y, r, 0.12f, -0.2f, -0.18f, 0.1f); line_to(x, y, r, -0.18f, 0.1f, 0.1f, 0.75f);
-        line_to(x, y, r, 0.12f, -0.2f, 0.75f, -0.35f); line_to(x, y, r, -0.18f, 0.1f, -0.75f, 0.05f);
-        SelectObject(ink, thick); line_to(x, y, r, -1, 0.5f, -0.72f, 0.36f); line_to(x, y, r, 0.72f, -0.36f, 1, -0.5f);
-        break;
-    }
-    SelectObject(ink, old_pen); SelectObject(ink, old_brush);
-    DeleteObject(pen); DeleteObject(thick); DeleteObject(gap); DeleteObject(full); DeleteObject(hole);
-}
-
+/* Nothing behind the letters, only a black edge around them. */
 static void finish_ink(int w, int h)
 {
-    int x, y, k;
+    static BYTE letter[SHOP_W * SHOP_H], edge[SHOP_W * SHOP_H];
+    int x, y, i, j;
     GdiFlush();
+    memset(edge, 0, sizeof edge);
     for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
         const unsigned *four = inked + y * 2 * SHOP_W * 2 + x * 2;
-        unsigned out = 0xff000000;
-        for (k = 0; k < 24; k += 8) out |= (((four[0] >> k & 255) + (four[1] >> k & 255) + (four[SHOP_W * 2] >> k & 255) + (four[SHOP_W * 2 + 1] >> k & 255) + 2) / 4) << k;
-        shop_pixels[y * w + x] = out;
+        BYTE v = ((four[0] & 255) + (four[1] & 255) + (four[SHOP_W * 2] & 255) + (four[SHOP_W * 2 + 1] & 255) + 2) / 4;
+        letter[y * w + x] = v;
+        if (!v || x < 2 || y < 2 || x >= w - 2 || y >= h - 2) continue;
+        for (j = -2; j <= 2; j++) for (i = -2; i <= 2; i++) if (i * i + j * j < 7 && edge[(y + j) * w + x + i] < v) edge[(y + j) * w + x + i] = v;
     }
-}
-
-static void frame_box(int x, int y, int w, int h, int thick, COLORREF color)
-{
-    box(x, y, w, thick, color); box(x, y + h - thick, w, thick, color);
-    box(x, y, thick, h, color); box(x + w - thick, y, thick, h, color);
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+        float p[4] = {0}, v = letter[y * w + x] / 255.0f;
+        int c = row_colors[y];
+        if (edge[y * w + x]) {
+            dab(p, 0, 0, 0, edge[y * w + x] / 255.0f);
+            dab(p, (c >> 16 & 255) / 255.0f, (c >> 8 & 255) / 255.0f, (c & 255) / 255.0f, v);
+        }
+        shop_pixels[y * w + x] = pixel_of(p);
+    }
 }
 
 static void paint_shop(const char *told)
 {
     char text[160];
-    int i, k, n;
-    box(0, 0, SHOP_W, SHOP_H, DARK);
-    purple_box(0, 0, SHOP_W, 84);
-    words("SHOP", 32, 21, 48, WHITE, TA_LEFT);
+    int i;
+    clear_ink();
+    words("SHOP", 10, 4, 40, WHITE, TA_LEFT);
     snprintf(text, sizeof text, "%d points", score.points);
-    words(text, SHOP_W - 32, 25, 40, WHITE, TA_RIGHT);
-    snprintf(text, sizeof text, "Wave %d done: +%d points", waves.number, waves.bonus);
-    words(text, 32, 97, 20, WHITE, TA_LEFT);
-    for (n = 0, text[0] = 0, i = 0; i < HIT_KINDS && n < (int)sizeof text - 40; i++) if (score.count[i])
-        n += snprintf(text + n, sizeof text - n, "%s%d %s", n ? ",  " : "", score.count[i], score.count[i] == 1 ? destroyed[i].one : destroyed[i].many);
-    words(text, SHOP_W - 32, 99, 17, GRAY, TA_RIGHT);
+    words(text, SHOP_W - 10, 4, 40, WHITE, TA_RIGHT);
     for (i = 0; i < SHOP; i++) {
-        const int w = 304, h = 142, x = 32 + i % CARDS * (w + 12), y = 132 + i / CARDS * (h + 12), on = i == rogue.row, costs = price(i), can = costs && score.points >= costs;
-        const COLORREF back = on ? RGB(84, 20, 150) : CARD;
-        box(x, y, w, h, back);
-        frame_box(x, y, w, h, on ? 4 : 2, on ? WHITE : RGB(74, 52, 112));
-        icon(i, x + 46, y + 56, 30, WHITE, back);
-        words(shop[i].name, x + 90, y + 14, strlen(shop[i].name) > 22 ? 15 : 17, WHITE, TA_LEFT);
-        if (costs) snprintf(text, sizeof text, "%s  \xe2\x86\x92  %s", shop[i].step[rogue.level[i]], shop[i].step[rogue.level[i] + 1]);
+        int y = 66 + i * 42, costs = price(i), color = i == rogue.row ? PURPLE : costs && score.points >= costs ? WHITE : GRAY;
+        words(shop[i].name, 10, y, 26, color, TA_LEFT);
+        if (costs) snprintf(text, sizeof text, "%s \xe2\x86\x92 %s", shop[i].step[rogue.level[i]], shop[i].step[rogue.level[i] + 1]);
         else snprintf(text, sizeof text, "%s", shop[i].step[rogue.level[i]]);
-        words(text, x + 90, y + 44, 22, on ? WHITE : RGB(205, 170, 255), TA_LEFT);
-        for (n = 1; n < SHOP_STEPS && shop[i].cost[n]; n++) {}
-        for (k = 1; k < n; k++) box(x + 92 + (k - 1) * 26, y + 80, 20, 8, k <= rogue.level[i] ? WHITE : RGB(80, 62, 110));    /* how many of them you have */
-        if (can) purple_box(x + 12, y + h - 40, w - 24, 28);
-        else box(x + 12, y + h - 40, w - 24, 28, RGB(26, 18, 40));
-        if (costs) snprintf(text, sizeof text, "%d points", costs);
-        words(costs ? text : "You have the best one", x + w / 2, y + h - 36, 18, can ? WHITE : GRAY, TA_CENTER);
+        words(text, 420, y, 26, color, TA_LEFT);
+        snprintf(text, sizeof text, "%d", costs);
+        words(costs ? text : "max", SHOP_W - 10, y, 26, color, TA_RIGHT);
     }
-    i = rogue.row == NEXT_WAVE;
-    if (i) purple_box(32, 598, SHOP_W - 64, 54);
-    else box(32, 598, SHOP_W - 64, 54, CARD);
-    frame_box(32, 598, SHOP_W - 64, 54, i ? 4 : 2, i ? WHITE : RGB(74, 52, 112));
-    snprintf(text, sizeof text, "START WAVE %d", waves.number + 1);
-    words(text, SHOP_W / 2, 609, 28, WHITE, TA_CENTER);
-    words(*told ? told : vr_seen ? "Sticks: choose     Trigger: buy     Both sticks in: next wave" : "Arrow keys: choose     Enter: buy     Keypad 0: next wave", SHOP_W / 2, 664, 20, *told ? WHITE : GRAY, TA_CENTER);
-    frame_box(0, 0, SHOP_W, SHOP_H, 4, PURPLE);
+    snprintf(text, sizeof text, "Start wave %d", waves.number + 1);
+    words(text, 10, 66 + SHOP * 42 + 14, 30, rogue.row == NEXT_WAVE ? PURPLE : WHITE, TA_LEFT);
+    words(*told ? told : vr_seen ? "Stick: choose     Trigger: buy     Both sticks in: next wave" : "Up / Down: choose     Enter: buy     Keypad 0: next wave", 10, SHOP_H - 38, 20, WHITE, TA_LEFT);
     finish_ink(SHOP_W, SHOP_H);
 }
 
-#define BANNER_W         700
-#define BANNER_H         150
+#define BANNER_W         800
+#define BANNER_H         130
 static void paint_banner(void)
 {
-    box(0, 0, BANNER_W, BANNER_H, DARK);
-    purple_box(0, 0, BANNER_W, 100);
-    frame_box(0, 0, BANNER_W, BANNER_H, 4, WHITE);
-    words(banner.big, BANNER_W / 2, 18, 64, WHITE, TA_CENTER);
-    words(banner.small, BANNER_W / 2, 108, 24, WHITE, TA_CENTER);
+    clear_ink();
+    words(banner.big, BANNER_W / 2, 4, 72, WHITE, TA_CENTER);
+    words(banner.small, BANNER_W / 2, 92, 26, WHITE, TA_CENTER);
     finish_ink(BANNER_W, BANNER_H);
 }
 
@@ -7702,7 +7591,7 @@ static void draw(int playing)
                 if (costs) ADD("%s%s:  %s   next: %s for %d%s\n", mark, shop[i].name, shop[i].step[rogue.level[i]], shop[i].step[rogue.level[i] + 1], costs, score.points >= costs ? "  (you can buy it)" : "");
                 else ADD("%s%s:  %s   (the best)\n", mark, shop[i].name, shop[i].step[rogue.level[i]]);
             }
-            ADD("\nArrow keys: select     Enter: buy     Keypad 0: next wave\n");
+            ADD("\nUp / Down: select     Enter: buy     Keypad 0: next wave\n");
             if (vr_seen) ADD("VR: sticks to select, trigger to buy, both sticks in: next wave\n");
         } else
         ADD("VILLAIN SANDBOX\nKeypad 0: open or close this menu\nKeypad . : go to a city, planet, moon or galaxy\n\n");
@@ -7822,14 +7711,7 @@ static int menu_arrows(void)
 {
     int down = repeats(DOWN), up = repeats(UP), right = repeats(RIGHT), left = repeats(LEFT), by = right - left;
     if (rogue.on) {
-        if (rogue.row == NEXT_WAVE) {
-            if (up) rogue.row = SHOP - 2;
-            else if (down) rogue.row = 1;
-        } else {
-            int column = rogue.row % CARDS, line = rogue.row / CARDS + down - up;
-            column = (column + by + CARDS) % CARDS;
-            rogue.row = line < 0 || line * CARDS >= SHOP ? NEXT_WAVE : line * CARDS + column;
-        }
+        rogue.row = (rogue.row + down - up + SHOP + 1) % (SHOP + 1);
         if (pressed(ENTER) || mega->key_pressed(PAD_ENTER)) {
             if (rogue.row == NEXT_WAVE) next_wave();
             else buy(rogue.row);
