@@ -946,6 +946,10 @@ static void do_jobs(void)
 }
 
 #define EARTH            0xa8b7fc       /* the Earth, or NULL */
+#define ABOVE_GROUND     0xc98          /* CPlayer: metres */
+#define ABOVE_SEA        0xca4
+#define UNDER_WATER      0xcf4          /* CPlayer: set below -1.5 m on Earth */
+static DWORD sea_logged;
 #define NEAR_PLANET      0x614          /* CPlayer: the planet it's at */
 /* The planet's name, as the game's own files have it. */
 static const char *planet_name(BYTE *planet)
@@ -4999,6 +5003,13 @@ static void watch_game(BYTE *player, float before)
         int depth = 0, shown = 0;
         next = now + 5000;
         mega->log("player at %.0f %.0f %.0f", at[0], at[1], at[2]);
+        if (*(BYTE **)(player + NEAR_PLANET) && (*(BYTE *)(player + UNDER_WATER) || now - sea_logged > 30000)) {
+            BYTE *ball = *(BYTE **)(player + NEAR_PLANET);
+            float *middle = (float *)(ball + (*(int *)(ball + 0xe0) ? 0xa0 : 0x60));
+            sea_logged = now;
+            mega->log("  %.0f m above the sea, %.0f above the ground, under water: %d, %s at %.0f %.0f %.0f, radius %.3f x %.3f", *(float *)(player + ABOVE_SEA), *(float *)(player + ABOVE_GROUND),
+                *(BYTE *)(player + UNDER_WATER), planet_name(ball), middle[0], middle[1], middle[2], *(float *)(ball + 0x1d8), *(float *)(ball + 0x1dc));
+        }
         for (scene = first_scene(); scene && depth < 16; scene = inner_scene(scene), depth++) {
             List *list = objects(scene, TYPE_UFO);
             unsigned i;
