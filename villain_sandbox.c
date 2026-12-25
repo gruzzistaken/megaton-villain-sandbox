@@ -7037,7 +7037,7 @@ static int repeats(int key)
 #define STARS_W          (STAR_ROOM * 5 + 16)
 #define STARS_H          68
 #define BAR_W            400
-#define BAR_H            60
+#define BAR_H            36
 #define HUD_SCALE        (1 / 1300.0f)  /* a pixel, as a part of the screen's height */
 static float cover(float d) { return d < -0.5f ? 1 : d > 0.5f ? 0 : 0.5f - d; }     /* how much of a pixel is inside, from its distance to the edge */
 static float between(float a, float b, float x) { x = (x - a) / (b - a); return x < 0 ? 0 : x > 1 ? 1 : x; }
@@ -7099,45 +7099,14 @@ static void paint_stars(unsigned *out, int level)
     }
 }
 
-static float box_edge(float x, float y, float left, float top, float right, float bottom, float round)
-{
-    float dx = fabsf(x - (left + right) / 2) - (right - left) / 2 + round, dy = fabsf(y - (top + bottom) / 2) - (bottom - top) / 2 + round;
-    float ox = fmaxf(dx, 0), oy = fmaxf(dy, 0);
-    return sqrtf(ox * ox + oy * oy) + fminf(fmaxf(dx, dy), 0) - round;
-}
-
-/* Roughly, but right where it matters: at the edge. */
-static float heart_edge(float x, float y, float size)
-{
-    float s, dx, dy;
-    x = fabsf(x) / size; y = -y / size;
-#define HEART(x, y) (((x) * (x) + (y) * (y) - 1) * ((x) * (x) + (y) * (y) - 1) * ((x) * (x) + (y) * (y) - 1) - (x) * (x) * (y) * (y) * (y))
-    s = HEART(x, y);
-    dx = (HEART(x + 0.02f, y) - s) / 0.02f; dy = (HEART(x, y + 0.02f) - s) / 0.02f;
-#undef HEART
-    return s / fmaxf(sqrtf(dx * dx + dy * dy), 0.3f) * size;
-}
-
-/* Full is 0 to 1. */
+/* Full is 0 to 1. Sharp corners, white at the top and purple at the bottom, and black where health is gone. */
 static void paint_bar(unsigned *out, float full)
 {
-    const float left = 66, right = BAR_W - 12, top = 17, bottom = BAR_H - 17, end = left + (right - left) * full;
-    float red = full > 0.5f ? 0.25f + 1.4f * (1 - full) : 0.95f, green = full > 0.5f ? 0.82f : 0.12f + 1.4f * full;
+    const int edge = 3, end = edge + (int)((BAR_W - 2 * edge) * full + 0.5f);
     int x, y;
     for (y = 0; y < BAR_H; y++) for (x = 0; x < BAR_W; x++) {
-        float p[4] = {0}, fx = x + 0.5f, fy = y + 0.5f, d, light, heart;
-        dab(p, 0, 0, 0, 0.5f * cover(box_edge(fx, fy, 2, 4, BAR_W - 2, BAR_H - 4, 14)));
-        dab(p, 1, 1, 1, 0.35f * cover(fabsf(box_edge(fx, fy, 3, 5, BAR_W - 3, BAR_H - 5, 13)) - 0.8f));
-        d = box_edge(fx, fy, left, top, right, bottom, 7);
-        dab(p, 0.05f, 0.05f, 0.07f, 0.9f * cover(d - 2));
-        light = 1.15f - 0.45f * between(top, bottom, fy) + (fy < top + 8 ? 0.12f : 0);
-        dab(p, fminf(red * light, 1), fminf(green * light, 1), 0.16f * light, cover(d) * (full > 0 ? cover(fx - end) : 0));
-        for (d = 1; d < 4; d++) dab(p, 0, 0, 0, 0.45f * cover(fabsf(fx - (left + (right - left) * d / 4)) - 0.8f) * (fy > top && fy < bottom));
-        dab(p, 0.2f, 0, 0.02f, cover(heart_edge(fx - 35, fy - BAR_H / 2.0f - 1, 16.5f)));
-        heart = heart_edge(fx - 35, fy - BAR_H / 2.0f - 1, 14);
-        dab(p, 0.95f, 0.16f - 0.1f * between(15, 45, fy), 0.2f, cover(heart));
-        d = sqrtf((fx - 29) * (fx - 29) + (fy - 24) * (fy - 24)) - 2.8f;
-        dab(p, 1, 1, 1, 0.55f * cover(d));
+        float p[4] = {0, 0, 0, 1}, down = (y - edge) / (float)(BAR_H - 2 * edge - 1);
+        if (x >= edge && x < end && y >= edge && y < BAR_H - edge) { p[0] = 1 - 0.55f * down; p[1] = 1 - down; p[2] = 1 - 0.15f * down; }
         out[y * BAR_W + x] = pixel_of(p);
     }
 }
@@ -7149,7 +7118,7 @@ static void show_hud(int on)
     static unsigned pixels[BAR_W * BAR_H > STARS_W * STARS_H ? BAR_W * BAR_H : STARS_W * STARS_H];
     int want;
     if (mega->version < 5) return;
-    want = on ? (int)ceilf(health.left / HEALTH_FULL * 50) : -1;
+    want = on ? (int)ceilf(health.left / HEALTH_FULL * 50 - 0.01f) : -1;
     if (want != bar) {
         bar = want;
         if (bar >= 0) paint_bar(pixels, bar / 50.0f);
