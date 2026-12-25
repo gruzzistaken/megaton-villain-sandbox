@@ -365,9 +365,9 @@ static const struct { const char *name, *step[SHOP_STEPS]; int cost[SHOP_STEPS],
     {"Fly through buildings", {"locked", "yes"}, {0, 800}, {0, 1}},
     {"Heal for each kill", {"0", "5", "10", "20"}, {0, 400, 1200, 3000}, {0, 5, 10, 20}},
     {"Armor", {"0%", "15%", "30%", "45%", "60%"}, {0, 400, 1200, 3000, 7000}, {100, 85, 70, 55, 40}},                    /* gives: how much of a hit is left */
-    {"Health grows back", {"x1", "x2", "x4"}, {0, 300, 1000}, {1, 2, 4}},
+    {"Health regen", {"x1", "x2", "x4"}, {0, 300, 1000}, {1, 2, 4}},
     {"Kills hit the next enemy", {"no", "300 m", "600 m", "1 km"}, {0, 1200, 3500, 9000}, {0, 300, 600, 1000}},
-    {"Points you get", {"x1", "x1.25", "x1.5", "x2"}, {0, 600, 2000, 6000}, {100, 125, 150, 200}},
+    {"Point multiplier", {"x1", "x1.25", "x1.5", "x2"}, {0, 600, 2000, 6000}, {100, 125, 150, 200}},
     {"Second chance", {"no", "one"}, {0, 1500}, {0, 1}}};       /* once it saved you, you can buy it again */
 static struct { int picked, on, level[SHOP], row, before[6]; } rogue;     /* picked in the main menu; it starts once you're in the game */
 
