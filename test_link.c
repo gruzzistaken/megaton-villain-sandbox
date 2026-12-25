@@ -270,6 +270,15 @@ static void test_do(BYTE *player, float seconds)
         else if (!strcmp(word, "again")) { start_wave(1); arena.there = arena.tries = 0; arena.wait = 0; }      /* a run that starts in the city he's in */
         else if (!strcmp(word, "drop")) test_middle = 3;
         else if (!strcmp(word, "planet")) { BYTE *ball = test_planet(player); mega->log("test: the closest is %s, %.4f away, size %.4f", planet_name(ball), sqrtf(dot(link.look, link.look)), ball ? *(float *)(ball + SIZE) : 0); link.aim = 2; }
+        else if (!strcmp(word, "burst")) {               /* blows up the planet or star with this name, or the closest one */
+            BYTE *scene = planet_scene(), *ball = *rest ? NULL : test_planet(player); List *all = scene ? objects(scene, TYPE_PLANET) : NULL; unsigned q;
+            for (q = 0; *rest && all && q < all->count; q++) if (!strcmp(planet_name(all->items[q]), rest)) ball = all->items[q];
+            mega->log("test: burst %s: %d", planet_name(ball), ball ? do_break(ball) : -1);
+        }
+        else if (!strcmp(word, "planets")) {
+            BYTE *scene = planet_scene(); List *all = scene ? objects(scene, TYPE_PLANET) : NULL; unsigned q;
+            for (q = 0; all && q < all->count; q++) mega->log("test: %s kind %d size %.2f", planet_name(all->items[q]), *(int *)(all->items[q] + PLANET_KIND), *(float *)(all->items[q] + SIZE));
+        }
         else if (!strcmp(word, "ahead")) { for (k = 0; k < 3; k++) link.fly[k] = ((float *)(player + LOOKS_AT))[k] * n[0]; link.flies = n[1]; }
         else if (!strcmp(word, "watch")) test_watch = n[0];
         else if (!strcmp(word, "sea")) test_scenes("asked");

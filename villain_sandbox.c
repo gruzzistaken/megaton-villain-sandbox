@@ -1114,6 +1114,7 @@ static void end_watch(HANDLE watcher)
 }
 
 static void stop_breaking(void);
+static void clear_remains(void);
 static int home_gone(void);
 /* The Earth and the planets only appear when the game loads the Milky Way in the normal way. Straight from a star in another
  * galaxy it doesn't, and the trip never arrives. So from a scene that isn't on the map, the trip first goes to where the game
@@ -1160,6 +1161,7 @@ static int count_unmapped(void)
 }
 
 static int trip_ringed;                 /* only a planet with rings will do */
+static int travelling;                  /* the game is still on its way */
 static int trip_next;                   /* what the trip to a random planet waits for, see run_trip */
 #define TOO_FAR_OFF   100000.0f        /* m. A city's map is moved so that he's always near its middle */
 static int lost_the_map(void)
@@ -1245,6 +1247,7 @@ static void do_jobs_once(void)
             test_scenes("before");
 #endif
             stop_breaking();
+            clear_remains();
             {
                 BYTE *fake = nowhere();
                 HANDLE watcher;
@@ -1252,6 +1255,7 @@ static void do_jobs_once(void)
                 if (n) mega->log("%d scenes here aren't on the map", n);
                 travel.gave_up = travel.steps = 0;
                 trip_fake = fake;
+                travelling = 1;
                 watcher = start_watch();
                 if (!planet && strncmp(city, "go_", 3) && here_already(city)) { mega->log("he's in %s already", city); go_to_middle(); }
                 else run_commands(text);
@@ -1263,6 +1267,7 @@ static void do_jobs_once(void)
                 }
                 end_watch(watcher);
                 trip_fake = NULL;
+                travelling = 0;
                 if (fake) fill_places(fake, NULL);
             }
             mega->log("travel done");
@@ -1484,7 +1489,7 @@ typedef struct StarLook StarLook;
 #define NEAREST_STAR     0xa8b800
 #define STAR_LIGHT       0x308
 #define CAMERA           0xa9ce48
-static struct { int going; float at[3], color[3]; } dusk;
+static struct { int going, known, empty; float at[3], color[3]; char near_[4][48]; } dusk;       /* near_: the planets it shines on */
 static BYTE *light_star;                /* the star the light comes from */
 static BYTE __attribute__((aligned(16))) gone_star[0x500];
 static void (__cdecl *real_nearest)(void);
@@ -1494,6 +1499,7 @@ static void keep_light(const float *at, const float *color)
     memcpy(dusk.at, at, sizeof dusk.at);
     memcpy(dusk.color, color, sizeof dusk.color);
     dusk.going = 1;
+    dusk.known = dusk.empty = 0;
     mega->log("its light stays at %.1f %.1f %.1f", at[0], at[1], at[2]);
 }
 /* How far the camera is from a spot. */
@@ -1815,14 +1821,14 @@ static int find_ring(BYTE *scene, const char *planet, const float *middle, float
 static void remove_rings(BYTE *scene, const char *planet, const float *middle, float radius);
 
 static int dress(BYTE *scene, BYTE *planet, const float *ring);
-static void clear_props(void);
+static void put_aside(void);
 static int start_nova(BYTE *scene, BYTE *star)
 {
     static BYTE __attribute__((aligned(16))) step[0x1000];
     float middle[3], radius, ring[13];
     int ringed;
     if (nova.going) return 0;
-    clear_props();
+    put_aside();
     memcpy(middle, ((float *(__thiscall *)(void *))AT(0x44b430))(star), sizeof middle);
     radius = ((float (__thiscall *)(void *))AT(0x44b500))(star);
     earn_planet(star, *(int *)(star + PLANET_KIND));
@@ -3118,12 +3124,13 @@ static void run_chunks(float seconds)
 enum { SKIN, CLOUD, GLOW, BALL, BEAM, DISC, BELT, CORE, BOLT, ICE, FLARE, SWARM, SHOCK, JET, HALF };        /* the last ones are for galaxies, and for a planet cut in half */
 #define GALAXY_BLAST     5.0f
 static struct { int going, gone; float time, next, at[3]; } ruin;          /* the galaxy that is being destroyed */
-enum { L_RED, L_BLUE, L_GREEN, L_GAS, L_GLOW = L_GAS + 4, L_BEAM, L_DISC, L_DUST, L_BOLT, L_SKIN, L_BALL, L_WHITE, L_ROCK, L_LAVA, L_EMBER, L_GLARE, L_ICE, LOOKS };
+enum { L_RED, L_BLUE, L_GREEN, L_GAS, L_GLOW = L_GAS + 4, L_BEAM, L_DISC, L_DUST, L_BOLT, L_SKIN, L_BALL, L_WHITE, L_ROCK, L_LAVA, L_EMBER, L_GLARE, L_ICE, L_LEFT_BALL, L_LEFT_WHITE, L_LEFT_GLOW, L_LEFT_BEAM, L_LEFT_DISC, L_LEFT_GLARE, LOOKS };       /* L_LEFT: what a star leaves, which outlasts the rest */
 #define BELTS            11
 #define MAX_PROPS        48
 #define AFTER            (NOVA_BLAST + 0.1f)    /* the real star or planet is gone then */
 typedef struct { BYTE *object; int kind; float born, end, size, speed, way[3], spin, lean, base[9]; } Prop;     /* base: which way its x, y and z point */
-static struct { int count, star, hole, galaxy, split; float time, radius, now, middle[3], tint[4][3]; BYTE *scene; unsigned dice; float __attribute__((aligned(16))) matrix[16]; Prop prop[MAX_PROPS]; } props;
+typedef struct { int count, star, hole, galaxy, split; float time, radius, now, middle[3], tint[4][3]; BYTE *scene; unsigned dice; float __attribute__((aligned(16))) matrix[16]; Prop prop[MAX_PROPS]; } Props;
+static Props props, remains;             /* remains: the neutron star or black hole of an earlier star, while something else blows up */
 static BYTE *look_of[LOOKS];
 /* A galaxy's explosion is out among the galaxies, everything else is where the planets are. */
 static BYTE *props_scene(void) { return props.galaxy ? first_scene() : planet_scene(); }
@@ -3320,12 +3327,12 @@ static void colour_props(float time)
         paint(L_BLUE, props.tint[1], 0.16f * fade * hot, 1);
         paint(L_GREEN, props.tint[2], 0.1f * fade * hot, 1);
         paint(L_SKIN, props.tint[3], 1, 0.8f * along * sqrtf(along));
-        paint(L_BALL, black, 1, 1);
-        paint(L_WHITE, white, 8, 1);
-        paint(L_GLOW, props.hole ? orange : white, props.hole ? 0.7f : 1.6f, 1);
-        paint(L_BEAM, white, 1.5f, 1);
-        paint(L_DISC, orange, 5, 1);
-        paint(L_GLARE, props.hole ? orange : white, 1.5f, 0);
+        paint(L_LEFT_BALL, black, 1, 1);
+        paint(L_LEFT_WHITE, white, 8, 1);
+        paint(L_LEFT_GLOW, props.hole ? orange : white, props.hole ? 0.7f : 1.6f, 1);
+        paint(L_LEFT_BEAM, white, 1.5f, 1);
+        paint(L_LEFT_DISC, orange, 5, 1);
+        paint(L_LEFT_GLARE, props.hole ? orange : white, 1.5f, 0);
         return;
     }
     for (i = 0; i < 4; i++) {
@@ -3507,8 +3514,19 @@ static int make_prop_looks(void)
 {
     static BYTE *pictures, *glow, *smoke, *lava, *rock;
     static const char *const names[] = {"VillainCloudRed", "VillainCloudBlue", "VillainCloudGreen", "VillainGas0", "VillainGas1", "VillainGas2", "VillainGas3", "VillainGlow", "VillainBeam"};
+    /* looks with the same name are one and the same, and what the last star left has to keep its colours */
+    static const char *const left[2][6] = {{"VillainLeftBall", "VillainLeftWhite", "VillainLeftGlow", "VillainLeftBeam", "VillainLeftDisc", "VillainLeftGlare"},
+                                           {"VillainLeftBall2", "VillainLeftWhite2", "VillainLeftGlow2", "VillainLeftBeam2", "VillainLeftDisc2", "VillainLeftGlare2"}};
+    static int other;
     int i;
+    if (props.star) other = !other;
     memset(look_of, 0, sizeof look_of);
+    look_of[L_LEFT_BALL] = plain_look("Constant", left[other][0], 7);
+    look_of[L_LEFT_WHITE] = light_look(left[other][1], &glow, "CircleGalaxyCore");
+    look_of[L_LEFT_GLOW] = light_look(left[other][2], &glow, "CircleGalaxyCore");
+    look_of[L_LEFT_BEAM] = light_look(left[other][3], &glow, "CircleGalaxyCore");
+    look_of[L_LEFT_DISC] = light_look(left[other][4], &smoke, "rock_02");
+    look_of[L_LEFT_GLARE] = copy_look("asteroid_bloom", left[other][5]);
     for (i = L_RED; i <= L_BEAM; i++) look_of[i] = i < L_GLOW ? light_look(names[i], &pictures, "Particles") : light_look(names[i], &glow, "CircleGalaxyCore");
     look_of[L_WHITE] = light_look("VillainWhite", &glow, "CircleGalaxyCore");
     look_of[L_DUST] = light_look("VillainDust", &pictures, "Particles");
@@ -3589,15 +3607,15 @@ static void dress_star(BYTE *like, const float *seen)
     add_cloud(like, L_GREEN, NOVA_BLAST, NOVA_BLAST + 75, 0.5f, 0.85f, 120, 0.15f, 1.5f, 0.5f, 0.5f);
     add_cloud(like, L_RED, NOVA_BLAST, NOVA_BLAST + 75, 0.75f, 1.05f, 220, 0.11f, 2.6f, 0.5f, 0.6f);
     memset(l, 0, sizeof l);
-    l[0].look = props.hole ? L_BALL : L_WHITE;
-    l[1].look = L_GLARE;
+    l[0].look = props.hole ? L_LEFT_BALL : L_LEFT_WHITE;
+    l[1].look = L_LEFT_GLARE;
     if (make_core(&l[0].heap, 1) && (props.hole || all_bright(&l[0])) && (props.hole || make_core(&l[1].heap, 1)) && (p = add_prop(BALL, l, 2, like, NOVA_BLAST + 0.3f, FOREVER))) p->size = props.hole ? 0.13f : 0.035f;
     memset(l, 0, sizeof l);
-    l[0].look = L_GLOW; l[0].heat = as_it_is;
+    l[0].look = L_LEFT_GLOW; l[0].heat = as_it_is;
     if (put_picture(&l[0].heap, flat, big_right, big_up, glow_box, full))
         if ((p = add_prop(GLOW, l, 1, like, NOVA_BLAST + 0.3f, FOREVER))) p->size = props.hole ? 0.3f : 0.22f;
     memset(l, 0, sizeof l);
-    l[0].look = props.hole ? L_DISC : L_BEAM; l[0].heat = as_it_is;
+    l[0].look = props.hole ? L_LEFT_DISC : L_LEFT_BEAM; l[0].heat = as_it_is;
     if ((props.hole ? make_disc(&l[0].heap, 0.36f, 1, 6) : make_beams(&l[0].heap)) && (p = add_prop(props.hole ? DISC : BEAM, l, 1, like, NOVA_BLAST + 0.3f, FOREVER))) {
         p->size = props.hole ? 0.55f : 0.9f;
         p->spin = props.hole ? 1.6f : 2.6f;
@@ -3715,6 +3733,51 @@ static void clear_props(void)
     props.count = 0;
     hide_looks();
 }
+/* Everything here works on props, so what's left of a star takes its place for a moment. */
+static void swap_remains(int back)
+{
+    static Props was;
+    static BYTE *looks[LOOKS];
+    if (!back) {
+        was = props;
+        memcpy(looks, look_of, sizeof looks);
+        props = remains;
+        hide_looks();               /* its colours don't change any more */
+    } else {
+        remains = props;
+        props = was;
+        memcpy(look_of, looks, sizeof looks);
+    }
+}
+static void clear_remains(void)
+{
+    if (!remains.count) return;
+    swap_remains(0);
+    clear_props();
+    swap_remains(1);
+}
+/* Makes room for the next explosion. The neutron star or black hole of the last one stays until you travel. */
+static void put_aside(void)
+{
+    static BYTE __attribute__((aligned(16))) step[0x1000];
+    BYTE *scene = props.count ? props_scene() : NULL;
+    int k, stays = 0;
+    if (props.star && !props.galaxy && !props.split && scene && scene == props.scene && props.time > AFTER)
+        for (k = 0; k < props.count; k++) stays += props.prop[k].object && props.prop[k].end == FOREVER;
+    if (stays) {
+        clear_remains();
+        step_in(step, scene);
+        for (k = 0; k < props.count; k++) if (props.prop[k].object && props.prop[k].end != FOREVER) {
+            remove_piece(scene, props.prop[k].object);
+            props.prop[k].object = NULL;
+        }
+        step_out(step);
+        remains = props;
+        props.count = 0;
+        hide_looks();
+        mega->log("the %s stays, in %d parts", remains.hole ? "black hole" : "neutron star", stays);
+    } else clear_props();
+}
 /* The planet's or star's second to last moments get dressed up. Called inside its scene. Returns 1 when our own belts stand in for the planet. */
 static int dress(BYTE *scene, BYTE *planet, const float *ring)
 {
@@ -3748,7 +3811,7 @@ static int dress(BYTE *scene, BYTE *planet, const float *ring)
 static void dress_rock(BYTE *scene, BYTE *planet, const float *ring)
 {
     BYTE *like = *(BYTE **)(planet + 0x110);
-    clear_props();
+    put_aside();
     memset(&props, 0, sizeof props);
     memcpy(props.middle, rock.middle, sizeof props.middle);
     props.radius = rock.radius;
@@ -4005,6 +4068,14 @@ static void run_props(float seconds)
     colour_props(props.time);
 }
 
+static void run_remains(float seconds)
+{
+    if (!remains.count) return;
+    swap_remains(0);
+    run_props(seconds);
+    swap_remains(1);
+}
+
 /* Travelling moves what's left of the last planet along with you. */
 static void stop_breaking(void)
 {
@@ -4164,6 +4235,27 @@ static float apart(const float *a, const float *b)
     return sqrtf(dot(d, d));
 }
 
+/* The old star's light goes out when none of the planets around you are the ones it shone on. They can be away for a moment. */
+static void watch_dusk(List *planets, const int *here, int count)
+{
+    unsigned n;
+    int k, live = 0;
+    if (!dusk.going) return;
+    if (count) {
+        for (dusk.known = k = 0; k < COUNT(marks); k++) if (here[k]) snprintf(dusk.near_[dusk.known++], sizeof dusk.near_[0], "%s", planet_name(marks[k].planet));
+        return;
+    }
+    for (n = 0; n < planets->count; n++) {
+        const char *name = planet_name(planets->items[n]);
+        if (planets->items[n][0x1c] & 8) continue;
+        live = 1;
+        for (k = 0; k < dusk.known; k++) if (strcmp(name, "unnamed") && !strcmp(name, dusk.near_[k])) return;
+    }
+    if (!live) { dusk.empty = 1; return; }
+    if (!dusk.known && !dusk.empty) return;             /* it has only just gone, and nothing is watched yet */
+    dusk.going = 0;
+    mega->log("other planets here, so the old star's light is gone");
+}
 static void follow_map(void)
 {
     BYTE *scene;
@@ -4171,15 +4263,16 @@ static void follow_map(void)
     float now[COUNT(marks)][12];
     int k, i, lead = -1, agree = 0, against = 0, here[COUNT(marks)] = {0}, count = 0;
     unsigned n;
-    if ((!props.count || props.galaxy) && !chunks.count && !nova.going && !rock.going && !dusk.going) { memset(marks, 0, sizeof marks); return; }
+    if ((!props.count || props.galaxy) && !chunks.count && !nova.going && !rock.going && !dusk.going && !remains.count) { memset(marks, 0, sizeof marks); return; }
     scene = planet_scene();
     planets = scene ? objects(scene, TYPE_PLANET) : NULL;
-    if (!planets) return;
+    if (!planets) { dusk.empty = 1; return; }
     for (k = 0; k < COUNT(marks); k++) {
         for (n = 0; marks[k].planet && n < planets->count && planets->items[n] != marks[k].planet; n++) {}
         if (marks[k].planet && n < planets->count && read_mark(marks[k].planet, now[k])) { here[k] = 1; count++; if (lead < 0) lead = k; }
         else marks[k].planet = NULL;
     }
+    watch_dusk(planets, here, count);
     if (lead >= 0 && apart(marks[lead].m + 9, now[lead] + 9) > 0.5f) {
         const float *a = marks[lead].m, *b = now[lead];
         for (k = lead + 1; k < COUNT(marks); k++) if (here[k]) {
@@ -4202,6 +4295,9 @@ static void follow_map(void)
             map_matrix(a, b, chunks.matrix);
             map_place(a, b, nova.middle); map_place(a, b, nova.seen_from); map_place(a, b, rock.middle); map_place(a, b, rock.seen_from);
             map_place(a, b, dusk.at);
+            map_place(a, b, remains.middle);
+            map_matrix(a, b, remains.matrix);
+            for (i = 0; i < remains.count; i++) for (k = 0; k < 3; k++) map_turn(a, b, remains.prop[i].base + k * 3);
             for (i = 0; !props.galaxy && i < props.count; i++) {
                 for (k = 0; k < 3; k++) map_turn(a, b, props.prop[i].base + k * 3);
                 map_turn(a, b, props.prop[i].way);
@@ -4444,6 +4540,7 @@ static void cut_in_half(BYTE *scene, BYTE *planet, unsigned place)
     snprintf(name, sizeof name, "%s", planet_name(planet));
     memcpy(color, planet + AIR_COLOR, sizeof color);
     mega->log("heat vision cuts %s in half: kind %d, size %.2f, from %.2f sizes away, line %.2f long, %d points", name, kind, size, apart(eye, m + 9) / size, line.most, line.points);
+    put_aside();
     stop_breaking();
     ringed = find_ring(scene, name, m + 9, size, ring);
     step_in(step, scene);
@@ -4633,6 +4730,7 @@ static void run_trip(BYTE *player)
     DWORD now = GetTickCount();
     int i;
     if (!trip_next || push.planet[0]) { stage = rounds = 0; return; }
+    if (travelling || go_on.city[0] || *(BYTE **)(player + GOING_TO)) { stage = 0; return; }      /* the planets here are still the ones he leaves */
     if (trip_next != stage) { stage = trip_next; start = now; tries = 0; }
     if (!scene || now - start < 300) return;
     if (now - start > TRIP_TIME) {
@@ -5582,7 +5680,7 @@ static void leave_free_mode(void)
     effect_left = 0;
     if (rock.going || ruin.going) mega->flash(0);
     trip_next = ruin.going = galaxy_shot.going = space_shot.going = kick.going = 0;
-    dusk.going = nova.going = rock.going = chunks.count = props.count = 0;
+    dusk.going = nova.going = rock.going = chunks.count = props.count = remains.count = 0;
     breaking_until = 0;
     charge = 0;
     stop_run();
@@ -8957,6 +9055,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     run_chunks(seconds);
     run_ruin(player, seconds);
     run_props(seconds);
+    run_remains(seconds);
     lap(T_PLANETS);
     do_jobs();
     run_push(player);

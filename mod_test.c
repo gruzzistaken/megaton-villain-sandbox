@@ -187,6 +187,13 @@ static void test_props(void)
       memset(&props,0,sizeof props); props.scene=planet_scene(); CHECK(props.scene); props.radius=80; props.now=1; for(i=0;i<16;i+=5) props.matrix[i]=50; props.matrix[15]=1; for(i=0;i<10;i++){ Prop*p=&props.prop[i]; p->object=obj[i]; p->kind=i; p->size=1; p->speed=.3f; p->spin=1; p->end=i==BALL?FOREVER:20; p->base[0]=p->base[4]=p->base[8]=1; } props.count=10;
       run_props(1/60.f); CHECK(props_placed==10); for(n=0;n<60*30;n++) run_props(1/60.f); CHECK(props.count==10&&props.prop[BALL].object&&!props.prop[CLOUD].object&&(obj[CLOUD][0x1c]&8)&&!(obj[BALL][0x1c]&8)&&!steps); clear_props(); CHECK(!props.count&&(obj[BALL][0x1c]&8));
       props.count=1; props.prop[0].object=obj[0]; props.prop[0].end=99; props.time=0; for(n=0;n<9;n++) run_props(1/60.f); CHECK(props.count==1); props.count=1; props.prop[0].object=obj[0]; props.prop[0].end=99; props.time=0; lists_o[14].count=0; run_props(1/60.f); CHECK(!props.count);
+      /* what a star leaves outlasts the next explosion, and goes when he travels */
+      #define STAR_ do{ memset(&props,0,sizeof props); props.scene=planet_scene(); props.star=props.hole=1; props.radius=80; props.middle[0]=33; for(i=0;i<3;i++){ Prop*p=&props.prop[i]; obj[i][0x1c]&=~8; p->object=obj[i]; p->kind=i==0?BALL:i==1?GLOW:CLOUD; p->size=1; p->end=i<2?FOREVER:200; p->base[0]=p->base[4]=p->base[8]=1; } props.count=3; props.time=AFTER+5; }while(0)
+      lists_o[14].count=10; STAR_; put_aside(); CHECK(!props.count&&remains.count==3&&!steps&&!(obj[0][0x1c]&8)&&!(obj[1][0x1c]&8)&&(obj[2][0x1c]&8));
+      memset(&props,0,sizeof props); props.scene=planet_scene(); props.radius=5; obj[5][0x1c]&=~8; props.prop[0].object=obj[5]; props.prop[0].end=99; props.count=1; props_placed=0; run_props(1/60.f); run_remains(1/60.f); CHECK(props_placed==3&&props.count==1&&props.radius==5&&remains.count==3&&remains.time>AFTER+5&&remains.middle[0]==33);
+      put_aside(); CHECK(!props.count&&(obj[5][0x1c]&8)&&remains.count==3&&!(obj[0][0x1c]&8)); clear_remains(); CHECK(!remains.count&&(obj[0][0x1c]&8)&&(obj[1][0x1c]&8)&&!steps);
+      STAR_; props.time=3; put_aside(); CHECK(!remains.count&&!props.count&&(obj[0][0x1c]&8));       /* before it has blown up there's nothing to keep */
+      STAR_; put_aside(); lists_o[14].count=0; run_remains(1/60.f); CHECK(!remains.count);
       lists_o[14]=oldl; lists_o[11]=oldpl; GLOBAL(int,TYPE_PIECE)=oldt; GLOBAL(int,TYPE_PLANET)=oldk; GLOBAL(BYTE*,PLAYER)=oldp; do_place_prop=place_object; }
 }
 
@@ -233,6 +240,13 @@ static void test_map(void)
     for(k=0;k<3;k++) to[k]=10*two[k]+move[k]; dusk.going=1; memcpy(dusk.at,props.middle,sizeof dusk.at); follow_map(); for(k=0;k<3;k++) CHECK(fabsf(dusk.at[k]-to[k])<.05f); CHECK(dusk.going); for(k=0;k<3;k++) CHECK(fabsf(props.middle[k]-to[k])<.05f&&fabsf(props.prop[0].way[k]-two[k])<1e-4f&&fabsf(props.matrix[k]-two[k])<1e-4f&&fabsf(props.matrix[12+k]-move[k])<.05f); (void)way;
     for(i=0;i<5;i++) ((float*)(p[i]+0xa0))[i%3]+=9000*(i+1); follow_map(); CHECK(!dusk.going);
     lists_o[11].count=1; follow_map(); CHECK(marks[0].planet==p[0]&&!marks[1].planet); props.count=0; follow_map(); CHECK(!marks[0].planet);
+    /* the light of a star that's gone: it stays with its planets, also when they're away for a moment, and goes out near others */
+    for(i=0;i<5;i++) *(const char**)(p[i]+8)=(const char*[]){"PLANET_1","PLANET_2","PLANET_3","PLANET_4","unnamed"}[i];
+    list[0]=p[0]; list[1]=p[1]; lists_o[11].count=2; keep_light(props.middle,props.middle); follow_map(); follow_map(); CHECK(dusk.going&&dusk.known==2);
+    lists_o[11].count=0; follow_map(); CHECK(dusk.going); lists_o[11].count=1; follow_map(); CHECK(dusk.going&&marks[0].planet==p[0]); follow_map();
+    lists_o[11].count=0; follow_map(); list[0]=p[2]; list[1]=p[4]; lists_o[11].count=2; follow_map(); CHECK(!dusk.going);
+    keep_light(props.middle,props.middle); memset(marks,0,sizeof marks); follow_map(); CHECK(dusk.going); follow_map(); list[0]=p[3]; list[1]=p[1]; follow_map(); CHECK(!dusk.going);        /* from one system to the next in one go */
+    keep_light(props.middle,props.middle); memset(marks,0,sizeof marks); lists_o[11].count=0; follow_map(); CHECK(dusk.going); lists_o[11].count=2; follow_map(); CHECK(!dusk.going); for(i=0;i<5;i++) list[i]=p[i];
     lists_o[11]=oldl; GLOBAL(int,TYPE_PLANET)=oldk; GLOBAL(BYTE*,PLAYER)=oldp; do_refresh=refresh_planet;
     { float sun[3]={1,.8f,.5f},red[3]={1,.5f,.5f},red2[3]={1,.35f,.3f},blue[3]={.7f,.9f,1}; CHECK(star_kind(sun)==YELLOW&&star_kind(red)==RED&&star_kind(red2)==RED&&star_kind(blue)==BLUE); }
 }
@@ -245,6 +259,8 @@ static void test_trip(void)
     for(i=0;i<200;i++) tab[i]=&li[i]; *(List***)(scene+0x1c)=tab; GLOBAL(int,TYPE_STARS)=13; GLOBAL(int,TYPE_PLANET)=11; do_refresh=fake_refresh; push.planet[0]=0;
     li[13].items=spaces; li[13].count=1; *(BYTE**)(space+0x23c)=cloud; *(BYTE**)(cloud+0x294)=part_of; *(float**)(cloud+0x1c)=stars; *(int*)(cloud+0x20)=*(int*)(part_of+0x10)=1; li[11].items=list;
     for(i=0;i<3;i++) set_planet(p[i],one,spots[i],2); *(int*)(p[0]+PLANET_KIND)=2; *(const char**)(p[2]+8)="mars"; for(i=0;i<3;i++) *(float*)(p[i]+SIZE)=2; ((float*)(pl+LOOKS_AT))[0]=1; *(BYTE**)(pl+PLAYER_SCENE)=scene;
+    /* not before the game is done travelling: the planets are still the old ones */
+    { static BYTE dest[8]; li[11].count=3; trip_next=TRIP_STAR; travelling=1; run_trip(pl); trip_step(pl); CHECK(trip_next==TRIP_STAR&&!at[0]); travelling=0; *(BYTE**)(pl+GOING_TO)=dest; trip_step(pl); CHECK(trip_next==TRIP_STAR); *(BYTE**)(pl+GOING_TO)=NULL; strcpy(go_on.city,"x"); trip_step(pl); CHECK(trip_next==TRIP_STAR); go_on.city[0]=0; run_trip(pl); CHECK(trip_next==TRIP_STAR); trip_step(pl); CHECK(trip_next==TRIP_PLANET); li[11].count=0; }
     trip_next=0; run_trip(pl); CHECK(!at[0]); trip_next=TRIP_STAR; run_trip(pl); trip_step(pl); CHECK(fabsf(at[0]-7000.1f)<.01f&&*(float*)(pl+0x36c)==at[0]&&*(float*)(pl+0xcb4)==at[0]&&*(float*)(pl+0xd10)==at[0]&&trip_next==TRIP_STAR);
     li[11].count=3; run_trip(pl); CHECK(trip_next==TRIP_PLANET); run_trip(pl); trip_step(pl); CHECK(trip_next==TRIP_CHECK&&fabsf(at[0]-492)<.01f&&at[2]==90); run_trip(pl); trip_step(pl); CHECK(!trip_next&&strstr(message,"new planet"));
     /* one with rings: planets without don't count, it goes on to the next star, and stays further away */
