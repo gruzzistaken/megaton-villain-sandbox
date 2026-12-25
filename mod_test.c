@@ -337,7 +337,7 @@ static void test_hud(void)
 {
     int n,k; float h=health.left; wanted.level=3; health.left=60; show_hud(1); CHECK(pics[TOP_LEFT]&&pics[TOP_RIGHT]&&pic_size[0]>.02f&&pic_size[0]<.06f); save_pic(0,"build/bar.raw"); save_pic(1,"build/stars.raw"); n=pic_draws; show_hud(1); CHECK(pic_draws==n);
 #define PIX(c,x,y) pic[c][(y)*pic_w[c]+(x)]
-    for(k=0;k<5;k++){ unsigned p=PIX(1,8+30+60*k,36); CHECK(k<3?(p>>24)==255&&(p>>16&255)>240&&(p&255)<120:(p>>24)<130&&!(p&0xffffff)); } CHECK(!PIX(1,0,0)&&PIX(0,0,0)==0xff000000&&PIX(0,3,3)==0xffffffff&&PIX(0,238,3)==0xffffffff&&PIX(0,239,3)==0xff000000); { unsigned a=PIX(0,120,32); CHECK((a>>16&255)>100&&(a>>16&255)<130&&(a>>8&255)<5&&(a&255)>200&&a>>24==255); }
+    for(k=0;k<5;k++){ unsigned p=PIX(1,8+30+60*k,36); CHECK(k<3?p==0xffffffff:(p>>24)<130&&!(p&0xffffff)); } CHECK(!PIX(1,0,0)&&PIX(0,0,0)==0xff000000&&PIX(0,3,3)==0xffffffff&&PIX(0,238,3)==0xffffffff&&PIX(0,239,3)==0xff000000); { unsigned a=PIX(0,120,32); CHECK(PIX(0,120,19)==a&&PIX(0,120,10)!=a&&(a>>16&255)>100&&(a>>16&255)<130&&(a>>8&255)<5&&(a&255)>200&&a>>24==255); }
     for(k=0;k<40000&&k<pic_w[0]*pic_h[0];k++){ unsigned p=pic[0][k],a=p>>24; CHECK((p>>16&255)<=a&&(p>>8&255)<=a&&(p&255)<=a); }
     health.left=20; show_hud(1); CHECK(pic_draws==n+1&&PIX(0,80,3)==0xffffffff&&PIX(0,84,3)==0xff000000); save_pic(0,"build/bar_low.raw"); wanted.level=5; show_hud(1); CHECK(pic_draws==n+2); show_hud(0); CHECK(!pics[0]&&!pics[1]); n=pic_draws; show_hud(0); CHECK(pic_draws==n); wanted.level=0; health.left=h;
 }

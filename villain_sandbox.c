@@ -7040,7 +7040,6 @@ static int repeats(int key)
 #define BAR_H            36
 #define HUD_SCALE        (1 / 1300.0f)  /* a pixel, as a part of the screen's height */
 static float cover(float d) { return d < -0.5f ? 1 : d > 0.5f ? 0 : 0.5f - d; }     /* how much of a pixel is inside, from its distance to the edge */
-static float between(float a, float b, float x) { x = (x - a) / (b - a); return x < 0 ? 0 : x > 1 ? 1 : x; }
 
 /* Puts a color over what's there. Everything is multiplied by its alpha. */
 static void dab(float *p, float r, float g, float b, float a)
@@ -7056,15 +7055,13 @@ static unsigned pixel_of(const float *p)
     return c[3] << 24 | c[0] << 16 | c[1] << 8 | c[2];
 }
 
-/* The distance to the edge of a star with 5 points that reach r from the middle, below 0 inside. Side says which half of a
- * point it is, for the light. */
-static float star_edge(float x, float y, float r, int *side)
+/* The distance to the edge of a star with 5 points that reach r from the middle, below 0 inside. */
+static float star_edge(float x, float y, float r)
 {
     const float fifth = 1.2566371f, inner = r * 0.45f;
     float angle = atan2f(x, -y), away = sqrtf(x * x + y * y), px, py, ax = r, bx, by, ex, ey, t, dx, dy, d;
     int point = (int)floorf(angle / fifth + 0.5f);
     angle -= point * fifth;
-    *side = angle > 0;
     angle = fabsf(angle);
     px = away * cosf(angle); py = away * sinf(angle);       /* the point lies along x now */
     bx = inner * cosf(fifth / 2); by = inner * sinf(fifth / 2);
@@ -7080,17 +7077,14 @@ static void paint_stars(unsigned *out, int level)
 {
     int x, y;
     for (y = 0; y < STARS_H; y++) for (x = 0; x < STARS_W; x++) {
-        float p[4] = {0}, sx, sy = y - STARS_H / 2.0f - 1.5f, d, a;
-        int i = (x - 8) / STAR_ROOM, side;
+        float p[4] = {0}, sx, sy = y - STARS_H / 2.0f - 1.5f, d;
+        int i = (x - 8) / STAR_ROOM;
         if (i > 4) i = 4;
         sx = x - 8 - (i + 0.5f) * STAR_ROOM + 0.5f;
-        d = star_edge(sx, sy, 26, &side);
+        d = star_edge(sx, sy, 26);
         if (i < level) {
-            a = between(-20, 24, sy);
-            dab(p, 1, 0.7f, 0.1f, 0.35f * (1 - between(0, 9, d)) * (1 - between(0, 9, d)));     /* glow */
-            dab(p, 0.16f, 0.08f, 0, cover(d - 2.6f));
-            if (side) dab(p, 1, 0.70f - 0.22f * a, 0.05f, cover(d));
-            else dab(p, 1, 0.90f - 0.20f * a, 0.35f - 0.25f * a, cover(d));
+            dab(p, 0, 0, 0, cover(d - 2.6f));
+            dab(p, 1, 1, 1, cover(d));
         } else {
             dab(p, 0, 0, 0, 0.45f * cover(d - 2.6f));
             dab(p, 1, 1, 1, 0.55f * cover(fabsf(d + 0.2f) - 0.9f));
@@ -7099,13 +7093,13 @@ static void paint_stars(unsigned *out, int level)
     }
 }
 
-/* Full is 0 to 1. Sharp corners, white at the top and purple at the bottom, and black where health is gone. */
+/* Full is 0 to 1. Sharp corners, white at the top that is all purple from halfway down, so a quarter white in all, and black where health is gone. */
 static void paint_bar(unsigned *out, float full)
 {
     const int edge = 3, end = edge + (int)((BAR_W - 2 * edge) * full + 0.5f);
     int x, y;
     for (y = 0; y < BAR_H; y++) for (x = 0; x < BAR_W; x++) {
-        float p[4] = {0, 0, 0, 1}, down = (y - edge) / (float)(BAR_H - 2 * edge - 1);
+        float p[4] = {0, 0, 0, 1}, down = fminf((y - edge) / (float)(BAR_H - 2 * edge - 1) * 2, 1);
         if (x >= edge && x < end && y >= edge && y < BAR_H - edge) { p[0] = 1 - 0.55f * down; p[1] = 1 - down; p[2] = 1 - 0.15f * down; }
         out[y * BAR_W + x] = pixel_of(p);
     }
