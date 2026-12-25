@@ -344,9 +344,9 @@ static struct { float left, calm, beaten; } health = {HEALTH_FULL, 0, 0};
 static void say(const char *format, ...);
 static void cross(float *out, const float *a, const float *b);
 static DWORD megaton_until;             /* one was fired a moment ago */
-enum { HIT_BUILDING, HIT_ENEMY, HIT_WALKER, HIT_PLANET, HIT_STAR, HIT_GALAXY, HIT_KINDS };
+enum { HIT_BUILDING, HIT_ENEMY, HIT_WALKER, HIT_BOSS, HIT_PLANET, HIT_STAR, HIT_GALAXY, HIT_KINDS };
 static const struct { const char *one, *many; int points; } destroyed[HIT_KINDS] = {
-    {"building hit", "buildings hit", 10}, {"enemy", "enemies", 100}, {"laser walker", "laser walkers", 300},
+    {"building hit", "buildings hit", 10}, {"enemy", "enemies", 100}, {"laser walker", "laser walkers", 300}, {"boss", "bosses", 1000},
     {"planet", "planets", 2000}, {"star", "stars", 5000}, {"galaxy", "galaxies", 20000}};
 static struct { int points, all, count[HIT_KINDS], kind, many; DWORD until; } score;     /* all is without what you spent. The last three are the line that shows up for a moment */
 
@@ -381,12 +381,26 @@ static int menu_open;
 /* The enemies come in waves. After each one the shop opens, and closing it starts the next. */
 #define WAVE_COMES       4.0f           /* s before the first enemy */
 #define BANNER_LASTS     2200           /* thousandths of a second */
-static struct { int number, to_come, alive, shop, bonus; float wait, away; } waves;
+static struct { int number, to_come, alive, shop, bonus, bosses, debut, won; float wait, away, harder; } waves;     /* bosses: a bit for each that still has to come */
 static struct { char big[32], small[96]; DWORD until; } banner;
 static int smaller(int a, int b) { return a < b ? a : b; }
-static int wave_size(int n) { return smaller(2 + n, 14); }
-static int wave_at_once(int n) { return smaller(1 + (n + 1) / 2, 6); }
-static float wave_speed(int n) { return (float)smaller(110 + 30 * n, 360); }       /* m/s, of those that ram him */
+/* Every 5th wave has a boss and half the others, and the one after it is a short one. The run is won after LAST_WAVE, and from
+ * there it goes on for as long as you last. */
+#define LAST_WAVE        20
+#define WON_LASTS        7.0f           /* s, before the shop opens */
+static int is_boss_wave(int n) { return n > 0 && n % 5 == 0; }
+static int is_short_wave(int n) { return n > 5 && n % 5 == 1; }
+static int bosses_in(int n) { return !is_boss_wave(n) ? 0 : n < LAST_WAVE ? 1 : n == LAST_WAVE || n >= 30 ? 3 : 2; }
+static int wave_size(int n)
+{
+    int all = n <= LAST_WAVE ? smaller(2 + n, 14) : smaller(14 + n - LAST_WAVE, 30);
+    return is_boss_wave(n) ? bosses_in(n) + all / 2 : is_short_wave(n) ? all * 7 / 10 : all;
+}
+static int wave_at_once(int n) { return (n <= LAST_WAVE ? smaller(1 + (n + 1) / 2, 6) : smaller(6 + (n - LAST_WAVE) / 3, 10)) - is_short_wave(n); }
+static float wave_speed(int n) { return (float)(n <= LAST_WAVE ? smaller(110 + 30 * n, 360) : smaller(360 + 10 * (n - LAST_WAVE), 500)); }       /* m/s, of those that ram him */
+/* How many times as much their hits take. */
+static float wave_harder(int n) { return n <= 1 ? 1 : n <= LAST_WAVE ? 1 + 0.05f * (n - 1) : fminf(1.95f * powf(1.1f, (float)(n - LAST_WAVE)), 10); }
+static const int boss_kinds[] = {17, 14, 10};       /* in enemies[], see run_hunter */
 static int wave_bonus(int n) { return 100 + 100 * n; }
 static int enemies_left(void) { return waves.to_come + waves.alive; }
 static int wave_runs(void) { return rogue.on && waves.number && !waves.shop && !(health.beaten > 0); }
@@ -397,6 +411,7 @@ static void show_banner(const char *big, const char *small, int time)
     banner.until = GetTickCount() + time;
 }
 static void show_wave(void);
+static const struct { int kind, from; } wave_kinds[] = {{5, 1}, {0, 2}, {1, 3}, {4, 4}, {11, 5}, {7, 7}, {8, 10}, {13, 13}};       /* in enemies[], and the first wave with it */
 /* A run stays in one city, inside a dome that you only see when you're close to it. The middle of the city is 0 0 0 there. */
 #define WALL_HIGH        5000.0f        /* m, at most */
 #define WALL_SEEN        400.0f
@@ -437,18 +452,28 @@ static void pick_arena(float wait)          /* another one than the last */
 }
 static void start_wave(int n)
 {
+    int i;
     memset(&waves, 0, sizeof waves);
     waves.number = n;
     waves.to_come = wave_size(n);
+    waves.harder = wave_harder(n);
+    for (i = 0; i < bosses_in(n); i++) waves.bosses |= 1 << (n / 5 - 1 + i) % COUNT(boss_kinds);
     waves.wait = WAVE_COMES;
     if (arena.there) show_wave();           /* or when he gets there */
-    mega->log("wave %d starts, %d enemies", n, waves.to_come);
+    mega->log("wave %d starts, %d enemies, %d of them bosses, hits take %.2f times as much", n, waves.to_come, bosses_in(n), waves.harder);
 }
 static void show_wave(void)
 {
     char big[32], small[96];
-    snprintf(big, sizeof big, "WAVE %d", waves.number);
-    snprintf(small, sizeof small, "%d enemies in %s", waves.to_come, arenas[arena.city].shown);
+    int i, n = 0, others = waves.to_come - bosses_in(waves.number);
+    snprintf(big, sizeof big, waves.number == LAST_WAVE ? "FINAL WAVE" : is_boss_wave(waves.number) ? "BOSS WAVE %d" : "WAVE %d", waves.number);
+    if (is_boss_wave(waves.number)) {
+        for (i = 0; i < COUNT(boss_kinds); i++) if (waves.bosses & 1 << i) n += snprintf(small + n, sizeof small - n, "%s, ", enemies[boss_kinds[i]].name);
+        snprintf(small + n - 2, sizeof small - n + 2, " and %d others in %s", others, arenas[arena.city].shown);
+    } else {
+        n = snprintf(small, sizeof small, "%d enemies in %s", waves.to_come, arenas[arena.city].shown);
+        for (i = 0; i < COUNT(wave_kinds); i++) if (waves.number > 5 && wave_kinds[i].from == waves.number) snprintf(small + n, sizeof small - n, ". New: %s", enemies[wave_kinds[i].kind].name);
+    }
     show_banner(big, small, BANNER_LASTS);
 }
 static void arrive(void)
@@ -462,6 +487,15 @@ static void arrive(void)
 }
 static void end_wave(void)
 {
+    if (waves.number == LAST_WAVE && !waves.won) {      /* a moment to enjoy it, and then this runs again */
+        char text[96];
+        snprintf(text, sizeof text, "You beat all %d waves with %d points", LAST_WAVE, score.all);
+        show_banner("YOU WON", text, (int)(WON_LASTS * 1000) - 300);
+        mega->log("the run is won with %d points", score.all);
+        waves.won = 1;
+        waves.wait = WON_LASTS;
+        return;
+    }
     waves.shop = 1;
     waves.bonus = wave_bonus(waves.number);
     score.points += waves.bonus;
@@ -4286,6 +4320,7 @@ static void run_push(BYTE *player)
  * across it, as the player sees it, cuts it there: along the plane through that line and the player's eyes. */
 #define BEAM_ON     0x8ec               /* how long the ray has been on */
 #define BEAM_WAY    0xab4
+#define BEAM_END    0x8fc               /* where it's drawn to */
 #define CUT_NEAR         1.15f          /* from its middle, in planet sizes. Any closer, and he sees too little of it */
 #define CUT_FAR          30.0f          /* it's just a dot from there */
 #define CUT_ACROSS       1.1f           /* how long the line has to be. 2 is from edge to edge */
@@ -5203,6 +5238,7 @@ static Flight *flight_of(int number)
     return NULL;
 }
 
+static void shot_landed(BYTE *shot);
 static void __attribute__((fastcall, force_align_arg_pointer)) my_shot_update(BYTE *shot, void *unused, float seconds)
 {
     Flight *flight;
@@ -5212,7 +5248,9 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_shot_update(BY
     (void)unused;
     if (*(int *)(shot + SHOT_KIND) == 0 && !(shot[0x1c] & 8) && !shot[SHOT_LANDED] && in_open_space(player) && space_blast(player, shot, seconds)) return;
     if (*(int *)(shot + SHOT_KIND) != 1 || !player || !in_free_mode() || (shot[0x1c] & 8) || shot[SHOT_LANDED] || is_extra(number)) {
+        int flies = !shot[SHOT_LANDED] && !(shot[0x1c] & 8);
         real_shot_update(shot, seconds);
+        if (flies && (shot[SHOT_LANDED] || (shot[0x1c] & 8))) shot_landed(shot);
         return;
     }
     flight = flight_of(number);
@@ -5255,6 +5293,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_shot_update(BY
     memcpy(before, at, sizeof before);
     real_shot_update(shot, seconds);
     landed = shot[SHOT_LANDED] || (shot[0x1c] & 8);
+    if (landed) shot_landed(shot);
     if (landed) mega->log("megaton ended near %.0f %.0f %.0f after %.0f, hit %s", before[0], before[1], before[2],
                           *(float *)(shot + SHOT_GONE), class_name(*(BYTE **)(shot + SHOT_HIT)));
     if (!flight->breaker || (!landed && *(float *)(shot + SHOT_GONE) < flight->limit)) return;
@@ -6619,7 +6658,7 @@ static void fly_through(const float *at, float seconds)
 #define BIG_ENEMY        100000.0f      /* m3. The game blows up those over 125000 at once, so the mod moves them itself */
 typedef char (__thiscall *StatesFn)(BYTE *, int, int, void *, void *);
 static StatesFn real_ufo_states;
-static struct { BYTE *ufo; float speed[3], half, seconds, fire; int big; } falling[24];
+static struct { BYTE *ufo; float speed[3], half, seconds, fire; int big; DWORD seen; } falling[24];
 static float game_height(const float *at) { return ((float (__cdecl *)(const float *))AT(HEIGHT_AT))(at); }
 static void game_move(BYTE *object, const float *at, const float *spin)
 {
@@ -6643,9 +6682,10 @@ static void start_fall(BYTE *ufo)
     high = do_height(at) - size[1] / 2;
     if (!(high > FALL_FROM) || !(size[1] > 0)) return;
     for (i = 0; i < COUNT(falling) && falling[i].ufo && falling[i].ufo != ufo; i++) {}
-    if (i == COUNT(falling)) return;
+    if (i == COUNT(falling)) for (i = 0, k = 1; k < COUNT(falling); k++) if ((int)(falling[k].seen - falling[i].seen) < 0) i = k;      /* that one was taken away while it fell */
     memset(&falling[i], 0, sizeof falling[i]);
     falling[i].ufo = ufo;
+    falling[i].seen = GetTickCount();
     falling[i].half = size[1] / 2;
     falling[i].big = size[0] * size[1] * size[2] > BIG_ENEMY || fmaxf(fmaxf(size[0], size[1]), size[2]) > 95;
     fast = sqrtf(dot(was, was));
@@ -6669,6 +6709,7 @@ static char fall_down(unsigned i, int state, void *more, void *most)
     int k;
     if (!(seconds > 0)) return 1;
     falling[i].seconds += seconds;
+    falling[i].seen = GetTickCount();
     speed[1] -= FALL_PULL * seconds;
     fast = sqrtf(dot(speed, speed));
     if (fast > FALL_FASTEST) for (k = 0; k < 3; k++) speed[k] *= FALL_FASTEST / fast;
@@ -6720,10 +6761,13 @@ static char __attribute__((fastcall, force_align_arg_pointer)) my_ufo_states(BYT
     char answer;
     unsigned i;
     (void)unused;
-    if (state != UFO_DYING) return real_ufo_states(states, what, state, more, most);
     for (i = 0; i < COUNT(falling) && falling[i].ufo != ufo; i++) {}
+    if (state != UFO_DYING) {
+        if (what == 1 && i < COUNT(falling)) falling[i].ufo = NULL;
+        return real_ufo_states(states, what, state, more, most);
+    }
     if (what == 0 && i < COUNT(falling)) return fall_down(i, state, more, most);
-    if (i < COUNT(falling) && (what == 1 || what == 3)) falling[i].ufo = NULL;     /* there are other calls too, while it falls */
+    if (i < COUNT(falling) && what == 1) falling[i].ufo = NULL;     /* there are other calls too while it falls, 3 is that it touched something. It falls on */
     answer = real_ufo_states(states, what, state, more, most);
     if (what == 1 && in_free_mode() && !doomed()) start_fall(ufo);
     return answer;
@@ -6763,10 +6807,47 @@ static char __attribute__((fastcall, force_align_arg_pointer)) my_ufo_states(BYT
 #define BOLT_WIDE        6.0f           /* m from him that still hits */
 #define BOLT_HURTS       7.0f
 #define BOLT_LONG        40.0f          /* m, how it looks */
+#define SPIN_RESTS       3.0f           /* a Crown: a ray that goes all the way round, once. Go over or under it */
+#define SPIN_AIMS        1.3f           /* s, a thin ring shows where it'll go */
+#define SPIN_LASTS       3.0f
+#define SPIN_REACH       900.0f
+#define SPIN_WIDE        14.0f          /* m over or under it that still hits */
+#define SPIN_HURTS       20.0f
+#define MAGNET_RESTS       4.0f           /* a Magnet: pulls you to it, and comes at you */
+#define MAGNET_AIMS        1.0f
+#define MAGNET_COMES       3.0f
+#define MAGNET_REACH       900.0f
+#define MAGNET_PUSH        4.0f
+#define FAN_SHOTS        5              /* a Delusion: that many at once, side by side, and then it's somewhere else */
+#define FAN_WIDE         0.07f          /* radians between two */
+#define KEEPS_FAR        500.0f         /* these stay between here */
+#define KEEPS_NEAR       250.0f         /* and here */
+#define BOSS_NEAR        6.0f           /* m from it that still hits it */
+#define BOSS_BURNS       0.4f           /* s between two hits by heat vision */
+#define BOSS_RESTS       3.0f           /* s after it touched him */
+#define SLAM_HIGH        350.0f         /* a Drop: goes over him, hangs there, and falls */
+#define SLAM_HANGS       0.9f
+#define SLAM_FALLS       500.0f         /* m/s */
+#define SLAM_WIDE        150.0f
+#define SLAM_HURTS       30.0f
 #define RAM_PUSH         5.0f           /* the game's own megaton pushes you as hard */
 #define SMASH_SPEED      200.0f         /* m/s. When you fly at least this fast, you go through them */
-static const int wave_kinds[] = {5, 0, 1, 4, 11};           /* in enemies[]. A wave has as many of these as its number */
-static struct { BYTE *ufo; int laser, shoots, burst, chases, on, steered, pulled, dazed; float age, leaves, place[3], speed[3], half, time, end[3], burnt, turn[4], hit_at; int faces, tough, lives; BYTE *dot; } hunters[16];
+enum { RAMS, WALKS, SHOOTS, SPINS, PULLS, BLINKS, CHARGES, BEAMS, SLAMS };      /* the last three are bosses */
+static int job_of(int kind)
+{
+    switch (kind) {
+    case LASER_KIND: return WALKS;
+    case SHOOTER_KIND: return SHOOTS;
+    case 7: return SPINS;
+    case 8: return PULLS;
+    case 13: return BLINKS;
+    case 17: return CHARGES;
+    case 14: return BEAMS;
+    case 10: return SLAMS;
+    }
+    return RAMS;
+}
+static struct { BYTE *ufo; int kind, job, boss; float rest; int laser, shoots, burst, chases, on, steered, pulled, dazed; float age, leaves, place[3], speed[3], half, time, end[3], burnt, turn[4], hit_at; int faces, tough, lives; BYTE *dot; } hunters[16];
 static struct { float place[3], speed[3], left; } bolts[48];
 static struct { BYTE *was[64]; int count, kind; float left; } spawned = {.kind = -1};
 
@@ -6798,7 +6879,7 @@ static void before_spawn(int kind)
 static void find_spawned(List *list, float seconds)
 {
     unsigned i;
-    int k;
+    int k, n;
     if (spawned.kind < 0) return;
     for (i = 0; list && i < list->count; i++) {
         BYTE *ufo = list->items[i];
@@ -6812,8 +6893,12 @@ static void find_spawned(List *list, float seconds)
         hunters[k].chases = spawned.kind < COUNT(enemies);
         hunters[k].laser = !hunters[k].chases || spawned.kind == LASER_KIND;
         hunters[k].shoots = spawned.kind == SHOOTER_KIND;
+        hunters[k].kind = spawned.kind;
+        hunters[k].job = hunters[k].chases ? job_of(spawned.kind) : WALKS;
+        hunters[k].boss = hunters[k].job >= CHARGES;
+        for (n = 0; n < COUNT(boss_kinds); n++) if (boss_kinds[n] == spawned.kind) waves.bosses &= ~(1 << n);
         if (hunters[k].chases && waves.to_come > 0) waves.to_come--;
-        mega->log("enemy %p %s", ufo, !hunters[k].chases ? "fires at you" : hunters[k].laser ? "comes to fire at you" : hunters[k].shoots ? "comes to shoot at you" : "comes to ram you");
+        mega->log("enemy %p %s", ufo, !hunters[k].chases ? "fires at you" : hunters[k].laser ? "comes to fire at you" : hunters[k].shoots ? "comes to shoot at you" : hunters[k].boss ? "is a boss" : hunters[k].job == RAMS ? "comes to ram you" : "comes after you its own way");
     }
     if ((spawned.left -= seconds) <= 0) spawned.kind = -1;
 }
@@ -6840,7 +6925,7 @@ static void (*do_kill)(BYTE *, const float *) = game_kill;
 static int hurt(float points)
 {
     if (health.beaten > 0) return 0;
-    health.left -= points;
+    health.left -= rogue.on && waves.harder > 0 ? points * waves.harder : points;
     health.calm = 0;
     if (health.left > 0) return 0;
     health.left = 0;
@@ -7005,7 +7090,7 @@ static void (*do_remove)(BYTE *, BYTE *) = game_remove;
 /* What an enemy does to a city is a part of its own, that the game runs every frame. The ones after you are after you only, so
  * the game doesn't get to run it for them. */
 typedef char (__thiscall *AttackFn)(BYTE *part, float seconds);
-static const DWORD attack_tables[] = {0xa03944, 0xa030c4, 0xa02f6c, 0xa03284, 0xa06564};     /* of the kinds in wave_kinds */
+static const DWORD attack_tables[] = {0xa03944, 0xa030c4, 0xa02f6c, 0xa03284, 0xa06564, 0xa03a24, 0xa04b64, 0xa0343c, 0xa03844, 0xa038d4, 0xa03304};     /* of the kinds in wave_kinds and boss_kinds */
 #define ATTACK_RUNS      0x10           /* in those */
 #define ATTACK_OF        4              /* in the part: the enemy */
 static AttackFn real_attacks[COUNT(attack_tables)];
@@ -7020,7 +7105,7 @@ static char __attribute__((thiscall, force_align_arg_pointer)) my_attack(BYTE *p
 
 static void connect_attacks(void)
 {
-    static const DWORD was[] = {0x5cf980, 0x49f590, 0x49f590, 0x49f590, 0x4f6570};
+    static const DWORD was[] = {0x5cf980, 0x49f590, 0x49f590, 0x49f590, 0x4f6570, 0x4a7050, 0x49f590, 0x49f590, 0x536090, 0x5f2f50, 0x49f590};
     DWORD old;
     int i;
     for (i = 0; i < COUNT(attack_tables); i++) {
@@ -7059,22 +7144,27 @@ static float dots_left(BYTE **dots, int n)
     return left;
 }
 
-/* The one with the ray takes more hits than the others. */
+/* The one with the ray takes more hits than the others, and a boss even more. */
+static int lives_of(int i) { return hunters[i].boss ? waves.number == LAST_WAVE ? 10 : smaller(8 + 2 * (waves.number / 5), 20) : hunters[i].laser ? WALKER_LIVES : 1; }
+static void say_lives(int i)
+{
+    say("The %s takes %d more hit%s", hunters[i].boss ? enemies[hunters[i].kind].name : "laser walker", hunters[i].lives, hunters[i].lives == 1 ? "" : "s");
+}
 static void run_tough(int i)
 {
     BYTE *dots[16];
     int n = find_dots(hunters[i].ufo, dots, COUNT(dots), 0, 0), k, left;
     if (!hunters[i].tough) {
-        if (!hunters[i].lives) hunters[i].lives = WALKER_LIVES;
+        if (!hunters[i].lives) hunters[i].lives = lives_of(i);
         if (!n) return;
-        for (k = 0; k < n; k++) { *(float *)(dots[k] + DOT_LEFT) *= (float)WALKER_LIVES / n; *(float *)(dots[k] + DOT_FULL) *= (float)WALKER_LIVES / n; }
+        for (k = 0; k < n; k++) { *(float *)(dots[k] + DOT_LEFT) *= (float)hunters[i].lives / n; *(float *)(dots[k] + DOT_FULL) *= (float)hunters[i].lives / n; }
         hunters[i].tough = 1;
-        mega->log("enemy %p has %d red dots and takes %d hits", hunters[i].ufo, n, WALKER_LIVES);
+        mega->log("enemy %p has %d red dots and takes %d hits", hunters[i].ufo, n, hunters[i].lives);
     }
     left = (int)ceilf(dots_left(dots, n) - 0.01f);
     if (left <= 0 || left >= hunters[i].lives) return;
     hunters[i].lives = left;
-    say("The laser walker takes %d more hit%s", left, left == 1 ? "" : "s");
+    say_lives(i);
     mega->log("enemy %p was hit on a red dot, %d to go", hunters[i].ufo, left);
 }
 
@@ -7091,7 +7181,7 @@ static void __attribute__((thiscall, force_align_arg_pointer)) my_kill(BYTE *ufo
     int i, k, n;
     BYTE *dots[16];
     for (i = 0; i < COUNT(hunters); i++) {
-        if (hunters[i].ufo != ufo || !hunters[i].laser || hunters[i].lives <= 1 || is_dying(ufo)) continue;
+        if (hunters[i].ufo != ufo || hunters[i].lives <= 1 || is_dying(ufo)) continue;
         n = find_dots(ufo, dots, COUNT(dots), 0, 0);
         if (n && dots_left(dots, n) <= 0) break;
         if (hunters[i].hit_at && hunters[i].age - hunters[i].hit_at < 0.4f) return;         /* still the same hit */
@@ -7099,11 +7189,52 @@ static void __attribute__((thiscall, force_align_arg_pointer)) my_kill(BYTE *ufo
         hunters[i].lives -= (int)(megaton_until - GetTickCount()) > 0 ? 3 : 1;
         if (hunters[i].lives <= 0) break;
         for (k = 0; k < n; k++) *(float *)(dots[k] + DOT_LEFT) = (float)hunters[i].lives / n;
-        say("The laser walker takes %d more hit%s", hunters[i].lives, hunters[i].lives == 1 ? "" : "s");
+        say_lives(i);
         mega->log("enemy %p was hit, %d to go", ufo, hunters[i].lives);
         return;
     }
     kill_it(ufo, at, way, hard, effect);
+}
+
+/* A boss has no red dots, or hides them, and the game thinks nothing of a shot anywhere else. So the mod counts those itself. */
+static void hit_boss(int i, int many)
+{
+    BYTE *dots[16];
+    int n, k;
+    if (!hunters[i].ufo || !hunters[i].boss || hunters[i].leaves || is_dying(hunters[i].ufo) || !hunters[i].lives) return;
+    hunters[i].hit_at = hunters[i].age;
+    if ((hunters[i].lives -= many) <= 0) {
+        hunters[i].lives = 1;
+        mega->log("boss %p is beaten", hunters[i].ufo);
+        do_kill(hunters[i].ufo, place_of(hunters[i].ufo));
+        return;
+    }
+    n = find_dots(hunters[i].ufo, dots, COUNT(dots), 0, 0);
+    for (k = 0; k < n; k++) *(float *)(dots[k] + DOT_LEFT) = (float)hunters[i].lives / n;
+    say_lives(i);
+    mega->log("boss %p was hit, %d to go", hunters[i].ufo, hunters[i].lives);
+}
+static void shot_landed(BYTE *shot)
+{
+    const float *at = (float *)(shot + SHOT_HIT_AT), *there = (float *)(shot + SHOT_AT);
+    int i, k, in, in_there;
+    if (!rogue.on) return;
+    for (i = 0; i < COUNT(hunters); i++) {
+        const float *box;
+        if (!hunters[i].ufo || !hunters[i].boss) continue;
+        box = box_of(hunters[i].ufo);
+        for (in = in_there = 1, k = 0; k < 3; k++) {
+            if (at[k] < box[k] - BOSS_NEAR || at[k] > box[k + 3] + BOSS_NEAR) in = 0;
+            if (there[k] < box[k] - BOSS_NEAR || there[k] > box[k + 3] + BOSS_NEAR) in_there = 0;
+        }
+        if (in || in_there) { hit_boss(i, *(int *)(shot + SHOT_KIND) == 1 ? 3 : 1); return; }
+    }
+}
+/* Heat vision takes one for every moment it's on it. */
+static void burn_boss(BYTE *player, int i)
+{
+    if (!(*(float *)(player + BEAM_ON) > 0) || hunters[i].age - hunters[i].hit_at < BOSS_BURNS) return;
+    if (off_line(place_of(hunters[i].ufo), (float *)(player + 0x194), (float *)(player + BEAM_END)) < hunters[i].half * 0.8f) hit_boss(i, 1);
 }
 
 static void rows_of(const float *ahead, float rows[3][3])       /* sideways, up, ahead */
@@ -7173,6 +7304,139 @@ static void face_him(int i, const float *place, const float *at, float seconds)
     if ((int)hunters[i].age / 5 != (int)(hunters[i].age - seconds) / 5) mega->log("enemy %p: the red dot is %.0f degrees away from him", ufo, acosf(fmaxf(fminf(dot(out, way) / sqrtf(dot(out, out)), 1), -1)) * 57.29578f);
 }
 
+/* The ray of a Crown turns in the plane it and he were in when it started to aim. */
+static void spin_plane(int i, float *ahead, float *side)
+{
+    static const float up[3] = {0, 1, 0};
+    memcpy(ahead, hunters[i].end, 12);
+    cross(side, up, ahead);
+    if (!make_unit(side)) { side[0] = 1; side[1] = side[2] = 0; }
+}
+static float spin_angle(float time) { return 3.1415927f * (1 + 2 * (time - SPIN_RESTS - SPIN_AIMS) / SPIN_LASTS); }     /* it starts behind it, so he has half a turn */
+static void run_spin(BYTE *player, int i, const float *from, float seconds)
+{
+    const float *at = (float *)(player + 0x194);
+    float way[3], ahead[3], side[3], was = hunters[i].time, a, b, off, he;
+    int k;
+    if (was < SPIN_RESTS) {
+        if (apart(at, from) > SPIN_REACH || health.beaten > 0) return;
+        if ((hunters[i].time += seconds) < SPIN_RESTS) return;
+        for (k = 0; k < 3; k++) way[k] = at[k] - from[k];
+        if (!make_unit(way)) { hunters[i].time = 0; return; }
+        memcpy(hunters[i].end, way, 12);
+        return;
+    }
+    hunters[i].time += seconds;
+    if (hunters[i].time > SPIN_RESTS + SPIN_AIMS + SPIN_LASTS) { hunters[i].time = 0; return; }
+    if (hunters[i].time < SPIN_RESTS + SPIN_AIMS || health.beaten > 0) return;
+    was = fmaxf(was, SPIN_RESTS + SPIN_AIMS);
+    spin_plane(i, ahead, side);
+    for (k = 0; k < 3; k++) way[k] = at[k] - from[k];
+    a = dot(way, ahead);
+    b = dot(way, side);
+    for (off = 0, k = 0; k < 3; k++) off += (way[k] - ahead[k] * a - side[k] * b) * (way[k] - ahead[k] * a - side[k] * b);
+    he = atan2f(b, a);
+    if (he < 0) he += 6.2831853f;
+    if (he < 3.1415927f) he += 6.2831853f;
+    if (he < spin_angle(was) || he >= spin_angle(hunters[i].time) || sqrtf(off) > SPIN_WIDE || a * a + b * b > SPIN_REACH * SPIN_REACH) return;
+    if (!hurt(SPIN_HURTS)) say("The %s's ray hit you! Go over or under it", enemies[hunters[i].kind].name);
+    mega->log("a turning ray hit him, health %.0f", health.left);
+}
+
+/* Pulls him to it, and then it rams him. */
+static void run_pull(BYTE *player, int i, const float *from, float away, float seconds)
+{
+    const float *at = (float *)(player + 0x194);
+    float way[3], strength = GLOBAL(BYTE *, GAME)[0x1880] ? MAGNET_PUSH * 0.3f : MAGNET_PUSH;
+    int k;
+    if (hunters[i].time < MAGNET_RESTS && (away > MAGNET_REACH || health.beaten > 0)) return;
+    hunters[i].time += seconds;
+    if (hunters[i].burst) { if (hunters[i].time > MAGNET_RESTS + MAGNET_AIMS + MAGNET_COMES) hunters[i].time = hunters[i].burst = 0; return; }
+    if (hunters[i].time < MAGNET_RESTS + MAGNET_AIMS) return;
+    hunters[i].burst = 1;
+    if (away > MAGNET_REACH || health.beaten > 0) return;
+    for (k = 0; k < 3; k++) way[k] = from[k] - at[k];
+    if (!make_unit(way)) return;
+    for (k = 0; k < 3; k++) way[k] *= strength;
+    do_set_speed(player, way);
+    say("The %s pulls you in!", enemies[hunters[i].kind].name);
+    mega->log("enemy %p pulls him in from %.0f m", hunters[i].ufo, away);
+}
+
+/* Shoots a fan, and is on another side of him after that. */
+static void run_blinker(BYTE *player, int i, float *place, float away, float seconds)
+{
+    const float *at = (float *)(player + 0x194);
+    float way[3], side[3], turn, far_off;
+    static const float up[3] = {0, 1, 0};
+    int k, b, n;
+    if (away > BOLT_REACH || health.beaten > 0) { hunters[i].time = fminf(hunters[i].time + seconds, BOLT_RESTS - BOLT_GLOWS); return; }
+    if ((hunters[i].time += seconds) < BOLT_RESTS) return;
+    hunters[i].time = 0;
+    for (k = 0; k < 3; k++) way[k] = at[k] - place[k];
+    if (!make_unit(way)) return;
+    cross(side, up, way);
+    if (!make_unit(side)) { side[0] = 1; side[1] = side[2] = 0; }
+    for (n = 0, b = 0; b < COUNT(bolts) && n < FAN_SHOTS; b++) {
+        if (bolts[b].left > 0) continue;
+        turn = (n++ - (FAN_SHOTS - 1) / 2) * FAN_WIDE;
+        memcpy(bolts[b].place, place, 12);
+        for (k = 0; k < 3; k++) bolts[b].speed[k] = (way[k] * cosf(turn) + side[k] * sinf(turn)) * BOLT_SPEED;
+        bolts[b].left = BOLT_LASTS;
+    }
+    turn = atan2f(place[2] - at[2], place[0] - at[0]) + 1.6f + rand() % 100 * 0.031f;
+    far_off = 350 + rand() % 100;
+    place[0] = at[0] + cosf(turn) * far_off;
+    place[1] = at[1] + 40 + rand() % 80;
+    place[2] = at[2] + sinf(turn) * far_off;
+    memset(hunters[i].speed, 0, sizeof hunters[i].speed);
+    mega->log("enemy %p shot %d at once and is on another side now", hunters[i].ufo, n);
+}
+
+/* Where a Drop goes: over him, then straight down to where he was. Gives how fast. */
+static float run_slam(BYTE *player, int i, const float *place, float *way, float seconds)
+{
+    const float *at = (float *)(player + 0x194);
+    float half = hunters[i].half, over[3];
+    int k;
+    hunters[i].time += seconds;
+    if (hunters[i].burst == 0) {
+        memcpy(over, at, 12);
+        over[1] += SLAM_HIGH;
+        for (k = 0; k < 3; k++) way[k] = over[k] - place[k];
+        if (apart(over, place) > 40 || health.beaten > 0) return fmaxf(250, apart(over, place));
+        hunters[i].burst = 1;
+        hunters[i].time = 0;
+        hunters[i].end[1] = at[1];
+    }
+    way[0] = way[2] = 0;
+    way[1] = -1;
+    if (hunters[i].burst == 1) {
+        if (hunters[i].time < SLAM_HANGS) return 0;
+        hunters[i].burst = 2;
+        hunters[i].time = 0;
+    }
+    if (hunters[i].burst == 2) {
+        if (place[1] > hunters[i].end[1] && do_height(place) - half > 8 && hunters[i].time < 3) return SLAM_FALLS;
+        hunters[i].burst = 3;
+        hunters[i].time = 0;
+        do_play(BUILDING_BLAST, place, 5, 0, 0);
+        mega->log("enemy %p slams down, %.0f m from him", hunters[i].ufo, apart(at, place));
+        hunters[i].rest = BOSS_RESTS;
+        if (apart(at, place) < SLAM_WIDE + half && !(health.beaten > 0)) { char text[64]; snprintf(text, sizeof text, "The %s slammed down on you!", enemies[hunters[i].kind].name); knock(player, place, RAM_PUSH, SLAM_HURTS, text); }
+    }
+    if (hunters[i].time > BOSS_RESTS) hunters[i].burst = 0;
+    return 0;
+}
+
+/* It's gone without being beaten, so another one comes. */
+static void comes_again(int i)
+{
+    int k;
+    waves.to_come++;
+    for (k = 0; k < COUNT(boss_kinds); k++) if (hunters[i].boss && boss_kinds[k] == hunters[i].kind) waves.bosses |= 1 << k;
+}
+
 /* Gives 0 when it's over for this one. */
 static int run_hunter(BYTE *player, int i, float fast, const float *his_speed, float seconds)
 {
@@ -7180,7 +7444,7 @@ static int run_hunter(BYTE *player, int i, float fast, const float *his_speed, f
     const float *at = (float *)(player + 0x194);
     BYTE *ufo = hunters[i].ufo;
     float place[3], way[3], away, want, high, low, half;
-    int k, walks;
+    int k, walks, job = hunters[i].job, keeps = job == SHOOTS || job == SPINS || job == PULLS || job == BLINKS || job == BEAMS;
     if (hunters[i].steered) memcpy(place, hunters[i].place, 12);
     else memcpy(place, place_of(ufo), 12);
     if (!hunters[i].half) {
@@ -7190,12 +7454,13 @@ static int run_hunter(BYTE *player, int i, float fast, const float *his_speed, f
     }
     half = hunters[i].half;
     hunters[i].age += seconds;
-    if (hunters[i].laser) run_tough(i);
+    if (hunters[i].laser || hunters[i].boss) run_tough(i);
+    if (hunters[i].boss && hunters[i].chases) burn_boss(player, i);
     for (k = 0; k < 3; k++) way[k] = at[k] - place[k];
     away = sqrtf(dot(way, way));
     if (!hunters[i].chases && !(away < HUNT_LOST)) return 0;
     if (!hunters[i].leaves && hunters[i].chases && (!wave_runs() || !(away < HUNT_LOST))) {
-        if (wave_runs()) waves.to_come++;    /* you flew away from it, so another one comes */
+        if (wave_runs()) comes_again(i);     /* you flew away from it */
         hunters[i].leaves = 0.001f;
         hunters[i].on = 0;
         mega->log("enemy %p flies away", ufo);
@@ -7204,9 +7469,25 @@ static int run_hunter(BYTE *player, int i, float fast, const float *his_speed, f
         hunters[i].leaves += seconds;
         if (hunters[i].leaves > HUNT_LEAVES) { do_remove(*(BYTE **)(player + 0x610), ufo); return 0; }
     } else if (hunters[i].laser) run_laser(player, i, place, seconds);
-    else if (hunters[i].shoots && hunters[i].age >= 1) run_shooter(player, i, place, away, his_speed, seconds);
+    else if (hunters[i].age >= 1) {
+        if (hunters[i].shoots) run_shooter(player, i, place, away, his_speed, seconds);
+        else if (job == SPINS) run_spin(player, i, place, seconds);
+        else if (job == PULLS) run_pull(player, i, place, away, seconds);
+        else if (job == BLINKS) run_blinker(player, i, place, away, seconds);
+        else if (job == BEAMS) run_laser(player, i, place, seconds);
+    }
     if (!hunters[i].chases || hunters[i].age < 1) return 1;
-    if (!hunters[i].laser && !hunters[i].leaves && away < half + 6 && (!hunters[i].shoots || fast >= SMASH_SPEED)) {
+    if (hunters[i].rest > 0) hunters[i].rest -= seconds;
+    if (hunters[i].boss) {                  /* flying through one is a hit, but it hurts you too */
+        if (!hunters[i].leaves && away < half + 6 && hunters[i].rest <= 0 && !(job == SLAMS && hunters[i].burst == 2) && !(health.beaten > 0)) {
+            char text[64];
+            snprintf(text, sizeof text, "The %s rammed you!", enemies[hunters[i].kind].name);
+            hunters[i].rest = BOSS_RESTS;
+            if (fast >= SMASH_SPEED) do_kill(ufo, place);
+            knock(player, place, RAM_PUSH, job == CHARGES ? 30 : 15, text);
+            return 1;
+        }
+    } else if (!hunters[i].laser && !hunters[i].leaves && away < half + 6 && (!keeps || job == PULLS || fast >= SMASH_SPEED)) {
         if (fast < SMASH_SPEED) knock(player, place, RAM_PUSH, 25, "An enemy rammed you!");
         else { mega->log("he flew through enemy %p at %.0f m/s", ufo, fast); earn(HIT_ENEMY); }
         do_play(BUILDING_BLAST, place, 5, 0, 0);
@@ -7215,6 +7496,10 @@ static int run_hunter(BYTE *player, int i, float fast, const float *his_speed, f
     }
     want = fmaxf(wave_speed(waves.number), fminf(away / 3, 1500));
     if (hunters[i].shoots) want = away > BOLT_FAR ? want : away < BOLT_NEAR ? -BOLT_BACKS : 0;
+    else if (keeps && !(job == PULLS && hunters[i].burst)) want = away > KEEPS_FAR + half ? want : away < KEEPS_NEAR + half ? -BOLT_BACKS : 0;
+    if (job == SPINS && hunters[i].time >= SPIN_RESTS) want = 0;       /* it stands still, so the ring shows where the ray goes */
+    if (job == CHARGES) want = hunters[i].rest > 0 ? away < 350 + half ? -200 : 0 : want * 1.2f;
+    if (job == SLAMS && !hunters[i].leaves) { want = run_slam(player, i, place, way, seconds); away = sqrtf(dot(way, way)); }
     walks = hunters[i].laser && !hunters[i].leaves;
     if (walks) {
         way[1] = 0;
@@ -7222,7 +7507,7 @@ static int run_hunter(BYTE *player, int i, float fast, const float *his_speed, f
         want = away > LASER_REACH ? LASER_HURRIES : away > LASER_STAYS ? LASER_WALKS : 0;
     }
     for (k = 0; k < 3; k++) {
-        hunters[i].speed[k] += ((away > 0 ? way[k] / away * want : 0) - hunters[i].speed[k]) * (1 - expf(-3 * seconds));
+        hunters[i].speed[k] += ((away > 0 ? way[k] / away * want : 0) - hunters[i].speed[k]) * (1 - expf((job == SLAMS ? -12 : -3) * seconds));
         if (hunters[i].leaves) hunters[i].speed[k] = k == 1 ? hunters[i].leaves * 100 : hunters[i].speed[k] * expf(-seconds);
         place[k] += hunters[i].speed[k] * seconds;
     }
@@ -7231,13 +7516,13 @@ static int run_hunter(BYTE *player, int i, float fast, const float *his_speed, f
         place[1] += (LASER_STANDS - do_height(place)) * (1 - expf(-1.5f * seconds));
     }
     high = do_height(place) - half;
-    low = walks ? -1e9f : away > 300 || hunters[i].shoots ? 90 : 5;          /* over the buildings until it's close */
+    low = walks ? -1e9f : job == SLAMS ? 5 : away > 300 || keeps ? 90 : 5;          /* over the buildings until it's close */
     if (high < low) { place[1] += fminf(low - high, 60 * seconds + (high < 0 ? -high : 0)); if (hunters[i].speed[1] < 0) hunters[i].speed[1] = 0; }
     memcpy(ufo + UFO_PLACE, place, 12);
     for (k = 0; k < 3; k++) ((float *)(ufo + UFO_SPEED))[k] = hunters[i].speed[k] * seconds;    /* it goes on like this when it dies */
     memcpy(hunters[i].place, place, 12);
     hunters[i].steered = 1;
-    if (!hunters[i].laser && !hunters[i].leaves) face_him(i, place, at, seconds);
+    if (!hunters[i].laser && !hunters[i].leaves && job != SLAMS) face_him(i, place, at, seconds);
     do_move(ufo, place, hunters[i].faces ? hunters[i].turn : still);
     if ((int)hunters[i].age / 5 != (int)(hunters[i].age - seconds) / 5) mega->log("enemy %p is %.0f m from him, going %.0f m/s. The game pulled at it %d times", ufo, away, sqrtf(dot(hunters[i].speed, hunters[i].speed)), hunters[i].pulled);
     return 1;
@@ -7264,13 +7549,25 @@ static void __attribute__((thiscall, force_align_arg_pointer)) my_move_object(BY
     move_it(object, place, turn);
 }
 
+/* A boss comes first, then a kind that's new in this wave, then anything. */
+static int pick_kind(const int *here)
+{
+    int k, n = waves.number;
+    for (k = 0; k < COUNT(boss_kinds); k++) if (waves.bosses & 1 << k) return boss_kinds[k];
+    for (k = 0; k < COUNT(wave_kinds) && !waves.debut; k++) if (n > 1 && wave_kinds[k].from == n) { waves.debut = 1; return wave_kinds[k].kind; }
+    do k = rand() % COUNT(wave_kinds); while (wave_kinds[k].from > n);
+    k = wave_kinds[k].kind;
+    if (job_of(k) != RAMS && here[k] > n / (job_of(k) <= SHOOTS ? 4 : 8)) return wave_kinds[0].kind;
+    return k;
+}
+
 static void run_enemies(BYTE *player, float seconds)
 {
     static float was[3];
     const float *at = (float *)(player + 0x194);
     BYTE *planet = *(BYTE **)(player + NEAR_PLANET);
     float moved, fast, before[3], his_speed[3];
-    int i, chasing = 0, lasers = 0, shooters = 0, home;
+    int i, chasing = 0, here[COUNT(enemies)] = {0}, home;
     List *list;
     if (!(seconds > 0)) return;
     run_health(seconds);
@@ -7294,7 +7591,7 @@ static void run_enemies(BYTE *player, float seconds)
     find_spawned(list, seconds);
     for (i = 0; i < COUNT(hunters); i++) {
         if (!hunters[i].ufo) continue;
-        if (!list || !is_listed(list, hunters[i].ufo)) { if (hunters[i].chases && !hunters[i].leaves && wave_runs()) waves.to_come++; hunters[i].ufo = NULL; continue; }     /* a trip to another city */
+        if (!list || !is_listed(list, hunters[i].ufo)) { if (hunters[i].chases && !hunters[i].leaves && wave_runs()) comes_again(i); hunters[i].ufo = NULL; continue; }     /* a trip to another city */
         if (is_dazed(hunters[i].ufo)) {         /* the game throws it around, and it comes after him again when that's over */
             if (!hunters[i].dazed) mega->log("enemy %p is hit but not dead", hunters[i].ufo);
             hunters[i].dazed = 1;
@@ -7307,22 +7604,20 @@ static void run_enemies(BYTE *player, float seconds)
         if (hunters[i].dazed) { hunters[i].dazed = 0; mega->log("enemy %p goes on after the hit, state %d", hunters[i].ufo, *(int *)(hunters[i].ufo + UFO_STATE_NOW)); }
         if (is_dying(hunters[i].ufo)) {
             mega->log("the enemy after you is done for");
-            earn(hunters[i].laser ? HIT_WALKER : HIT_ENEMY);
+            earn(hunters[i].boss ? HIT_BOSS : hunters[i].laser ? HIT_WALKER : HIT_ENEMY);
             hunters[i].ufo = NULL;
             continue;
         }
         if (!run_hunter(player, i, fast, his_speed, seconds)) { hunters[i].ufo = NULL; continue; }
         chasing += hunters[i].chases && !hunters[i].leaves;
-        lasers += hunters[i].chases && !hunters[i].leaves && hunters[i].laser;
-        shooters += hunters[i].chases && !hunters[i].leaves && hunters[i].shoots;
+        if (hunters[i].chases && !hunters[i].leaves) here[hunters[i].kind]++;
     }
     waves.alive = chasing;
     if (!wave_runs() || !arena.there || (waves.wait -= seconds) > 0 || want_spawn || spawned.kind >= 0) return;
     if (!enemies_left()) { end_wave(); return; }
     if (!waves.to_come || chasing >= wave_at_once(waves.number) || !list || list->count >= 14) return;
     waves.wait = fmaxf(3 - 0.3f * waves.number, 1);
-    next_kind = wave_kinds[rand() % smaller(waves.number, COUNT(wave_kinds))];
-    if ((next_kind == LASER_KIND && lasers > waves.number / 4) || (next_kind == SHOOTER_KIND && shooters > waves.number / 4)) next_kind = wave_kinds[0];
+    next_kind = pick_kind(here);
     want_spawn = 1;
 }
 
@@ -7369,6 +7664,32 @@ static void draw_ray(BYTE *player, const float *from, const float *to, float wid
 static void game_glow_at(const float *at, const float *color, float size) { ((void (__cdecl *)(const float *, const float *, float, int, int))AT(0x640140))(at, color, size, 0, 1); }
 static void (*do_shine)(const float *, const float *, float) = game_glow_at;
 static int rays_drawn;
+#define RING_PARTS       32
+static void draw_spin(BYTE *player, int i)
+{
+    static const float glow[4] = {1, 0.15f, 0.08f, 1};
+    float red[4] = {1, 0.12f, 0.06f, 1}, hot[4] = {1, 0.8f, 0.7f, 1}, from[3], ahead[3], side[3], end[3], last[3], turn, time = hunters[i].time;
+    int k, n;
+    if (time < SPIN_RESTS) return;
+    memcpy(from, place_of(hunters[i].ufo), 12);
+    spin_plane(i, ahead, side);
+    if (time < SPIN_RESTS + SPIN_AIMS) {
+        red[3] = 0.5f;
+        for (n = 0; n <= RING_PARTS; n++) {
+            turn = n * 6.2831853f / RING_PARTS;
+            for (k = 0; k < 3; k++) end[k] = from[k] + (ahead[k] * cosf(turn) + side[k] * sinf(turn)) * SPIN_REACH / 2;
+            if (n) draw_ray(player, last, end, 0.5f, red);
+            memcpy(last, end, 12);
+        }
+        do_shine(from, glow, (time - SPIN_RESTS) / SPIN_AIMS);
+        return;
+    }
+    turn = spin_angle(time);
+    for (k = 0; k < 3; k++) end[k] = from[k] + (ahead[k] * cosf(turn) + side[k] * sinf(turn)) * SPIN_REACH;
+    draw_ray(player, from, end, 3, red);
+    draw_ray(player, from, end, 1, hot);
+    do_shine(from, glow, 0.6f);
+}
 static void draw_lasers(BYTE *player)
 {
     static const float glow[4] = {1, 0.15f, 0.08f, 1};
@@ -7387,7 +7708,16 @@ static void draw_lasers(BYTE *player)
     }
     for (i = 0; i < COUNT(hunters); i++) {              /* it lights up before it shoots */
         float lit = (hunters[i].time - BOLT_RESTS) / BOLT_GLOWS + 1;
-        if (hunters[i].ufo && hunters[i].shoots && !hunters[i].leaves && lit > 0) do_shine(place_of(hunters[i].ufo), glow, 0.9f * fminf(lit, 1));
+        if (!hunters[i].ufo || hunters[i].leaves) continue;
+        if ((hunters[i].shoots || hunters[i].job == BLINKS) && lit > 0) do_shine(place_of(hunters[i].ufo), glow, 0.9f * fminf(lit, 1));
+        if (hunters[i].job == SPINS) draw_spin(player, i);
+        if (hunters[i].job == PULLS && hunters[i].time > MAGNET_RESTS && !hunters[i].burst) {
+            static const float blue[4] = {0.15f, 0.4f, 1, 1};
+            float line[4] = {0.3f, 0.6f, 1, 0.8f};
+            lit = (hunters[i].time - MAGNET_RESTS) / MAGNET_AIMS;
+            do_shine(place_of(hunters[i].ufo), blue, lit);
+            draw_ray(player, place_of(hunters[i].ufo), (float *)(player + 0x194), 0.2f + 0.6f * lit, line);
+        }
     }
     for (i = 0; i < COUNT(bolts); i++) {
         float red[4] = {1, 0.25f, 0.08f, 1}, hot[4] = {1, 0.85f, 0.7f, 1}, tail[3];
@@ -7866,7 +8196,7 @@ static void paint_shop(const char *told)
         snprintf(text, sizeof text, "%d", costs);
         words(costs ? text : "max", SHOP_W - 10, y, 26, color, TA_RIGHT);
     }
-    snprintf(text, sizeof text, "Start wave %d", waves.number + 1);
+    snprintf(text, sizeof text, waves.number >= LAST_WAVE ? "Go on to wave %d (endless)" : "Start wave %d", waves.number + 1);
     words(text, 10, 66 + SHOP * 42 + 14, 30, rogue.row == NEXT_WAVE ? PURPLE : WHITE, TA_LEFT);
     words(*told ? told : vr_seen ? "Stick: choose     Trigger: buy     Both sticks in: next wave" : "Up / Down: choose     Enter: buy     Keypad 0: next wave", 10, SHOP_H - 38, 20, WHITE, TA_LEFT);
     finish_ink(SHOP_W, SHOP_H);
@@ -7921,8 +8251,11 @@ static void show_hud(int on)
         int top = 0;
         if (score.many && (int)(score.until - GetTickCount()) > 0)
             snprintf(news, sizeof news, "+%d  %d %s", score.many * destroyed[score.kind].points, score.many, score.many == 1 ? destroyed[score.kind].one : destroyed[score.kind].many);
-        snprintf(wave_text, sizeof wave_text, "WAVE %d", waves.number);
+        int i, bosses = 0, lives = 0;
+        for (i = 0; i < COUNT(hunters); i++) if (hunters[i].ufo && hunters[i].boss && !hunters[i].leaves) { bosses++; lives += hunters[i].lives; }
+        snprintf(wave_text, sizeof wave_text, waves.number > LAST_WAVE ? "WAVE %d" : "WAVE %d / %d", waves.number, LAST_WAVE);
         snprintf(left_text, sizeof left_text, waves.shop ? "done" : enemies_left() == 1 ? "1 enemy left" : "%d enemies left", enemies_left());
+        if (bosses) snprintf(left_text, sizeof left_text, "%s: %d hit%s left", bosses > 1 ? "Bosses" : "Boss", lives, lives == 1 ? "" : "s");
         snprintf(points_text, sizeof points_text, "%d points", score.points);
         snprintf(now, sizeof now, "%d|%s|%s|%s|%s", rogue.on, wave_text, left_text, points_text, news);
         if (!strcmp(now, last)) return;
@@ -8368,7 +8701,6 @@ static int connect_blast(void)
 #define ADD_GLOW    0x640140            /* cdecl(place, color, size, 0, 1) */
 #define TRAIL_LOOK  0xa80b00
 #define TRAIL_COLOR 0xa8b468
-#define BEAM_END    0x8fc               /* where it's drawn to */
 #define BEAM_FROM   0x194
 #define TRAIL       0x910               /* the ray's memory: lists of points and what they are on */
 #define TRAIL_SIZE  0x84

@@ -111,6 +111,19 @@ static void test_live(BYTE *player)
     MoveFileExA(other, path, MOVEFILE_REPLACE_EXISTING);
 }
 
+/* What an enemy is made of: every object that hangs on it, with its model. */
+static void test_tree(BYTE *object, int deep, int *count)
+{
+    BYTE *child, *model = *(BYTE **)(object + 0x110);
+    int many = 0;
+    if ((*count)++ > 60) return;
+    if (IsBadReadPtr(model, 0x2a0)) model = NULL;
+    mega->log("tree %*s%s %p, flags %x, at %.1f %.1f %.1f, model %p, points %u, corners %u, parts %u, uv %u, facing %u, bones %u", deep * 2, "", class_name(object), object, *(unsigned *)(object + 0x10c),
+              ((float *)(object + 0x70))[12], ((float *)(object + 0x70))[13], ((float *)(object + 0x70))[14], model, model ? *(unsigned *)(model + 0x20) : 0, model ? *(unsigned *)(model + 0x80) : 0,
+              model ? *(unsigned *)(model + 0x298) : 0, model ? *(unsigned *)(model + 0x50) : 0, model ? *(unsigned *)(model + 0x2c) : 0, model ? *(unsigned *)(model + 0x74) : 0);
+    for (child = *(BYTE **)(object + FIRST_CHILD); child && deep < 6 && many++ < 60; child = *(BYTE **)(child + NEXT_CHILD)) test_tree(child, deep + 1, count);
+}
+
 static int test_done(void)              /* what "until" waits for */
 {
     if (!strcmp(link.until, "shop")) return waves.shop;
@@ -235,6 +248,14 @@ static void test_do(BYTE *player, float seconds)
         else if (!strcmp(word, "next")) next_wave();
         else if (!strcmp(word, "die")) { health.calm = 0; hurt(1e9f); }
         else if (!strcmp(word, "trip")) { pick_arena(0); }           /* the next city at once */
+        else if (!strcmp(word, "kill") || !strcmp(word, "tree")) {      /* all that are here */
+            List *all = enemies_here(player);
+            unsigned u;
+            for (u = 0; all && u < all->count; u++) {
+                if (word[0] == 'k') do_kill(all->items[u], place_of(all->items[u]));
+                else { int count = 0; mega->log("test: %s", "a tree"); test_tree(all->items[u], 0, &count); }
+            }
+        }
         else if (!strcmp(word, "clear")) want_clear = 1;
         else mega->log("test: I don't know %s", word);
         for (k = 0; k < 2; k++) if (link.hold[k] > 0) mega->log("test: button %d for %.2f s", k, link.hold[k]);
