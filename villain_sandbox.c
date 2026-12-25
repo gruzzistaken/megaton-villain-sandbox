@@ -344,6 +344,11 @@ static void add_heat(float points)
     wanted.heat = fminf(wanted.heat + points, 900);
     wanted.calm = 0;
 }
+#define HEALTH_FULL      100.0f
+#define HEALTH_RESTS     6.0f           /* s after a hit, then it grows back */
+#define HEALTH_GROWS     10.0f          /* a second */
+#define BEATEN_LASTS     1.6f           /* s of white */
+static struct { float left, calm, beaten; } health = {HEALTH_FULL, 0, 0};
 static void before_spawn(int kind);
 static void forget_wanted(void);
 static int wanted_kind = -1;            /* what want_spawn makes instead of the enemy you picked */
@@ -6493,6 +6498,9 @@ static void forget_wanted(void)
     int quiet = wanted.quiet;
     memset(&wanted, 0, sizeof wanted);
     wanted.quiet = quiet;
+    if (health.beaten > 0) mega->flash(0);
+    health.left = HEALTH_FULL;
+    health.calm = health.beaten = 0;
     memset(hunters, 0, sizeof hunters);
     spawned.kind = -1;
     wanted_kind = -1;
@@ -6504,8 +6512,36 @@ static void game_kill(BYTE *ufo, const float *at)
 }
 static void (*do_kill)(BYTE *, const float *) = game_kill;
 
+/* The game has no health for the player, so this is the mod's own. When it's empty they have won: the wanted level is gone, and
+ * they leave. */
+static int hurt(float points)
+{
+    if (health.beaten > 0) return 0;
+    health.left -= points;
+    health.calm = 0;
+    if (health.left > 0) return 0;
+    mega->log("beaten at wanted level %d", wanted.level);
+    health.left = 0;
+    health.beaten = BEATEN_LASTS;
+    wanted.heat = wanted.burst = 0;
+    wanted.level = 0;
+    return 1;
+}
+
+static void run_health(float seconds)
+{
+    if (health.beaten > 0) {
+        health.beaten -= seconds;
+        mega->flash(health.beaten > 0 ? fminf(health.beaten, 1) : 0);
+        if (health.beaten <= 0) { health.beaten = 0; health.left = HEALTH_FULL; }
+        return;
+    }
+    health.calm += seconds;
+    if (health.calm > HEALTH_RESTS && health.left < HEALTH_FULL) health.left = fminf(health.left + HEALTH_GROWS * seconds, HEALTH_FULL);
+}
+
 /* Away from that place. A megaton you were charging is lost. */
-static void knock(BYTE *player, const float *from, float strength, const char *what)
+static void knock(BYTE *player, const float *from, float strength, float points, const char *what)
 {
     const float *at = (float *)(player + 0x194);
     float way[3], *hold = charge_of(player);
@@ -6517,8 +6553,9 @@ static void knock(BYTE *player, const float *from, float strength, const char *w
     for (k = 0; k < 3; k++) way[k] *= strength;
     do_set_speed(player, way);
     if (lost) *hold = charge = 0;
-    say("%s%s", what, lost ? " You lost your megaton charge" : "");
-    mega->log("%s%s", what, lost ? " The charge is gone" : "");
+    if (hurt(points)) say("They beat you! You lost your wanted level");
+    else say("%s%s", what, lost ? " You lost your megaton charge" : "");
+    mega->log("%s%s Health %.0f", what, lost ? " The charge is gone." : "", health.left);
 }
 
 /* How far a place is from the line between two others. */
@@ -6555,7 +6592,7 @@ static void run_laser(BYTE *player, int i, const float *from, float away, float 
     if (off_line(at, from, end) > 5) return;
     hunters[i].burnt += seconds;
     if (hunters[i].burnt < 0.15f) return;
-    knock(player, from, RAM_PUSH / 2, "A laser hit you!");
+    knock(player, from, RAM_PUSH / 2, 15, "A laser hit you!");
     hunters[i].on = 0;
     hunters[i].time = 0;
 }
@@ -6634,7 +6671,7 @@ static int run_hunter(BYTE *player, int i, float fast, float seconds)
     } else if (hunters[i].laser) run_laser(player, i, place, away, seconds);
     if (!hunters[i].chases || hunters[i].age < 1) return 1;
     if (!hunters[i].laser && !hunters[i].leaves && away < half + 6) {
-        if (fast < SMASH_SPEED) knock(player, place, RAM_PUSH, "An enemy rammed you!");
+        if (fast < SMASH_SPEED) knock(player, place, RAM_PUSH, 25, "An enemy rammed you!");
         else { mega->log("he flew through enemy %p at %.0f m/s", ufo, fast); add_heat(10); }
         do_play(BUILDING_BLAST, place, 5, 0, 0);
         do_kill(ufo, place);
@@ -6697,6 +6734,7 @@ static void run_wanted(BYTE *player, float seconds)
     int level, i, chasing = 0, home;
     List *list;
     if (!(seconds > 0)) return;
+    run_health(seconds);
     if (!wanted_on) {                       /* the ones after you leave */
         wanted.heat = wanted.level = 0;
         spawned.kind = -1;
@@ -6994,6 +7032,137 @@ static int repeats(int key)
     return 0;
 }
 
+/* ---- the health bar and the stars, drawn as pictures here and shown by the loader in the corners of the screen. */
+#define STAR_ROOM        60
+#define STARS_W          (STAR_ROOM * 5 + 16)
+#define STARS_H          68
+#define BAR_W            400
+#define BAR_H            60
+#define HUD_SCALE        (1 / 1300.0f)  /* a pixel, as a part of the screen's height */
+static float cover(float d) { return d < -0.5f ? 1 : d > 0.5f ? 0 : 0.5f - d; }     /* how much of a pixel is inside, from its distance to the edge */
+static float between(float a, float b, float x) { x = (x - a) / (b - a); return x < 0 ? 0 : x > 1 ? 1 : x; }
+
+/* Puts a color over what's there. Everything is multiplied by its alpha. */
+static void dab(float *p, float r, float g, float b, float a)
+{
+    float under = 1 - a;
+    p[0] = r * a + p[0] * under; p[1] = g * a + p[1] * under; p[2] = b * a + p[2] * under; p[3] = a + p[3] * under;
+}
+static unsigned pixel_of(const float *p)
+{
+    unsigned c[4];
+    int k;
+    for (k = 0; k < 4; k++) c[k] = (unsigned)(fminf(fmaxf(p[k], 0), 1) * 255 + 0.5f);
+    return c[3] << 24 | c[0] << 16 | c[1] << 8 | c[2];
+}
+
+/* The distance to the edge of a star with 5 points that reach r from the middle, below 0 inside. Side says which half of a
+ * point it is, for the light. */
+static float star_edge(float x, float y, float r, int *side)
+{
+    const float fifth = 1.2566371f, inner = r * 0.45f;
+    float angle = atan2f(x, -y), away = sqrtf(x * x + y * y), px, py, ax = r, bx, by, ex, ey, t, dx, dy, d;
+    int point = (int)floorf(angle / fifth + 0.5f);
+    angle -= point * fifth;
+    *side = angle > 0;
+    angle = fabsf(angle);
+    px = away * cosf(angle); py = away * sinf(angle);       /* the point lies along x now */
+    bx = inner * cosf(fifth / 2); by = inner * sinf(fifth / 2);
+    ex = bx - ax; ey = by;
+    t = ((px - ax) * ex + py * ey) / (ex * ex + ey * ey);
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    dx = px - ax - ex * t; dy = py - ey * t;
+    d = sqrtf(dx * dx + dy * dy);
+    return ex * py - ey * (px - ax) > 0 ? -d : d;
+}
+
+static void paint_stars(unsigned *out, int level)
+{
+    int x, y;
+    for (y = 0; y < STARS_H; y++) for (x = 0; x < STARS_W; x++) {
+        float p[4] = {0}, sx, sy = y - STARS_H / 2.0f - 1.5f, d, a;
+        int i = (x - 8) / STAR_ROOM, side;
+        if (i > 4) i = 4;
+        sx = x - 8 - (i + 0.5f) * STAR_ROOM + 0.5f;
+        d = star_edge(sx, sy, 26, &side);
+        if (i < level) {
+            a = between(-20, 24, sy);
+            dab(p, 1, 0.7f, 0.1f, 0.35f * (1 - between(0, 9, d)) * (1 - between(0, 9, d)));     /* glow */
+            dab(p, 0.16f, 0.08f, 0, cover(d - 2.6f));
+            if (side) dab(p, 1, 0.70f - 0.22f * a, 0.05f, cover(d));
+            else dab(p, 1, 0.90f - 0.20f * a, 0.35f - 0.25f * a, cover(d));
+        } else {
+            dab(p, 0, 0, 0, 0.45f * cover(d - 2.6f));
+            dab(p, 1, 1, 1, 0.55f * cover(fabsf(d + 0.2f) - 0.9f));
+        }
+        out[y * STARS_W + x] = pixel_of(p);
+    }
+}
+
+static float box_edge(float x, float y, float left, float top, float right, float bottom, float round)
+{
+    float dx = fabsf(x - (left + right) / 2) - (right - left) / 2 + round, dy = fabsf(y - (top + bottom) / 2) - (bottom - top) / 2 + round;
+    float ox = fmaxf(dx, 0), oy = fmaxf(dy, 0);
+    return sqrtf(ox * ox + oy * oy) + fminf(fmaxf(dx, dy), 0) - round;
+}
+
+/* Roughly, but right where it matters: at the edge. */
+static float heart_edge(float x, float y, float size)
+{
+    float s, dx, dy;
+    x = fabsf(x) / size; y = -y / size;
+#define HEART(x, y) (((x) * (x) + (y) * (y) - 1) * ((x) * (x) + (y) * (y) - 1) * ((x) * (x) + (y) * (y) - 1) - (x) * (x) * (y) * (y) * (y))
+    s = HEART(x, y);
+    dx = (HEART(x + 0.02f, y) - s) / 0.02f; dy = (HEART(x, y + 0.02f) - s) / 0.02f;
+#undef HEART
+    return s / fmaxf(sqrtf(dx * dx + dy * dy), 0.3f) * size;
+}
+
+/* Full is 0 to 1. */
+static void paint_bar(unsigned *out, float full)
+{
+    const float left = 66, right = BAR_W - 12, top = 17, bottom = BAR_H - 17, end = left + (right - left) * full;
+    float red = full > 0.5f ? 0.25f + 1.4f * (1 - full) : 0.95f, green = full > 0.5f ? 0.82f : 0.12f + 1.4f * full;
+    int x, y;
+    for (y = 0; y < BAR_H; y++) for (x = 0; x < BAR_W; x++) {
+        float p[4] = {0}, fx = x + 0.5f, fy = y + 0.5f, d, light, heart;
+        dab(p, 0, 0, 0, 0.5f * cover(box_edge(fx, fy, 2, 4, BAR_W - 2, BAR_H - 4, 14)));
+        dab(p, 1, 1, 1, 0.35f * cover(fabsf(box_edge(fx, fy, 3, 5, BAR_W - 3, BAR_H - 5, 13)) - 0.8f));
+        d = box_edge(fx, fy, left, top, right, bottom, 7);
+        dab(p, 0.05f, 0.05f, 0.07f, 0.9f * cover(d - 2));
+        light = 1.15f - 0.45f * between(top, bottom, fy) + (fy < top + 8 ? 0.12f : 0);
+        dab(p, fminf(red * light, 1), fminf(green * light, 1), 0.16f * light, cover(d) * (full > 0 ? cover(fx - end) : 0));
+        for (d = 1; d < 4; d++) dab(p, 0, 0, 0, 0.45f * cover(fabsf(fx - (left + (right - left) * d / 4)) - 0.8f) * (fy > top && fy < bottom));
+        dab(p, 0.2f, 0, 0.02f, cover(heart_edge(fx - 35, fy - BAR_H / 2.0f - 1, 16.5f)));
+        heart = heart_edge(fx - 35, fy - BAR_H / 2.0f - 1, 14);
+        dab(p, 0.95f, 0.16f - 0.1f * between(15, 45, fy), 0.2f, cover(heart));
+        d = sqrtf((fx - 29) * (fx - 29) + (fy - 24) * (fy - 24)) - 2.8f;
+        dab(p, 1, 1, 1, 0.55f * cover(d));
+        out[y * BAR_W + x] = pixel_of(p);
+    }
+}
+
+/* Only draws when something changed. */
+static void show_hud(int on)
+{
+    static int bar = -1, stars = -1;
+    static unsigned pixels[BAR_W * BAR_H > STARS_W * STARS_H ? BAR_W * BAR_H : STARS_W * STARS_H];
+    int want;
+    if (mega->version < 5) return;
+    want = on ? (int)ceilf(health.left / HEALTH_FULL * 50) : -1;
+    if (want != bar) {
+        bar = want;
+        if (bar >= 0) paint_bar(pixels, bar / 50.0f);
+        mega->show_picture(TOP_LEFT, bar >= 0 ? pixels : NULL, BAR_W, BAR_H, BAR_H * HUD_SCALE);
+    }
+    want = on ? wanted.level : -1;
+    if (want != stars) {
+        stars = want;
+        if (stars >= 0) paint_stars(pixels, stars);
+        mega->show_picture(TOP_RIGHT, stars >= 0 ? pixels : NULL, STARS_W, STARS_H, STARS_H * HUD_SCALE);
+    }
+}
+
 static void draw(int playing)
 {
     char text[2048], a[128], b[16];
@@ -7043,7 +7212,7 @@ static void draw(int playing)
             "In VR: press both thumbsticks in to open the menu. To charge, hold a trigger with\nboth hands close together. To fire, push them forward.\nThe right stick up and down looks up and down.\n\n"
             "This goes away by itself. Keypad 0 shows the menu.\n");
     }
-    if (playing && wanted.level && !typing && !photo) ADD("%sWANTED  %.*s\n", n ? "\n" : "", wanted.level * 2, "* * * * * ");
+    if (mega->version < 5 && playing && wanted.level && !typing && !photo) ADD("%sWANTED  %.*s   Health %.0f\n", n ? "\n" : "", wanted.level * 2, "* * * * * ", health.left);   /* an older loader */
     if (playing && message_until && (int)(message_until - GetTickCount()) > 0) ADD("%s%s\n", n ? "\n" : "", message);
     if (n >= (int)sizeof text) n = sizeof text - 1;
     if (n && text[n - 1] == '\n') text[n - 1] = 0;
@@ -7206,6 +7375,7 @@ static void frame(void)
         mega->block_vr(vr_taken);
     }
     save_settings(!playing);
+    show_hud(playing && wanted_on && !photo);
     draw(playing);
 }
 

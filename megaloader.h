@@ -5,11 +5,13 @@
  * Return 1 if the mod started, 0 if it can't run. */
 #ifndef MEGALOADER_H
 #define MEGALOADER_H
-#define MEGA_API_VERSION 4
+#define MEGA_API_VERSION 5
 
 enum { VR_UP = 1, VR_DOWN = 2, VR_LEFT = 4, VR_RIGHT = 8,      /* either stick */
        VR_TRIGGER = 16, VR_UPPER = 32, VR_LOWER = 64,         /* upper is B or Y, lower is A or X */
        VR_BOTH_STICKS = 128, VR_OTHER = 256 };                /* both sticks pressed in at once */
+
+enum { TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT };
 
 typedef struct MegaApi {
     int version;
@@ -32,5 +34,9 @@ typedef struct MegaApi {
     unsigned (*vr_buttons)(void);
     /* While on, the game sees no buttons or sticks on the VR controllers. Text always shows in the headset too. */
     void (*block_vr)(int on);
+    /* Version 5. A picture in a corner of the screen, and of the view in a headset, that stays until changed. It's copied.
+     * Pixels are 0xAARRGGBB, rows from the top, with the colors already multiplied by the alpha. Size is its height as a part
+     * of the screen's height. NULL pixels remove it. */
+    void (*show_picture)(int corner, const unsigned *pixels, int width, int height, float size);
 } MegaApi;
 #endif
