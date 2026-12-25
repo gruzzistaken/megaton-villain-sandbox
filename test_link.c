@@ -300,7 +300,7 @@ static void test_do(BYTE *player, float seconds)
         else if (!strcmp(word, "beside")) link.beside = n[0];      /* aims so many degrees next to it, to the right */
         else if (!strcmp(word, "foe")) { next_kind = (int)n[0]; if (waves.to_come < 1) waves.to_come = 1; want_spawn = 1; }     /* one of the wave, of this kind */
         else if (!strcmp(word, "row")) rogue.row = (int)n[0];       /* the line of the shop */
-        else if (!strcmp(word, "enter")) { if (rogue.row == NEXT_WAVE) next_wave(); else if (rogue.row == SWAP_ROW) swap_shop(); else buy_offer(rogue.row); }
+        else if (!strcmp(word, "enter")) { if (rogue.row >= NEXT_WAVE) { rogue.risk = rogue.row == RISK_ROW; next_wave(); } else if (rogue.row == SWAP_ROW) swap_shop(); else buy_offer(rogue.row); }
         else if (!strcmp(word, "kill1")) { BYTE *ufo = closest_enemy(player); if (ufo) do_kill(ufo, place_of(ufo)); }
         else if (!strcmp(word, "next")) next_wave();
         else if (!strcmp(word, "die")) { health.calm = 0; hurt(1e9f); }

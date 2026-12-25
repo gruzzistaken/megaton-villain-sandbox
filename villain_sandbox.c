@@ -381,7 +381,7 @@ static const struct { const char *name, *about, *step[SHOP_STEPS]; int cost[SHOP
     {"Slow field", "Enemies close to you move this much slower", {"0%", "20%", "35%", "50%"}, {0, 600, 1800, 4500}, {100, 80, 65, 50}},
     {"Slow motion", "The world slows down around you when you're almost beaten", {"no", "x0.75", "x0.6", "x0.45"}, {0, 500, 1500, 4000}, {100, 75, 60, 45}},
     {"Interest", "Points you didn't spend grow after each wave, by 2000 at most", {"0%", "5%", "10%", "20%"}, {0, 400, 1200, 3000}, {0, 5, 10, 20}}};       /* once it saved you, you can buy it again */
-static struct { int picked, on, level[SHOP], row, before[6], swaps; } rogue;     /* picked in the main menu; it starts once you're in the game */
+static struct { int picked, on, level[SHOP], row, before[6], swaps, risk; } rogue;     /* picked in the main menu; it starts once you're in the game */
 
 static int gives(int what) { return shop[what].gives[rogue.level[what]]; }
 static int soft_blast(void) { return rogue.on && rogue.level[BUY_CURVE] == 3; }
@@ -403,7 +403,7 @@ static int menu_open;
 /* The enemies come in waves. After each one the shop opens, and closing it starts the next. */
 #define WAVE_COMES       4.0f           /* s before the first enemy */
 #define BANNER_LASTS     2200           /* thousandths of a second */
-static struct { int number, to_come, alive, shop, bonus, bosses, debut, won, offer[4], swaps; float wait, away, harder; } waves;     /* bosses: a bit for each that still has to come. offer: what the shop has now, -1 is an empty place */
+static struct { int number, to_come, alive, shop, bonus, bosses, debut, won, offer[4], swaps, risk; float wait, away, harder; } waves;     /* bosses: a bit for each that still has to come. offer: what the shop has now, -1 is an empty place */
 static struct { char big[32], small[96]; DWORD until; } banner;
 static int smaller(int a, int b) { return a < b ? a : b; }
 /* Every 5th wave has a boss and half the others, and the one after it is a short one. The run is won after LAST_WAVE, and from
@@ -424,6 +424,10 @@ static float wave_speed(int n) { return (float)(n <= LAST_WAVE ? smaller(110 + 3
 static float wave_harder(int n) { return n <= 1 ? 1 : n <= LAST_WAVE ? 1 + 0.05f * (n - 1) : fminf(1.95f * powf(1.1f, (float)(n - LAST_WAVE)), 10); }
 static const int boss_kinds[] = {17, 14, 10};       /* in enemies[], see run_hunter */
 static int wave_bonus(int n) { return 100 + 100 * n; }
+/* The harder wave you can pick in the shop: half as many enemies more, hits that hurt more, and twice the points. */
+#define RISK_MORE        3 / 2
+#define RISK_HURTS       1.4f
+#define RISK_PAYS        2
 static int swap_price(void) { return 100 * (rogue.swaps + 1); }        /* more each time, until the run is over */
 static void fill_shop(void);
 static int enemies_left(void) { return waves.to_come + waves.alive; }
@@ -481,6 +485,8 @@ static void start_wave(int n)
     waves.number = n;
     waves.to_come = wave_size(n);
     waves.harder = wave_harder(n);
+    if (rogue.risk) { waves.risk = 1; waves.to_come = waves.to_come * RISK_MORE; waves.harder *= RISK_HURTS; }
+    rogue.risk = 0;
     for (i = 0; i < bosses_in(n); i++) waves.bosses |= 1 << (n / 5 - 1 + i) % COUNT(boss_kinds);
     waves.wait = WAVE_COMES;
     if (arena.there) show_wave();           /* or when he gets there */
@@ -490,7 +496,7 @@ static void show_wave(void)
 {
     char big[32], small[96];
     int i, n = 0, others = waves.to_come - bosses_in(waves.number);
-    snprintf(big, sizeof big, waves.number == LAST_WAVE ? "FINAL WAVE" : is_boss_wave(waves.number) ? "BOSS WAVE %d" : "WAVE %d", waves.number);
+    snprintf(big, sizeof big, waves.number == LAST_WAVE ? "FINAL WAVE" : is_boss_wave(waves.number) ? "BOSS WAVE %d" : waves.risk ? "HARD WAVE %d" : "WAVE %d", waves.number);
     if (is_boss_wave(waves.number)) {
         for (i = 0; i < COUNT(boss_kinds); i++) if (waves.bosses & 1 << i) n += snprintf(small + n, sizeof small - n, "%s, ", enemies[boss_kinds[i]].name);
         snprintf(small + n - 2, sizeof small - n + 2, " and %d others in %s", others, arenas[arena.city].shown);
@@ -498,6 +504,7 @@ static void show_wave(void)
         n = snprintf(small, sizeof small, "%d enemies in %s", waves.to_come, arenas[arena.city].shown);
         for (i = 0; i < COUNT(wave_kinds); i++) if (waves.number > 5 && wave_kinds[i].from == waves.number) snprintf(small + n, sizeof small - n, ". New: %s", enemies[wave_kinds[i].kind].name);
     }
+    if (waves.risk) { n = strlen(small); snprintf(small + n, sizeof small - n, ". Double points"); }
     show_banner(big, small, BANNER_LASTS);
 }
 static void arrive(void)
@@ -521,7 +528,8 @@ static void end_wave(void)
         return;
     }
     waves.shop = 1;
-    waves.bonus = wave_bonus(waves.number);
+    waves.bonus = wave_bonus(waves.number) * (waves.risk ? RISK_PAYS : 1);
+    waves.risk = 0;
     if (gives(BUY_INTEREST) && score.points) {
         int more = smaller(score.points / 100 * gives(BUY_INTEREST), INTEREST_MOST);
         score.points += more;
@@ -569,6 +577,7 @@ static void stop_run(void)
 }
 #define SWAP_ROW         COUNT(waves.offer)     /* the lines below what you can buy */
 #define NEXT_WAVE        (SWAP_ROW + 1)
+#define RISK_ROW         (SWAP_ROW + 2)
 static int price(int what) { int next = rogue.level[what] + 1; return next < SHOP_STEPS ? shop[what].cost[next] : 0; }    /* 0: you have the best one */
 /* Four different ones that you can still buy, and not the ones that were there just now. One of them you can pay for, if there is
  * any. What's far too expensive comes up less often. */
@@ -634,7 +643,7 @@ static void buy_offer(int place)
     else if (buy(waves.offer[place])) waves.offer[place] = -1;
 }
 
-static int worth(int kind) { return rogue.on ? destroyed[kind].points * gives(BUY_POINTS) / 100 : destroyed[kind].points; }
+static int worth(int kind) { return rogue.on ? destroyed[kind].points * gives(BUY_POINTS) / 100 * (waves.risk ? RISK_PAYS : 1) : destroyed[kind].points; }
 static void earn(int kind)
 {
     if (quiet || !in_free_mode()) return;
@@ -9291,7 +9300,7 @@ static void paint_bar(unsigned *out, float full)
 /* ---- the shop, and the big words at the start of a wave: only letters, so you still see the game. Windows draws them twice as
  * big as they get, which makes the edges smooth. */
 #define SHOP_W           820
-#define SHOP_H           462
+#define SHOP_H           520
 #define SHOP_SIZE        0.513f         /* of the screen's height */
 #define WHITE            0xffffff
 #define SHOP_LINE        61
@@ -9381,6 +9390,8 @@ static void paint_shop(const char *told)
     }
     snprintf(text, sizeof text, waves.number >= LAST_WAVE ? "Go on to wave %d (endless)" : "Start wave %d", waves.number + 1);
     words(text, 10, 66 + SWAP_ROW * SHOP_LINE + 54, 30, rogue.row == NEXT_WAVE ? PURPLE : WHITE, TA_LEFT);
+    words("Harder wave, double points", 10, 66 + SWAP_ROW * SHOP_LINE + 94, 30, rogue.row == RISK_ROW ? PURPLE : WHITE, TA_LEFT);
+    words("50% more enemies, and hits hurt 40% more", 10, 66 + SWAP_ROW * SHOP_LINE + 128, 18, 0xd0d0d0, TA_LEFT);
     words(*told ? told : vr_seen ? "Stick: choose     Trigger: buy     Both sticks in: next wave" : "Up / Down: choose     Enter: buy     Keypad 0: next wave", 10, SHOP_H - 38, 20, WHITE, TA_LEFT);
     finish_ink(SHOP_W, SHOP_H);
 }
@@ -9485,7 +9496,7 @@ static void draw(int playing)
                 else ADD("%sSold\n", mark);
                 if (costs && i == rogue.row) ADD("        %s\n", about(what));
             }
-            ADD("%sSwap for 4 others: %d\n%sStart wave %d\n", rogue.row == SWAP_ROW ? ">  " : "    ", swap_price(), rogue.row == NEXT_WAVE ? ">  " : "    ", waves.number + 1);
+            ADD("%sSwap for 4 others: %d\n%sStart wave %d\n%sHarder wave, double points\n", rogue.row == SWAP_ROW ? ">  " : "    ", swap_price(), rogue.row == NEXT_WAVE ? ">  " : "    ", waves.number + 1, rogue.row == RISK_ROW ? ">  " : "    ");
             ADD("\nUp / Down: select     Enter: buy     Keypad 0: next wave\n");
             if (vr_seen) ADD("VR: sticks to select, trigger to buy, both sticks in: next wave\n");
         } else
@@ -9607,9 +9618,9 @@ static int menu_arrows(void)
 {
     int down = repeats(DOWN), up = repeats(UP), right = repeats(RIGHT), left = repeats(LEFT), by = right - left;
     if (rogue.on) {
-        rogue.row = (rogue.row + down - up + NEXT_WAVE + 1) % (NEXT_WAVE + 1);
+        rogue.row = (rogue.row + down - up + RISK_ROW + 1) % (RISK_ROW + 1);
         if (pressed(ENTER) || mega->key_pressed(PAD_ENTER)) {
-            if (rogue.row == NEXT_WAVE) next_wave();
+            if (rogue.row == NEXT_WAVE || rogue.row == RISK_ROW) { rogue.risk = rogue.row == RISK_ROW; next_wave(); }
             else if (rogue.row == SWAP_ROW) swap_shop();
             else buy_offer(rogue.row);
         }
