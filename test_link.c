@@ -301,6 +301,12 @@ static void test_do(BYTE *player, float seconds)
             do_crash(n, NULL, 0.7f);
             mega->log("test: %d buildings hit in %lu ms", many, GetTickCount() - start);
         }
+        else if (!strcmp(word, "play")) {       /* an effect of the game, so big and so many metres ahead */
+            char name[64] = ""; float big = 1, far_ = 500, spot[3];
+            sscanf(rest, "%63s %f %f", name, &big, &far_);
+            for (k = 0; k < 3; k++) spot[k] = ((float *)(player + 0x194))[k] + ((float *)(player + LOOKS_AT))[k] * far_;
+            { static BYTE __attribute__((aligned(16))) step[0x1000]; step_in(step, *(BYTE **)(player + 0x610)); do_play(name, spot, big, 0, 0); step_out(step); }
+        }
         else if (!strcmp(word, "clear")) want_clear = 1;
         else mega->log("test: I don't know %s", word);
         for (k = 0; k < 2; k++) if (link.hold[k] > 0) mega->log("test: button %d for %.2f s", k, link.hold[k]);
