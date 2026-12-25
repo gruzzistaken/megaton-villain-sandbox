@@ -337,7 +337,11 @@ static int quiet;                       /* what the mod breaks itself, like with
 #define HEALTH_RESTS     6.0f           /* s after a hit, then it grows back */
 #define HEALTH_GROWS     10.0f          /* a second */
 #define BEATEN_LASTS     1.6f           /* s of white */
-static struct { float left, calm, beaten, safe; } health = {HEALTH_FULL, 0, 0, 0};
+static struct { float left, calm, beaten, safe, shield; } health = {HEALTH_FULL, 0, 0, 0, 0};       /* shield: s until it blocks again */
+#define SHIELD_SAFE      0.7f           /* s that nothing hurts after it blocked something */
+#define CALM_BELOW       0.35f          /* of the full health, for the slow motion */
+#define FIELD_REACH      400.0f         /* m, of the slow field */
+#define INTEREST_MOST    2000
 #define CHANCE_SAFE      2.0f           /* s that nothing hurts after a second chance */
 
 /* ---- destruction points, and Roguelike: the same Free Mode, but you start with the game's own powers and buy better ones with
@@ -352,7 +356,8 @@ static const struct { const char *one, *many; int points; } destroyed[HIT_KINDS]
     {"planet", "planets", 2000}, {"star", "stars", 5000}, {"galaxy", "galaxies", 20000}};
 static struct { int points, all, count[HIT_KINDS], kind, many; DWORD until; } score;     /* all is without what you spent. The last three are the line that shows up for a moment */
 
-enum { BUY_UNLOCK, BUY_CHARGE, BUY_MEGATON, BUY_HEAT, BUY_PARALYZE, BUY_SHOTS, BUY_HEALTH, BUY_SMASH, BUY_KILL_HEAL, BUY_ARMOR, BUY_REST, BUY_JUMP, BUY_POINTS, BUY_CHANCE, SHOP };
+enum { BUY_UNLOCK, BUY_CHARGE, BUY_MEGATON, BUY_HEAT, BUY_PARALYZE, BUY_SHOTS, BUY_HEALTH, BUY_SMASH, BUY_KILL_HEAL, BUY_ARMOR, BUY_REST, BUY_JUMP, BUY_POINTS, BUY_CHANCE,
+    BUY_CURVE, BUY_POISON, BUY_FAST, BUY_SHIELD, BUY_SLOW, BUY_CALM, BUY_INTEREST, SHOP };
 #define SHOP_STEPS 5
 static const struct { const char *name, *about, *step[SHOP_STEPS]; int cost[SHOP_STEPS], gives[SHOP_STEPS]; } shop[SHOP] = {
     {"Megaton", "Your biggest blast. It flattens a big part of the city", {"locked", "yes"}, {0, 25000}, {0, 1}},      /* one of them flattens a good part of the city */
@@ -368,7 +373,14 @@ static const struct { const char *name, *about, *step[SHOP_STEPS]; int cost[SHOP
     {"Health regen", "Your health starts to grow back sooner, and faster", {"x1", "x2", "x4"}, {0, 300, 1000}, {1, 2, 4}},
     {"Kills hit the next enemy", "The closest enemy within this distance takes a hit too", {"no", "300 m", "600 m", "1 km"}, {0, 1200, 3500, 9000}, {0, 300, 600, 1000}},
     {"Point multiplier", "More points for everything you destroy", {"x1", "x1.25", "x1.5", "x2"}, {0, 600, 2000, 6000}, {100, 125, 150, 200}},
-    {"Second chance", "Saves you once with half your health, instead of ending the run", {"no", "one"}, {0, 1500}, {0, 1}}};       /* once it saved you, you can buy it again */
+    {"Second chance", "Saves you once with half your health, instead of ending the run", {"no", "one"}, {0, 1500}, {0, 1}},
+    {"Curving blasts", "Your basic blasts curve towards the nearest enemy", {"no", "a little", "more", "a lot"}, {0, 500, 1500, 4000}, {0, 40, 80, 160}},     /* degrees a second */
+    {"Poison blasts", "Enemies your basic blast flies past keep taking hits", {"no", "30 m", "60 m", "100 m"}, {0, 800, 2500, 6000}, {0, 30, 60, 100}},
+    {"Blast speed", "Your basic blasts fly faster and further", {"x1", "x1.5", "x2", "x3"}, {0, 400, 1200, 3000}, {100, 150, 200, 300}},
+    {"Shield", "Blocks one hit completely, then needs this long to come back", {"no", "30 s", "20 s", "10 s"}, {0, 700, 2000, 5000}, {0, 30, 20, 10}},
+    {"Slow field", "Enemies close to you move this much slower", {"0%", "20%", "35%", "50%"}, {0, 600, 1800, 4500}, {100, 80, 65, 50}},
+    {"Slow motion", "The world slows down around you when you're almost beaten", {"no", "x0.75", "x0.6", "x0.45"}, {0, 500, 1500, 4000}, {100, 75, 60, 45}},
+    {"Interest", "Points you didn't spend grow after each wave, by 2000 at most", {"0%", "5%", "10%", "20%"}, {0, 400, 1200, 3000}, {0, 5, 10, 20}}};       /* once it saved you, you can buy it again */
 static struct { int picked, on, level[SHOP], row, before[6], swaps; } rogue;     /* picked in the main menu; it starts once you're in the game */
 
 static int gives(int what) { return shop[what].gives[rogue.level[what]]; }
@@ -508,6 +520,12 @@ static void end_wave(void)
     }
     waves.shop = 1;
     waves.bonus = wave_bonus(waves.number);
+    if (gives(BUY_INTEREST) && score.points) {
+        int more = smaller(score.points / 100 * gives(BUY_INTEREST), INTEREST_MOST);
+        score.points += more;
+        score.all += more;
+        say("Interest: +%d points", more);
+    }
     score.points += waves.bonus;
     score.all += waves.bonus;
     fill_shop();                            /* now that he has the points */
@@ -569,7 +587,7 @@ static void fill_shop(void)
             int weight[SHOP], all = 0;
             for (what = 0; what < SHOP; what++) {
                 int costs = price(what);
-                weight[what] = !costs || needs_blast(what) || (!round && score.points < costs) ? 0 : score.points * 2 >= costs ? 3 : 1;
+                weight[what] = !costs || needs_blast(what) || (!round && score.points < costs) ? 0 : score.points * 2 < costs ? 1 : what == BUY_UNLOCK && score.points >= costs ? 10 : 3;
                 for (k = 0; k < COUNT(was); k++) if (waves.offer[k] == what || (round < 2 && waves.swaps && was[k] == what)) weight[what] = 0;
                 all += weight[what];
             }
@@ -5304,6 +5322,7 @@ static Flight *flight_of(int number)
 }
 
 static void shot_landed(BYTE *shot);
+static void better_blast(BYTE *shot, float seconds);
 static void __attribute__((fastcall, force_align_arg_pointer)) my_shot_update(BYTE *shot, void *unused, float seconds)
 {
     Flight *flight;
@@ -5314,6 +5333,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_shot_update(BY
     if (*(int *)(shot + SHOT_KIND) == 0 && !(shot[0x1c] & 8) && !shot[SHOT_LANDED] && in_open_space(player) && space_blast(player, shot, seconds)) return;
     if (*(int *)(shot + SHOT_KIND) != 1 || !player || !in_free_mode() || (shot[0x1c] & 8) || shot[SHOT_LANDED] || is_extra(number)) {
         int flies = !shot[SHOT_LANDED] && !(shot[0x1c] & 8);
+        if (flies && rogue.on && *(int *)(shot + SHOT_KIND) == 0) better_blast(shot, seconds);
         real_shot_update(shot, seconds);
         if (flies && (shot[SHOT_LANDED] || (shot[0x1c] & 8))) shot_landed(shot);
         return;
@@ -5492,7 +5512,7 @@ static void stop_pulling(void);
 static void tell_costs(void);
 /* ---- for pictures and videos. One key hides the hands and the mod's text. Another one slows the world down: the game multiplies
  * the time of everything by one number. The player gets the normal time back, so you still fly around at full speed. */
-#define TIME_FACTOR      0xa96e90       /* and the same number again right after it */
+#define TIME_FACTOR      0xa96e90       /* right after it is the one for the next frame, which the game makes 1 again each time */
 #define SHOW_HANDS       0x7d4          /* a byte in the player */
 static const float slowness[] = {1, 0.3f, 0.1f, 0.02f};
 static int photo, slow, hands_hidden;
@@ -5500,9 +5520,10 @@ static float slowed = 1;                /* what the mod set the game to */
 static DWORD photo_told;
 static void set_time(float factor)
 {
-    if (factor == slowed) return;
-    (&GLOBAL(float, TIME_FACTOR))[0] = (&GLOBAL(float, TIME_FACTOR))[1] = slowed = factor;
-    mega->log("the world goes at x%g", factor);
+    if (factor == 1 && slowed == 1) return;
+    (&GLOBAL(float, TIME_FACTOR))[0] = (&GLOBAL(float, TIME_FACTOR))[1] = factor;
+    if (factor != slowed) mega->log("the world goes at x%g", factor);
+    slowed = factor;
 }
 static float own_time(float seconds)
 {
@@ -5511,10 +5532,13 @@ static float own_time(float seconds)
     seconds /= factor;
     return seconds > 0.1f ? 0.1f : seconds;
 }
+static float calm_time(void)
+{
+    return rogue.on && wave_runs() && health.left < full_health() * CALM_BELOW ? gives(BUY_CALM) / 100.0f : 1;
+}
 static void run_photo(BYTE *player)
 {
-    if (slowed != 1) slowed = GLOBAL(float, TIME_FACTOR);
-    set_time(slowness[slow]);
+    set_time(slow ? slowness[slow] : calm_time());
     if (photo) {
         if (player[SHOW_HANDS]) { player[SHOW_HANDS] = 0; hands_hidden = 1; }
     } else if (hands_hidden) {
@@ -7091,7 +7115,7 @@ static int job_of(int kind)
     }
     return RAMS;
 }
-static struct { BYTE *ufo; int kind, job, boss; float rest; int laser, shoots, burst, chases, on, steered, pulled, dazed; float age, leaves, place[3], speed[3], half, time, end[3], burnt, turn[4], hit_at; int faces, tough, lives, struck; BYTE *dot; } hunters[16];
+static struct { BYTE *ufo; int kind, job, boss; float rest; int laser, shoots, burst, chases, on, steered, pulled, dazed; float age, leaves, place[3], speed[3], half, time, end[3], burnt, turn[4], hit_at; int faces, tough, lives, struck, doses; float poison; BYTE *dot; } hunters[16];
 static struct { float place[3], speed[3], left; } bolts[48];
 static struct { BYTE *was[64]; int count, kind; float left; } spawned = {.kind = -1};
 
@@ -7152,7 +7176,7 @@ static void forget_enemies(void)
     if (rogue.on) waves.alive = 0;
     if (health.beaten > 0) mega->flash(0);
     health.left = full_health();
-    health.calm = health.beaten = health.safe = 0;
+    health.calm = health.beaten = health.safe = health.shield = 0;
     memset(hunters, 0, sizeof hunters);
     memset(bolts, 0, sizeof bolts);
     spawned.kind = -1;
@@ -7169,6 +7193,13 @@ static void (*do_kill)(BYTE *, const float *) = game_kill;
 static int hurt(float points)
 {
     if (health.beaten > 0 || health.safe > 0) return 0;
+    if (rogue.on && gives(BUY_SHIELD) && health.shield <= 0) {
+        health.shield = (float)gives(BUY_SHIELD);
+        health.safe = SHIELD_SAFE;
+        say("Your shield blocked it");
+        mega->log("the shield blocks a hit");
+        return 1;
+    }
     if (rogue.on) points *= gives(BUY_ARMOR) / 100.0f;
     health.left -= rogue.on && waves.harder > 0 ? points * waves.harder : points;
     health.calm = 0;
@@ -7206,6 +7237,7 @@ static void run_health(float seconds)
     }
     health.calm += seconds;
     if (health.safe > 0) health.safe -= seconds;
+    if (health.shield > 0 && (health.shield -= seconds) <= 0 && rogue.on && gives(BUY_SHIELD)) say("Your shield is back");
     {
         int fast = rogue.on ? gives(BUY_REST) : 1;
         if (health.calm > HEALTH_RESTS / fast && health.left < full_health()) health.left = fminf(health.left + HEALTH_GROWS * fast * seconds, full_health());
@@ -7295,18 +7327,25 @@ static void run_shooter(BYTE *player, int i, const float *from, float away, cons
     if (++hunters[i].burst >= BOLT_BURST) { hunters[i].burst = 0; hunters[i].time = 0; }
 }
 
+/* Turns a direction towards another one, so many radians at most. Not when that's behind it. Both get as long as 1. */
+static int turn_to(float *way, float *want, float most)
+{
+    float side[3], turn;
+    int k;
+    if (!make_unit(way) || !make_unit(want) || dot(way, want) <= 0) return 0;
+    for (k = 0; k < 3; k++) side[k] = want[k] - way[k] * dot(way, want);
+    if (!make_unit(side)) return 0;
+    turn = fminf(acosf(fminf(dot(way, want), 1)), most);
+    for (k = 0; k < 3; k++) way[k] = way[k] * cosf(turn) + side[k] * sinf(turn);
+    return 1;
+}
 /* Turns a shot a little towards him, until it's past him. */
 static void turn_bolt(int b, const float *at, float seconds)
 {
-    float way[3], want[3], side[3], angle, turn;
+    float way[3], want[3];
     int k;
     for (k = 0; k < 3; k++) { way[k] = bolts[b].speed[k] / BOLT_SPEED; want[k] = at[k] - bolts[b].place[k]; }
-    if (!make_unit(way) || !make_unit(want) || dot(way, want) <= 0) return;
-    for (k = 0; k < 3; k++) side[k] = want[k] - way[k] * dot(way, want);
-    if (!make_unit(side)) return;
-    angle = acosf(fminf(dot(way, want), 1));
-    turn = fminf(angle, BOLT_TURNS * seconds);
-    for (k = 0; k < 3; k++) bolts[b].speed[k] = (way[k] * cosf(turn) + side[k] * sinf(turn)) * BOLT_SPEED;
+    if (turn_to(way, want, BOLT_TURNS * seconds)) for (k = 0; k < 3; k++) bolts[b].speed[k] = way[k] * BOLT_SPEED;
 }
 
 /* Both he and the shots go many meters in a frame, so what counts is how they passed each other. */
@@ -7501,6 +7540,65 @@ static void shot_landed(BYTE *shot)
         if (in || in_there) { hit_boss(i, *(int *)(shot + SHOT_KIND) == 1 ? 3 : 1); return; }
     }
 }
+/* What you bought for the basic blast. It flies 400 m/s for 2.5 s in the game. */
+#define CURVE_SEES       0.5f           /* it goes for the nearest one that's within 60 degrees of its way */
+#define POISON_DOSES     3
+#define POISON_EVERY     2.0f           /* s */
+/* Its red dot that still works, the one it shows him if it can, or else its middle. */
+static void weak_spot(int i, float *spot)
+{
+    BYTE *dots[16];
+    int n = find_dots(hunters[i].ufo, dots, COUNT(dots), 0, 0), k, best = -1;
+    const float *box;
+    for (k = 0; k < n; k++) if (*(float *)(dots[k] + DOT_LEFT) > 0 && (best < 0 || dots[k] == hunters[i].dot)) best = k;
+    memcpy(spot, place_of(hunters[i].ufo), 12);
+    if (best < 0) return;
+    box = box_of(*(BYTE **)(dots[best] + DOT_OBJECT));
+    for (k = 0; k < 3; k++) spot[k] = (box[k] + box[k + 3]) / 2;
+}
+static void better_blast(BYTE *shot, float seconds)
+{
+    float *at = (float *)(shot + SHOT_AT), *way = (float *)(shot + SHOT_WAY), *speed = (float *)(shot + SHOT_SPEED), want[3], best = 1e30f;
+    int i, k, to = -1;
+    if (*(float *)(shot + SHOT_GONE) == 0 && gives(BUY_FAST) != 100) {
+        *speed *= gives(BUY_FAST) / 100.0f;
+        *(float *)(shot + SHOT_RANGE) *= gives(BUY_FAST) / 100.0f;
+        for (k = 0; k < 3; k++) ((float *)(shot + SHOT_VELOCITY))[k] *= gives(BUY_FAST) / 100.0f;
+    }
+    if (!gives(BUY_CURVE) && !gives(BUY_POISON)) return;
+    for (i = 0; i < COUNT(hunters); i++) {
+        float away, next[3];
+        if (!hunters[i].ufo || !hunters[i].chases || hunters[i].leaves || is_dying(hunters[i].ufo)) continue;
+        for (k = 0; k < 3; k++) { want[k] = place_of(hunters[i].ufo)[k] - at[k]; next[k] = at[k] + way[k] * *speed * seconds; }
+        if (gives(BUY_POISON) && !hunters[i].doses && off_line(place_of(hunters[i].ufo), at, next) < gives(BUY_POISON) + hunters[i].half) {
+            hunters[i].doses = POISON_DOSES;
+            hunters[i].poison = POISON_EVERY;
+            mega->log("enemy %p is poisoned", hunters[i].ufo);
+        }
+        away = sqrtf(dot(want, want));
+        if (away >= best || away > *(float *)(shot + SHOT_RANGE) || !make_unit(want) || dot(want, way) < CURVE_SEES) continue;
+        best = away;
+        to = i;
+    }
+    if (to < 0 || !gives(BUY_CURVE)) return;
+    weak_spot(to, want);
+    for (k = 0; k < 3; k++) want[k] -= at[k];
+    if (turn_to(way, want, gives(BUY_CURVE) * 0.01745329f * seconds)) for (k = 0; k < 3; k++) ((float *)(shot + SHOT_VELOCITY))[k] = way[k] * *speed;
+}
+static void strike(int i)
+{
+    if (hunters[i].boss) hit_boss(i, 1);
+    else do_kill(hunters[i].ufo, place_of(hunters[i].ufo));
+}
+static void run_poison(int i, float seconds)
+{
+    if (!hunters[i].doses || hunters[i].leaves || (hunters[i].poison -= seconds) > 0) return;
+    hunters[i].poison = POISON_EVERY;
+    hunters[i].doses--;
+    mega->log("the poison hits enemy %p, %d to go", hunters[i].ufo, hunters[i].doses);
+    strike(i);
+}
+
 /* Heat vision takes one for every moment it's on it. */
 static void burn_boss(BYTE *player, int i)
 {
@@ -7771,11 +7869,13 @@ static int run_hunter(BYTE *player, int i, float fast, const float *his_speed, f
     if (job == SPINS && hunters[i].time >= SPIN_RESTS) want = 0;       /* it stands still, so the ring shows where the ray goes */
     if (job == CHARGES) want = hunters[i].rest > 0 ? away < 350 + half ? -200 : 0 : want * 1.2f;
     if (job == SLAMS && !hunters[i].leaves) { want = run_slam(player, i, place, way, seconds); away = sqrtf(dot(way, way)); }
+    if (rogue.on && want > 0 && job != SLAMS && away < FIELD_REACH + half) want *= gives(BUY_SLOW) / 100.0f;
     walks = hunters[i].laser && !hunters[i].leaves;
     if (walks) {
         way[1] = 0;
         away = sqrtf(dot(way, way));
         want = away > LASER_REACH ? LASER_HURRIES : away > LASER_STAYS ? LASER_WALKS : 0;
+        if (rogue.on && away < FIELD_REACH) want *= gives(BUY_SLOW) / 100.0f;
     }
     for (k = 0; k < 3; k++) {
         hunters[i].speed[k] += ((away > 0 ? way[k] / away * want : 0) - hunters[i].speed[k]) * (1 - expf((job == SLAMS ? -12 : -3) * seconds));
@@ -8498,8 +8598,7 @@ static void jump_on(int from)
     mega->log("it jumps on to enemy %p, %.0f m away", hunters[next].ufo, best);
     hunters[next].struck = 1;
     do_play(BUILDING_BLAST, place_of(hunters[next].ufo), 5, 0, 0);
-    if (hunters[next].boss) hit_boss(next, 1);
-    else do_kill(hunters[next].ufo, place_of(hunters[next].ufo));
+    strike(next);
     if (!is_dying(hunters[next].ufo)) hunters[next].struck = 0;     /* it lives on, and its end is his own work */
 }
 
@@ -8544,6 +8643,7 @@ static void run_enemies(BYTE *player, float seconds)
             continue;
         }
         if (hunters[i].dazed) { hunters[i].dazed = 0; mega->log("enemy %p goes on after the hit, state %d", hunters[i].ufo, *(int *)(hunters[i].ufo + UFO_STATE_NOW)); }
+        if (!is_dying(hunters[i].ufo)) run_poison(i, seconds);
         if (is_dying(hunters[i].ufo)) {
             mega->log("the enemy after you is done for");
             earn(hunters[i].boss ? HIT_BOSS : hunters[i].laser ? HIT_WALKER : HIT_ENEMY);
@@ -8652,6 +8752,10 @@ static void draw_lasers(BYTE *player)
     for (i = 0; i < COUNT(hunters); i++) {              /* it lights up before it shoots */
         float lit = (hunters[i].time - BOLT_RESTS) / BOLT_GLOWS + 1;
         if (!hunters[i].ufo || hunters[i].leaves) continue;
+        if (hunters[i].doses) {
+            static const float green[4] = {0.2f, 1, 0.1f, 1};
+            do_shine(place_of(hunters[i].ufo), green, 0.5f + 0.2f * sinf(hunters[i].poison * 9));
+        }
         if ((hunters[i].shoots || hunters[i].job == BLINKS) && lit > 0) do_shine(place_of(hunters[i].ufo), glow, 0.9f * fminf(lit, 1));
         if (hunters[i].job == SPINS) draw_spin(player, i);
         if (hunters[i].job == PULLS && hunters[i].time > MAGNET_RESTS && !hunters[i].burst) {
