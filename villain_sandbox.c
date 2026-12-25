@@ -6648,6 +6648,7 @@ static char __attribute__((fastcall, force_align_arg_pointer)) my_ufo_states(BYT
 #define BOLT_EVERY       0.22f
 #define BOLT_SPEED       750.0f         /* m/s */
 #define BOLT_LEADS       0.5f           /* how much it aims ahead of him. 1 would hit everybody who flies straight on */
+#define BOLT_TURNS       0.35f          /* radians a second. Just enough that a step aside at the last moment is too late */
 #define BOLT_LASTS       2.0f
 #define BOLT_WIDE        6.0f           /* m from him that still hits */
 #define BOLT_HURTS       7.0f
@@ -6819,7 +6820,7 @@ static void run_laser(BYTE *player, int i, const float *from, float away, float 
     hurt(LASER_BURNS * seconds);
 }
 
-/* A burst of quick shots at where he'll be in a moment. They fly straight on, so he can get out of the way. */
+/* A burst of quick shots at where he'll be in a moment. They turn after him a little, so he has to move in time. */
 static void run_shooter(BYTE *player, int i, const float *from, float away, const float *his_speed, float seconds)
 {
     const float *at = (float *)(player + 0x194);
@@ -6841,6 +6842,20 @@ static void run_shooter(BYTE *player, int i, const float *from, float away, cons
     if (++hunters[i].burst >= BOLT_BURST) { hunters[i].burst = 0; hunters[i].time = 0; }
 }
 
+/* Turns a shot a little towards him, until it's past him. */
+static void turn_bolt(int b, const float *at, float seconds)
+{
+    float way[3], want[3], side[3], angle, turn;
+    int k;
+    for (k = 0; k < 3; k++) { way[k] = bolts[b].speed[k] / BOLT_SPEED; want[k] = at[k] - bolts[b].place[k]; }
+    if (!make_unit(way) || !make_unit(want) || dot(way, want) <= 0) return;
+    for (k = 0; k < 3; k++) side[k] = want[k] - way[k] * dot(way, want);
+    if (!make_unit(side)) return;
+    angle = acosf(fminf(dot(way, want), 1));
+    turn = fminf(angle, BOLT_TURNS * seconds);
+    for (k = 0; k < 3; k++) bolts[b].speed[k] = (way[k] * cosf(turn) + side[k] * sinf(turn)) * BOLT_SPEED;
+}
+
 /* Both he and the shots go many meters in a frame, so what counts is how they passed each other. */
 static void run_bolts(const float *was, const float *at, float seconds)
 {
@@ -6850,6 +6865,7 @@ static void run_bolts(const float *was, const float *at, float seconds)
         float before[3], after[3];
         if (bolts[b].left <= 0) continue;
         bolts[b].left -= seconds;
+        turn_bolt(b, was, seconds);
         for (k = 0; k < 3; k++) {
             before[k] = bolts[b].place[k] - was[k];
             bolts[b].place[k] += bolts[b].speed[k] * seconds;
