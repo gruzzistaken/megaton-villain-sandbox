@@ -354,21 +354,21 @@ static struct { int points, all, count[HIT_KINDS], kind, many; DWORD until; } sc
 
 enum { BUY_UNLOCK, BUY_CHARGE, BUY_MEGATON, BUY_HEAT, BUY_PARALYZE, BUY_SHOTS, BUY_HEALTH, BUY_SMASH, BUY_KILL_HEAL, BUY_ARMOR, BUY_REST, BUY_JUMP, BUY_POINTS, BUY_CHANCE, SHOP };
 #define SHOP_STEPS 5
-static const struct { const char *name, *step[SHOP_STEPS]; int cost[SHOP_STEPS], gives[SHOP_STEPS]; } shop[SHOP] = {
-    {"Megaton", {"locked", "yes"}, {0, 25000}, {0, 1}},      /* one of them flattens a good part of the city */
-    {"Megaton charge speed", {"x1", "x2", "x3", "x5", "x10"}, {0, 500, 1500, 4000, 10000}, {2, 3, 4, 5, 6}},           /* gives: the place in the list of the sandbox */
-    {"Megaton cooldown", {"45 s", "20 s", "10 s", "5 s", "2 s"}, {0, 500, 1500, 4000, 9000}, {6, 5, 4, 3, 2}},
-    {"Heat vision cooldown", {"45 s", "20 s", "10 s", "5 s", "2 s"}, {0, 300, 800, 2000, 5000}, {6, 5, 4, 3, 2}},
-    {"Paralyze cooldown", {"45 s", "20 s", "10 s", "5 s", "2 s"}, {0, 300, 800, 2000, 5000}, {6, 5, 4, 3, 2}},
-    {"Multishot", {"1", "2", "3", "5", "7"}, {0, 1000, 2500, 6000, 12000}, {0, 1, 2, 4, 5}},
-    {"Health", {"100", "150", "200", "300"}, {0, 500, 1500, 4000}, {100, 150, 200, 300}},
-    {"Fly through buildings", {"locked", "yes"}, {0, 800}, {0, 1}},
-    {"Heal for each kill", {"0", "5", "10", "20"}, {0, 400, 1200, 3000}, {0, 5, 10, 20}},
-    {"Armor", {"0%", "15%", "30%", "45%", "60%"}, {0, 400, 1200, 3000, 7000}, {100, 85, 70, 55, 40}},                    /* gives: how much of a hit is left */
-    {"Health regen", {"x1", "x2", "x4"}, {0, 300, 1000}, {1, 2, 4}},
-    {"Kills hit the next enemy", {"no", "300 m", "600 m", "1 km"}, {0, 1200, 3500, 9000}, {0, 300, 600, 1000}},
-    {"Point multiplier", {"x1", "x1.25", "x1.5", "x2"}, {0, 600, 2000, 6000}, {100, 125, 150, 200}},
-    {"Second chance", {"no", "one"}, {0, 1500}, {0, 1}}};       /* once it saved you, you can buy it again */
+static const struct { const char *name, *about, *step[SHOP_STEPS]; int cost[SHOP_STEPS], gives[SHOP_STEPS]; } shop[SHOP] = {
+    {"Megaton", "Your biggest blast. It flattens a big part of the city", {"locked", "yes"}, {0, 25000}, {0, 1}},      /* one of them flattens a good part of the city */
+    {"Megaton charge speed", "The megaton charges up faster", {"x1", "x2", "x3", "x5", "x10"}, {0, 500, 1500, 4000, 10000}, {2, 3, 4, 5, 6}},           /* gives: the place in the list of the sandbox */
+    {"Megaton cooldown", "Less waiting before the next megaton", {"45 s", "20 s", "10 s", "5 s", "2 s"}, {0, 500, 1500, 4000, 9000}, {6, 5, 4, 3, 2}},
+    {"Heat vision cooldown", "Less waiting before you can use heat vision again", {"45 s", "20 s", "10 s", "5 s", "2 s"}, {0, 300, 800, 2000, 5000}, {6, 5, 4, 3, 2}},
+    {"Paralyze cooldown", "Less waiting before you can paralyze again", {"45 s", "20 s", "10 s", "5 s", "2 s"}, {0, 300, 800, 2000, 5000}, {6, 5, 4, 3, 2}},
+    {"Multishot", "Fires more shots side by side", {"1", "2", "3", "5", "7"}, {0, 1000, 2500, 6000, 12000}, {0, 1, 2, 4, 5}},
+    {"Health", "More health, so you can take more hits", {"100", "150", "200", "300"}, {0, 500, 1500, 4000}, {100, 150, 200, 300}},
+    {"Fly through buildings", "Fly fast and you smash right through them", {"locked", "yes"}, {0, 800}, {0, 1}},
+    {"Heal for each kill", "You get this much health back for every enemy you kill", {"0", "5", "10", "20"}, {0, 400, 1200, 3000}, {0, 5, 10, 20}},
+    {"Armor", "Every hit takes less of your health", {"0%", "15%", "30%", "45%", "60%"}, {0, 400, 1200, 3000, 7000}, {100, 85, 70, 55, 40}},                    /* gives: how much of a hit is left */
+    {"Health regen", "Your health starts to grow back sooner, and faster", {"x1", "x2", "x4"}, {0, 300, 1000}, {1, 2, 4}},
+    {"Kills hit the next enemy", "The closest enemy within this distance takes a hit too", {"no", "300 m", "600 m", "1 km"}, {0, 1200, 3500, 9000}, {0, 300, 600, 1000}},
+    {"Point multiplier", "More points for everything you destroy", {"x1", "x1.25", "x1.5", "x2"}, {0, 600, 2000, 6000}, {100, 125, 150, 200}},
+    {"Second chance", "Saves you once with half your health, instead of ending the run", {"no", "one"}, {0, 1500}, {0, 1}}};       /* once it saved you, you can buy it again */
 static struct { int picked, on, level[SHOP], row, before[6]; } rogue;     /* picked in the main menu; it starts once you're in the game */
 
 static int gives(int what) { return shop[what].gives[rogue.level[what]]; }
@@ -9058,9 +9058,10 @@ static void paint_bar(unsigned *out, float full)
 /* ---- the shop, and the big words at the start of a wave: only letters, so you still see the game. Windows draws them twice as
  * big as they get, which makes the edges smooth. */
 #define SHOP_W           820
-#define SHOP_H           386
-#define SHOP_SIZE        0.428f         /* of the screen's height */
+#define SHOP_H           462
+#define SHOP_SIZE        0.513f         /* of the screen's height */
 #define WHITE            0xffffff
+#define SHOP_LINE        61
 #define PURPLE           0xb478ff       /* the line you're on */
 #define GRAY             0xa0a0a0       /* too expensive */
 static HDC ink;
@@ -9130,22 +9131,23 @@ static void paint_shop(const char *told)
     snprintf(text, sizeof text, "%d points", score.points);
     words(text, SHOP_W - 10, 4, 40, WHITE, TA_RIGHT);
     for (i = 0; i < COUNT(waves.offer); i++) {
-        int what = waves.offer[i], y = 66 + i * 42, costs = what < 0 ? 0 : price(what), color = i == rogue.row ? PURPLE : costs && score.points >= costs ? WHITE : GRAY;
+        int what = waves.offer[i], y = 66 + i * SHOP_LINE, costs = what < 0 ? 0 : price(what), color = i == rogue.row ? PURPLE : costs && score.points >= costs ? WHITE : GRAY;
         if (!costs) { words("Sold", 10, y, 26, color, TA_LEFT); continue; }
         words(shop[what].name, 10, y, 26, color, TA_LEFT);
+        words(shop[what].about, 10, y + 32, 18, 0xd0d0d0, TA_LEFT);
         snprintf(text, sizeof text, "%s \xe2\x86\x92 %s", shop[what].step[rogue.level[what]], shop[what].step[rogue.level[what] + 1]);
         words(text, 420, y, 26, color, TA_LEFT);
         snprintf(text, sizeof text, "%d", costs);
         words(text, SHOP_W - 10, y, 26, color, TA_RIGHT);
     }
     {
-        int y = 66 + SWAP_ROW * 42 + 8, color = rogue.row == SWAP_ROW ? PURPLE : score.points >= swap_price() ? WHITE : GRAY;
+        int y = 66 + SWAP_ROW * SHOP_LINE + 6, color = rogue.row == SWAP_ROW ? PURPLE : score.points >= swap_price() ? WHITE : GRAY;
         words("Swap for 4 others", 10, y, 26, color, TA_LEFT);
         snprintf(text, sizeof text, "%d", swap_price());
         words(text, SHOP_W - 10, y, 26, color, TA_RIGHT);
     }
     snprintf(text, sizeof text, waves.number >= LAST_WAVE ? "Go on to wave %d (endless)" : "Start wave %d", waves.number + 1);
-    words(text, 10, 66 + NEXT_WAVE * 42 + 20, 30, rogue.row == NEXT_WAVE ? PURPLE : WHITE, TA_LEFT);
+    words(text, 10, 66 + SWAP_ROW * SHOP_LINE + 54, 30, rogue.row == NEXT_WAVE ? PURPLE : WHITE, TA_LEFT);
     words(*told ? told : vr_seen ? "Stick: choose     Trigger: buy     Both sticks in: next wave" : "Up / Down: choose     Enter: buy     Keypad 0: next wave", 10, SHOP_H - 38, 20, WHITE, TA_LEFT);
     finish_ink(SHOP_W, SHOP_H);
 }
@@ -9248,6 +9250,7 @@ static void draw(int playing)
                 mark = i == rogue.row ? ">  " : "    ";
                 if (costs) ADD("%s%s:  %s   next: %s for %d%s\n", mark, shop[what].name, shop[what].step[rogue.level[what]], shop[what].step[rogue.level[what] + 1], costs, score.points >= costs ? "  (you can buy it)" : "");
                 else ADD("%sSold\n", mark);
+                if (costs && i == rogue.row) ADD("        %s\n", shop[what].about);
             }
             ADD("%sSwap for 4 others: %d\n%sStart wave %d\n", rogue.row == SWAP_ROW ? ">  " : "    ", swap_price(), rogue.row == NEXT_WAVE ? ">  " : "    ", waves.number + 1);
             ADD("\nUp / Down: select     Enter: buy     Keypad 0: next wave\n");
