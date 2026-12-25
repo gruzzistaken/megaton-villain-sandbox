@@ -7563,11 +7563,17 @@ static void __attribute__((thiscall, force_align_arg_pointer)) my_move_object(BY
 #define SLICE_MOST       0.35f          /* this turn is enough for one that fills the view */
 #define SLICE_WAITS      0.35f          /* s, that a dead one waits for the ray to go over it, for the way of the cut */
 #define HALVES_PART      9.0f           /* m/s, from each other */
+#define HALVES_PULL      26.0f          /* m/s each second */
+#define HALVES_FASTEST   105.0f
+#define HULL_THICK       0.07f          /* of the way to the middle, how thick its shell is where it was cut */
+#define HULL_DEEP        0.08f          /* of its size, how far the inside lies behind that */
+#define HULL_DECKS       11             /* rooms along its longest side */
+#define HULL_HOT         0.05f          /* like HULL_THICK, how far the edge glows */
 #define HALVES_WAIT      0.35f          /* s, before they really fall */
 typedef struct { BYTE *object; float m[16]; } HalfPart;
 typedef struct { HalfPart part[HALF_PARTS]; int parts; float middle[3], move[3], speed[3], axis[3], spin, turn, half, seconds, fire; } EnemyHalf;
 static EnemyHalf halves[12];
-static BYTE *halves_scene, *hot_look, *inside_look;
+static BYTE *halves_scene, *hot_look;
 static struct { BYTE *ufo, *killed; float first[3], last[3], wide, waits; int letting; } slice;
 
 static void game_box(BYTE *object, float *m)
@@ -7579,43 +7585,121 @@ static void game_box(BYTE *object, float *m)
 }
 static void (*do_read_matrix)(BYTE *, float *) = game_box;
 
-/* The glowing side: the edges that lie in the plane, each with the middle of them all. */
-static int close_cut(const Heap *shells, int count, const float *way, float off, float side, float size, Heap *to)
+/* The floors and walls inside: on straight lines over the cut, from where a line goes into the shape to where it comes out. */
+static int put_decks(const float (*edge)[4], int count, const float *over, const float *up, const float *way, float off, float back, float fine, Heap *to)
 {
-    Corner middle, c[3];
-    int s, k, j, round;
-    unsigned t, n = 0;
+    float low[2] = {1e30f, 1e30f}, high[2] = {-1e30f, -1e30f}, step, thick;
+    int i, k, n, across;
+    for (i = 0; i < count; i++) for (k = 0; k < 4; k++) { low[k & 1] = fminf(low[k & 1], edge[i][k]); high[k & 1] = fmaxf(high[k & 1], edge[i][k]); }
+    step = fmaxf(high[0] - low[0], high[1] - low[1]) / HULL_DECKS;
+    thick = step * 0.05f;
+    if (!(step > 0)) return 1;
+    for (across = 0; across < 2; across++) {
+        float gap = across ? step * 1.7f : step, line = low[!across] + gap / 2;
+        for (; line < high[!across]; line += gap) {
+            float hit[32], t;
+            for (n = i = 0; i < count && n < COUNT(hit); i++) {
+                float a = edge[i][!across] - line, b = edge[i][2 + !across] - line;
+                if ((a < 0) == (b < 0)) continue;
+                t = edge[i][across] + (edge[i][2 + across] - edge[i][across]) * a / (a - b);
+                for (k = n++; k > 0 && hit[k - 1] > t; k--) hit[k] = hit[k - 1];
+                hit[k] = t;
+            }
+            if (n & 1) continue;
+            for (i = 0; i < n; i += 2) {
+                /* around the end of a plate: at the back, at the front, over its thickness, and to the back again */
+                static const float round[4][2] = {{0, 1}, {0, 0.12f}, {1, 0.12f}, {1, 1}};
+                Corner c[2][4];
+                int j, x;
+                if (hit[i + 1] - hit[i] < step * 0.2f) continue;
+                memset(c, 0, sizeof c);
+                for (j = 0; j < 2; j++) for (k = 0; k < 4; k++) {
+                    float place[2];
+                    place[across] = hit[i + j]; place[!across] = line + thick * round[k][0];
+                    for (x = 0; x < 3; x++) {
+                        c[j][k].at[x] = way[x] * (off + back * round[k][1]) + over[x] * place[0] + up[x] * place[1];
+                        c[j][k].face[x] = (across ? over[x] : up[x]) * (round[k][0] * 2 - 1);
+                    }
+                    c[j][k].uv[0] = place[across] * fine;
+                    c[j][k].uv[1] = (fabsf(back) * round[k][1] + thick * round[k][0]) * fine;
+                }
+                for (k = 0; k < 3; k++) if (!put_triangle(to, &c[0][k], &c[1][k], &c[1][k + 1]) || !put_triangle(to, &c[0][k], &c[1][k + 1], &c[1][k]) ||
+                    !put_triangle(to, &c[0][k], &c[1][k + 1], &c[0][k + 1]) || !put_triangle(to, &c[0][k], &c[0][k + 1], &c[1][k + 1])) return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+/* Where it was cut it's a metal shell with an inside that lies a little deeper, and the edge glows. All of it is made from the
+ * edges that lie in the plane, each with the middle of them all. */
+static int close_cut(const Heap *shells, int count, const float *way, float off, float side, float size, float fine, Heap *to, Heap *rim)
+{
+    Corner middle, c[2][5];                 /* on both ends of an edge: outside, inside of the shell, that but deeper, the middle, the end of the glow */
+    float over[3] = {way[1], -way[0], 0}, up[3], (*edge)[4] = NULL;
+    int s, k, j, i, n = 0, edges = 0, ok, round;
+    unsigned t;
+    if (!make_unit(over)) { over[0] = 1; over[1] = over[2] = 0; }
+    for (i = 0; i < 3; i++) up[i] = way[(i + 1) % 3] * over[(i + 2) % 3] - way[(i + 2) % 3] * over[(i + 1) % 3];
     memset(&middle, 0, sizeof middle);
     for (round = 0; round < 2; round++) {
         for (s = 0; s < count; s++) for (t = 0; t + 2 < shells[s].count; t += 3) for (k = 0; k < 3; k++) {
             const Corner *a = &shells[s].corner[t + k], *b = &shells[s].corner[t + (k + 1) % 3];
             if (fabsf(dot(a->at, way) - off) > size * 1e-4f || fabsf(dot(b->at, way) - off) > size * 1e-4f) continue;
             if (!round) { for (j = 0; j < 3; j++) middle.at[j] += (a->at[j] + b->at[j]) / 2; n++; continue; }
-            c[0] = middle; c[1] = *a; c[2] = *b;
-            for (j = 0; j < 3; j++) {
-                int i;
-                for (i = 0; i < 3; i++) c[j].face[i] = -side * way[i];
-                c[j].uv[0] = (c[j].at[0] + c[j].at[1]) / size;
-                c[j].uv[1] = (c[j].at[2] - c[j].at[1]) / size;
-                c[j].deep = j ? 0.5f : 1;
-                c[j].from = 0;
+            edge[edges][0] = dot(a->at, over); edge[edges][1] = dot(a->at, up); edge[edges][2] = dot(b->at, over); edge[edges++][3] = dot(b->at, up);
+            for (i = 0; i < 2; i++) for (j = 0; j < 5; j++) {
+                static const float in[5] = {0, HULL_THICK, HULL_THICK, 1, HULL_HOT};
+                Corner *d = &c[i][j];
+                *d = i ? *b : *a;
+                for (int x = 0; x < 3; x++) {
+                    d->at[x] += (middle.at[x] - d->at[x]) * in[j] + (j == 2 || j == 3 ? side * way[x] * size * HULL_DEEP : 0);
+                    d->face[x] = -side * way[x];
+                }
+                d->uv[0] = dot(d->at, over) * fine;
+                d->uv[1] = dot(d->at, up) * fine;
+                d->deep = j == 0;
+                d->from = 0;
             }
-            if (!put_triangle(to, &c[0], &c[1], &c[2]) || !put_triangle(to, &c[0], &c[2], &c[1])) return 0;
+            for (i = 0; i < 3; i++) {       /* the shell, the step down and the inside, to be seen from both sides */
+                Corner *p = &c[0][i], *q = &c[1][i], *u = &c[1][i + 1], *v = &c[0][i + 1];
+                if (!put_triangle(to, p, q, u) || !put_triangle(to, p, u, q)) { free(edge); return 0; }
+                if (i < 2 && (!put_triangle(to, p, u, v) || !put_triangle(to, p, v, u))) { free(edge); return 0; }
+            }
+            for (i = 0; i < 2; i++) { c[i][0].uv[0] = c[i][0].uv[1] = c[i][4].uv[0] = c[i][4].uv[1] = 0.5f; }
+            if (!put_triangle(rim, &c[0][0], &c[1][0], &c[1][4]) || !put_triangle(rim, &c[0][0], &c[1][4], &c[1][0]) ||
+                !put_triangle(rim, &c[0][0], &c[1][4], &c[0][4]) || !put_triangle(rim, &c[0][0], &c[0][4], &c[1][4])) { free(edge); return 0; }
         }
         if (!n) return 1;
-        if (!round) for (j = 0; j < 3; j++) middle.at[j] /= n;
+        if (!round) { for (j = 0; j < 3; j++) middle.at[j] /= n; if (!(edge = malloc(n * sizeof *edge))) return 0; }
     }
-    return 1;
+    ok = put_decks((const float (*)[4])edge, edges, over, up, way, off, side * size * HULL_DEEP, fine, to);
+    free(edge);
+    return ok;
+}
+static float rim_light(float deep) { return deep * deep; }
+
+/* How much of its picture goes on a metre of it, so the inside gets metal of the same grain. */
+static float grain_of(const Heap *shell, float size)
+{
+    float metres = 0, wide = 0;
+    unsigned t;
+    int k;
+    for (t = 0; t + 2 < shell->count; t += 3) for (k = 0; k < 3; k++) {
+        const Corner *a = &shell->corner[t + k], *b = &shell->corner[t + (k + 1) % 3];
+        metres += apart(a->at, b->at);
+        wide += hypotf(a->uv[0] - b->uv[0], a->uv[1] - b->uv[1]);
+    }
+    return fminf(fmaxf(metres > 0 ? wide / metres : 0, 1 / size), 8 / size);
 }
 
-/* One side of a model, as a new object. */
 static BYTE *cut_model(BYTE *like, const float *way, float off, float side, float size)
 {
     BYTE *parts = *(BYTE **)(like + 0x294), *model = NULL, *object = NULL;
-    Heap shell[MAX_PARTS] = {{0}}, hot = {0};
+    Heap shell[MAX_PARTS] = {{0}}, metal = {0}, rim = {0};
     Ball ball;
     float middle[3];
-    int k, ok;
+    int k, ok, most = 0;
     memset(&ball, 0, sizeof ball);
     ball.at = *(float **)(like + 0x1c); ball.count = *(unsigned *)(like + 0x20); ball.uv = *(DWORD **)(like + 0x4c);
     ball.index = *(unsigned **)(like + 0x7c); ball.corners = *(unsigned *)(like + 0x80);
@@ -7623,21 +7707,24 @@ static BYTE *cut_model(BYTE *like, const float *way, float off, float side, floa
     ball.parts = *(unsigned *)(like + 0x298);
     if (!ball.index || !ball.corners || *(unsigned *)(like + 0x50) < ball.count || !parts || !ball.parts || ball.parts > MAX_PARTS) return NULL;
     for (k = 0; k < (int)ball.parts; k++) ball.end[k] = *(unsigned *)(parts + k * 20 + 4) + *(unsigned *)(parts + k * 20 + 12);
-    ok = cut_shell(&ball, way, off, side, shell) && close_cut(shell, ball.parts, way, off, side, size, &hot);
+    ok = cut_shell(&ball, way, off, side, shell);
+    for (k = 1; k < (int)ball.parts; k++) if (shell[k].count > shell[most].count) most = k;
+    ok = ok && close_cut(shell, ball.parts, way, off, side, size, grain_of(&shell[most], size), &metal, &rim);
     if (ok) ((BYTE **(__thiscall *)(BYTE **, const char *))AT(0x464cc0))(&model, (const char *)AT(0xa5c66b));
     light_above = 0;
     for (k = 0; k < (int)ball.parts; k++) {
         if (model) { weld(&shell[k]); add_to_model(&model, &shell[k], *(BYTE **)(parts + k * 20), like, 1, NULL); }
         drop_heap(&shell[k]);
     }
-    if (model && hot_look && inside_look) {
-        weld(&hot);
-        add_to_model(&model, &hot, inside_look, like, 0, full_light);
-        light_above = size * 0.002f;        /* the glow is light, so it needs something solid behind it */
-        add_to_model(&model, &hot, hot_look, like, 0, full_light);
+    if (model) { weld(&metal); add_to_model(&model, &metal, *(BYTE **)(parts + most * 20), like, 0, NULL); }      /* the metal it's made of */
+    if (model && hot_look) {
+        weld(&rim);
+        light_above = size * 0.002f;
+        add_to_model(&model, &rim, hot_look, like, 0, rim_light);
         light_above = 0;
     }
-    drop_heap(&hot);
+    drop_heap(&metal);
+    drop_heap(&rim);
     if (!model) return NULL;
     if (model_size(model, middle)) { finish_shape(&model, 0); object = new_object(&model); }      /* its shape for bumps takes 50 ms, and a half needs none */
     drop_model(&model);
@@ -7693,7 +7780,7 @@ static void drop_half(EnemyHalf *h, int there)
 static int cut_enemy(BYTE *player, BYTE *ufo, const float *way, const float *through)
 {
     static BYTE __attribute__((aligned(16))) step[0x1000];
-    static BYTE *lava;
+    static BYTE *glow;
     static EnemyHalf two[2];
     BYTE *scene = *(BYTE **)(player + 0x610);
     const float *box = box_of(ufo);
@@ -7705,8 +7792,7 @@ static int cut_enemy(BYTE *player, BYTE *ufo, const float *way, const float *thr
     memset(two, 0, sizeof two);
     for (k = 0; k < 3; k++) { middle[k] = (box[k] + box[k + 3]) / 2; size[k] = box[k + 3] - box[k]; }
     step_in(step, scene);
-    if (!hot_look && (hot_look = light_look("VillainEnemyCut", &lava, "Lava"))) colour_look(hot_look, 3, 0.9f, 0.2f, 1);
-    if (!inside_look && (inside_look = new_look("Constant", "VillainEnemyInside"))) colour_look(inside_look, 0.35f, 0.05f, 0.01f, 1);
+    if (!hot_look && (hot_look = light_look("VillainEnemyCut", &glow, "CircleGalaxyCore"))) colour_look(hot_look, 3, 0.9f, 0.2f, 1);
     cut_parts(ufo, way, through, two, 0);
     if (!two[0].parts || !two[1].parts) {           /* it moved, and the ray went past it: then through its middle */
         for (i = 0; i < 2; i++) { for (k = 0; k < two[i].parts; k++) remove_piece(scene, two[i].part[k].object); two[i].parts = 0; }
@@ -7757,9 +7843,9 @@ static void run_halves(BYTE *player, float seconds)
         }
         if (scene != halves_scene || n < h->parts) { mega->log("a half is gone, he's somewhere else"); if (scene == halves_scene) drop_half(h, 1); h->parts = 0; continue; }
         h->seconds += seconds;
-        h->speed[1] -= FALL_PULL * seconds * fminf(h->seconds / HALVES_WAIT, 1);
+        h->speed[1] -= HALVES_PULL * seconds * fminf(h->seconds / HALVES_WAIT, 1);
         fast = sqrtf(dot(h->speed, h->speed));
-        if (fast > FALL_FASTEST) for (k = 0; k < 3; k++) h->speed[k] *= FALL_FASTEST / fast;
+        if (fast > HALVES_FASTEST) for (k = 0; k < 3; k++) h->speed[k] *= HALVES_FASTEST / fast;
         h->turn += h->spin * seconds;
         for (k = 0; k < 3; k++) { h->move[k] += h->speed[k] * seconds; at[k] = h->middle[k] + h->move[k]; }
         turn_matrix(h->axis, h->turn, turn);
@@ -7779,7 +7865,7 @@ static void run_halves(BYTE *player, float seconds)
             }
             continue;
         }
-        mega->log("half an enemy hits %s after %.1f s, at %.0f m/s", end, h->seconds, fminf(fast, FALL_FASTEST));
+        mega->log("half an enemy hits %s after %.1f s, at %.0f m/s", end, h->seconds, fminf(fast, HALVES_FASTEST));
         if (*end != 'n') {
             for (k = 0; k < 3; k++) inside[k] = at[k] + (fast > 0 ? h->speed[k] / fast : 0) * 5;
             at[3] = fminf(fmaxf(h->half * 0.8f + 8, 14), 45);

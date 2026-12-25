@@ -188,8 +188,41 @@ static int test_tower(BYTE *player, float high, float away)
 }
 static int test_held; static float test_holds;
 
+/* Says where the game is when a frame takes longer than 1.5 s: its place in the code and who called that, as the addresses in the exe file. */
+static volatile DWORD frame_at;
+static HANDLE frame_thread;
+static DWORD WINAPI watch_frames(void *unused)
+{
+    static DWORD stack[4096];
+    int said = 0;
+    (void)unused;
+    for (;;) {
+        CONTEXT c;
+        char line[400];
+        SIZE_T got = 0;
+        int length = 0;
+        unsigned i;
+        Sleep(250);
+        if (GetTickCount() - frame_at < 1500) { said = 0; continue; }
+        if (said++ >= 12) continue;
+        c.ContextFlags = CONTEXT_CONTROL;
+        SuspendThread(frame_thread);
+        if (GetThreadContext(frame_thread, &c)) ReadProcessMemory(GetCurrentProcess(), (void *)c.Esp, stack, sizeof stack, &got);
+        ResumeThread(frame_thread);
+        if (!got && c.Esp) { DWORD at; for (at = 0; at < sizeof stack; at += 4) if (!ReadProcessMemory(GetCurrentProcess(), (BYTE *)c.Esp + at, (BYTE *)stack + at, 4, NULL)) break; got = at; }
+        for (i = 0; i < got / 4 && length < 330; i++) {
+            DWORD a = stack[i] - (DWORD)base + 0x400000;
+            if (a > 0x401000 && a < 0xa00000 && (((BYTE *)stack[i])[-5] == 0xe8 || ((BYTE *)stack[i])[-2] == 0xff || ((BYTE *)stack[i])[-3] == 0xff || ((BYTE *)stack[i])[-6] == 0xff)) length += snprintf(line + length, sizeof line - length, " %lx", a);
+        }
+        mega->log("test: stuck for %lu ms at %lx, called from%s", GetTickCount() - frame_at, c.Eip - (DWORD)base + 0x400000, length ? line : " ?");
+    }
+    return 0;
+}
+
 static void test_do(BYTE *player, float seconds)
 {
+    frame_at = GetTickCount();
+    if (!frame_thread) { DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &frame_thread, 0, FALSE, DUPLICATE_SAME_ACCESS); CreateThread(NULL, 0, watch_frames, NULL, 0, NULL); }
     if (link.wait > 0) link.wait -= seconds;
     if (link.until[0]) {
         if (test_done() || link.wait <= 0) { mega->log("test: %s %s", link.until, link.wait > 0 ? "came" : "never came"); link.until[0] = 0; link.wait = 0; }
@@ -262,6 +295,11 @@ static void test_do(BYTE *player, float seconds)
                 if (word[0] == 'k') do_kill(all->items[u], place_of(all->items[u]));
                 else { int count = 0; mega->log("test: %s", "a tree"); test_tree(all->items[u], 0, &count); }
             }
+        }
+        else if (!strcmp(word, "crash")) {      /* a hit at x y z, so many metres wide, and how long the game takes for it */
+            unsigned found[64]; int many = do_buildings(n, found, COUNT(found)); DWORD start = GetTickCount();
+            do_crash(n, NULL, 0.7f);
+            mega->log("test: %d buildings hit in %lu ms", many, GetTickCount() - start);
         }
         else if (!strcmp(word, "clear")) want_clear = 1;
         else mega->log("test: I don't know %s", word);

@@ -403,7 +403,7 @@ static void test_slice(void)
     eye[0]=-300; ((float*)(pl+BEAM_END))[0]=300; hunters[0].age=5; hunters[0].hit_at=0; burn_boss(pl,0); CHECK(hunters[0].lives==6); *(float*)(pl+BEAM_ON)=1; for(n=0;n<60;n++){ hunters[0].age+=d; burn_boss(pl,0); } CHECK(hunters[0].lives==3); ((float*)(pl+BEAM_END))[1]=300; hunters[0].age+=9; burn_boss(pl,0); CHECK(hunters[0].lives==3&&!sl_kills);
     hit_boss(0,3); CHECK(sl_kills==1&&hunters[0].lives==1); *(int*)(u[0]+UFO_STATE_NOW)=UFO_DYING; hit_boss(0,3); CHECK(sl_kills==1); forget_enemies(); rogue.on=0;
     /* cutting. An enemy of three objects: the first is crossed, one is above and one below */
-    step_in=sl_in; step_out=sl_out; do_place_prop=sl_place; do_read_matrix=sl_mat; do_cut_model=sl_c; do_whole_model=sl_w; hot_look=inside_look=scene;
+    step_in=sl_in; step_out=sl_out; do_place_prop=sl_place; do_read_matrix=sl_mat; do_cut_model=sl_c; do_whole_model=sl_w; hot_look=scene;
     for(i=0;i<8;i++) for(k=0;k<3;k++) pts[i*3+k]=i>>k&1?4:-4; *(float**)(mod+0x1c)=pts; *(unsigned*)(mod+0x20)=8;
     { BYTE*s=inner; List op=lists_i[14],ou=lists_i[15]; int ot=GLOBAL(int,TYPE_UFO),otp=GLOBAL(int,TYPE_PIECE); GLOBAL(int,TYPE_UFO)=15; GLOBAL(int,TYPE_PIECE)=14; lists_i[14].items=sl_all; lists_i[15].items=all;
     for(round=0;round<9;round++){ float from=-.04f,to=.04f; int cut;
@@ -419,10 +419,10 @@ static void test_slice(void)
         if(round==8){ lists_i[14].count=0; run_slice(pl,d); CHECK(!halves[0].parts&&!halves[1].parts); run_slice(pl,d); CHECK(!halves_going&&!fall_crashes); continue; }
         for(n=0;n<1500&&halves_going;n++) run_slice(pl,d); CHECK(!halves_going&&fall_crashes==2&&n>120&&n<600&&plays>2&&!halves[0].parts&&!halves[1].parts&&sl_steps==0&&isfinite(sl_last[13])); }
     lists_i[14]=op; lists_i[15]=ou; GLOBAL(int,TYPE_UFO)=ot; GLOBAL(int,TYPE_PIECE)=otp; }
-    /* the glowing side lies in the plane */
-    { Heap shell={0},hot={0}; Corner c[3]; float up[3]={0,1,0}; unsigned t; memset(c,0,sizeof c); c[0].at[0]=-1; c[1].at[0]=1; c[2].at[1]=2; CHECK(put_side(&shell,c,up,1,1)&&shell.count>=3); CHECK(close_cut(&shell,1,up,1,1,4,&hot)&&hot.count>=6); for(t=0;t<hot.count;t++) CHECK(fabsf(hot.corner[t].at[1]-1)<1e-3f&&hot.corner[t].face[1]==-1); drop_heap(&shell); drop_heap(&hot); }
+    /* the metal side lies in the plane or a little behind it, the glow along its edge */
+    { Heap shell={0},hot={0},rim={0}; Corner c[3]; float up[3]={0,1,0}; unsigned t; memset(c,0,sizeof c); c[0].at[0]=-1; c[1].at[0]=1; c[2].at[1]=2; CHECK(put_side(&shell,c,up,1,1)&&shell.count>=3); CHECK(close_cut(&shell,1,up,1,1,4,0.5f,&hot,&rim)&&hot.count>=30&&rim.count>=12); for(t=0;t<hot.count;t++) CHECK(hot.corner[t].at[1]>0.999f&&hot.corner[t].at[1]<1.001f+4*HULL_DEEP); for(t=0;t<rim.count;t++) CHECK(fabsf(rim.corner[t].at[1]-1)<1e-3f&&(rim.corner[t].deep==0||rim.corner[t].deep==1)); { float g=grain_of(&shell,4); CHECK(g>=0.25f&&g<=2); } { static const float sq[4][4]={{0,0,10,0},{10,0,10,10},{10,10,0,10},{0,10,0,0}}; float ov[3]={1,0,0},u2[3]={0,0,1}; Heap d={0}; CHECK(put_decks(sq,4,ov,u2,up,5,2,1,&d)&&d.count==(11+6)*36); for(t=0;t<d.count;t++) CHECK(d.corner[t].at[0]>-0.01f&&d.corner[t].at[0]<10.1f&&d.corner[t].at[1]>5&&d.corner[t].at[1]<7.01f&&d.corner[t].at[2]>-0.01f&&d.corner[t].at[2]<10.1f); drop_heap(&d); CHECK(put_decks(sq,3,ov,u2,up,5,2,1,&d)); drop_heap(&d); } drop_heap(&shell); drop_heap(&hot); drop_heap(&rim); }
     { float b[6]={-1,-1,-1,1,1,1},f0[3]={0,0,-10},w[3]={0,0,1},side[3]={1,0,0},in[3]={0}; CHECK(meets_box(f0,w,b,0)==9&&meets_box(f0,side,b,0)<0&&meets_box(in,w,b,0)==0); w[2]=-1; CHECK(meets_box(f0,w,b,0)<0); }
-    do_kill=dk; do_remove=dr; do_place_prop=pp; do_crash=dc; do_buildings=db; do_height=game_height; do_play=play_effect; step_in=si; step_out=so; do_read_matrix=game_box; do_cut_model=cut_model; do_whole_model=whole_model; hot_look=inside_look=NULL; halves_scene=NULL; memset(halves,0,sizeof halves); halves_going=0; memset(&slice,0,sizeof slice);
+    do_kill=dk; do_remove=dr; do_place_prop=pp; do_crash=dc; do_buildings=db; do_height=game_height; do_play=play_effect; step_in=si; step_out=so; do_read_matrix=game_box; do_cut_model=cut_model; do_whole_model=whole_model; hot_look=NULL; halves_scene=NULL; memset(halves,0,sizeof halves); halves_going=0; memset(&slice,0,sizeof slice);
     cut_enemies=0; rogue.on=0; plays=0; GLOBAL(BYTE*,PLAYER)=oldp; GLOBAL(BYTE,FREE_MODE)=mode; memset(&score,0,sizeof score); message[0]=0; message_until=0; forget_enemies();
 }
 static void test_enemies(void)
