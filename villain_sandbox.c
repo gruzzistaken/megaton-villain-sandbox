@@ -350,9 +350,10 @@ static const struct { const char *one, *many; int points; } destroyed[HIT_KINDS]
     {"planet", "planets", 2000}, {"star", "stars", 5000}, {"galaxy", "galaxies", 20000}};
 static struct { int points, all, count[HIT_KINDS], kind, many; DWORD until; } score;     /* all is without what you spent. The last three are the line that shows up for a moment */
 
-enum { BUY_CHARGE, BUY_MEGATON, BUY_HEAT, BUY_PARALYZE, BUY_SHOTS, BUY_HEALTH, BUY_SMASH, SHOP };
+enum { BUY_UNLOCK, BUY_CHARGE, BUY_MEGATON, BUY_HEAT, BUY_PARALYZE, BUY_SHOTS, BUY_HEALTH, BUY_SMASH, SHOP };
 #define SHOP_STEPS 5
 static const struct { const char *name, *step[SHOP_STEPS]; int cost[SHOP_STEPS], gives[SHOP_STEPS]; } shop[SHOP] = {
+    {"Megaton", {"locked", "yes"}, {0, 25000}, {0, 1}},      /* one of them flattens a good part of the city */
     {"Megaton charge speed", {"x1", "x2", "x3", "x5", "x10"}, {0, 500, 1500, 4000, 10000}, {2, 3, 4, 5, 6}},           /* gives: the place in the list of the sandbox */
     {"Megaton cooldown", {"45 s", "20 s", "10 s", "5 s", "2 s"}, {0, 500, 1500, 4000, 9000}, {6, 5, 4, 3, 2}},
     {"Heat vision cooldown", {"45 s", "20 s", "10 s", "5 s", "2 s"}, {0, 300, 800, 2000, 5000}, {6, 5, 4, 3, 2}},
@@ -364,6 +365,8 @@ static struct { int picked, on, level[SHOP], row, before[6]; } rogue;     /* pic
 
 static int gives(int what) { return shop[what].gives[rogue.level[what]]; }
 static float full_health(void) { return rogue.on ? (float)gives(BUY_HEALTH) : HEALTH_FULL; }
+static int may_blast(void) { return !rogue.on || gives(BUY_UNLOCK); }
+static int needs_blast(int what) { return (what == BUY_CHARGE || what == BUY_MEGATON) && !may_blast(); }
 static int may_smash(void) { return !rogue.on || gives(BUY_SMASH); }
 static int may_break(void) { return !rogue.on; }     /* a run stays in one city, so the Earth has to last */
 
@@ -395,15 +398,29 @@ static void show_banner(const char *big, const char *small, int time)
 }
 static void show_wave(void);
 /* A run stays in one city, inside a dome that you only see when you're close to it. The middle of the city is 0 0 0 there. */
-#define WALL             4000.0f        /* m from the middle, up too */
+#define WALL_HIGH        5000.0f        /* m, at most */
 #define WALL_SEEN        400.0f
 #define WALL_CELL        80.0f
 static const struct { const char *name, *shown; } arenas[] = {
     {"new york", "New York"}, {"los angeles", "Los Angeles"}, {"chicago", "Chicago"}, {"london", "London"}, {"paris", "Paris"},
     {"tokyo", "Tokyo"}, {"hong kong", "Hong Kong"}, {"shanghai", "Shanghai"}, {"dubai", "Dubai"}, {"sydney", "Sydney"},
     {"rio de janeiro", "Rio de Janeiro"}, {"las vegas", "Las Vegas"}};
-static struct { int city, there, tries, told; float wait, grace, out; } arena;
+static struct { int city, there, tries, told; float wait, grace, out, wide, high; } arena;     /* the wall is this far from the middle, and this high there */
+static float wall_rows[256];             /* the angles of the rows of bricks, so that all are as high */
+static int wall_count;
 static City *find_city(const char *name);
+/* The game makes a city this many metres wide, from its number of people. */
+static float city_width(int people) { return floorf(fminf(fmaxf(sqrtf((float)people) * 13.36f, 5000), 25000) / 1000 + 0.5f) * 1000; }
+static void size_wall(int people)
+{
+    float up = 0;
+    arena.wide = city_width(people) / 2;
+    arena.high = fminf(arena.wide, WALL_HIGH);
+    for (wall_count = 0; wall_count < COUNT(wall_rows) && up < 1.5707f; wall_count++) {
+        wall_rows[wall_count] = up;
+        up += WALL_CELL / sqrtf(arena.wide * arena.wide * sinf(up) * sinf(up) + arena.high * arena.high * cosf(up) * cosf(up));
+    }
+}
 static void pick_arena(float wait)          /* another one than the last */
 {
     int tries, next = arena.city;
@@ -414,7 +431,8 @@ static void pick_arena(float wait)          /* another one than the last */
     memset(&arena, 0, sizeof arena);
     arena.city = next;
     arena.wait = wait;
-    mega->log("this run is in %s", arenas[next].shown);
+    size_wall(find_city(arenas[next].name) ? find_city(arenas[next].name)->people : 0);
+    mega->log("this run is in %s, the wall is %.0f m from the middle and %.0f m high", arenas[next].shown, arena.wide, arena.high);
 }
 static void start_wave(int n)
 {
@@ -489,6 +507,7 @@ static void buy(int what)
     int costs = price(what);
     float full = full_health();
     if (!costs) { say("You already have the best one"); return; }
+    if (needs_blast(what)) { say("You need the megaton itself first"); return; }
     if (score.points < costs) { say("You need %d more points", costs - score.points); return; }
     score.points -= costs;
     rogue.level[what]++;
@@ -7112,10 +7131,17 @@ static void run_enemies(BYTE *player, float seconds)
     want_spawn = 1;
 }
 
+/* From the middle, as if the dome was as high as it's wide. */
+static float wall_distance(const float *at)
+{
+    float up = at[1] * (arena.wide / arena.high);
+    return sqrtf(at[0] * at[0] + up * up + at[2] * at[2]);
+}
+
 /* Takes him to the city of this run, and keeps him in it. */
 static void run_wall(BYTE *player, float seconds)
 {
-    float *at = (float *)(player + 0x194), far_out = sqrtf(dot(at, at)), to[3];
+    float *at = (float *)(player + 0x194), far_out, to[3];
     int k, home;
     if (!rogue.on || trip_fake || want_city[0] || go_on.city[0] || *(BYTE **)(player + GOING_TO) || !GLOBAL(BYTE *, EARTH) || doomed()) return;
     if (!arena.there) {
@@ -7126,8 +7152,9 @@ static void run_wall(BYTE *player, float seconds)
         return;
     }
     if ((arena.grace -= seconds) > 0) return;
+    far_out = wall_distance(at);
     home = *(BYTE **)(player + NEAR_PLANET) == GLOBAL(BYTE *, EARTH) && !player[IN_SPACE];
-    if (!home || !(far_out < WALL + 2000)) {
+    if (!home || !(far_out < arena.wide + 2000)) {
         if ((arena.out += seconds) < 1.5f) return;
         mega->log("he got out of %s, to %.0f %.0f %.0f. Taking him back", arenas[arena.city].shown, at[0], at[1], at[2]);
         arena.there = arena.tries = 0;
@@ -7135,9 +7162,9 @@ static void run_wall(BYTE *player, float seconds)
         return;
     }
     arena.out = 0;
-    if (far_out < WALL * 0.8f) arena.told = 0;
-    if (far_out <= WALL) return;
-    for (k = 0; k < 3; k++) to[k] = at[k] * (WALL / far_out);
+    if (far_out < arena.wide * 0.8f) arena.told = 0;
+    if (far_out <= arena.wide) return;
+    for (k = 0; k < 3; k++) to[k] = at[k] * (arena.wide / far_out);
     move_player(player, to);
     if (!arena.told++) { say("This is the edge of %s", arenas[arena.city].shown); mega->log("at the wall, %.0f %.0f %.0f", at[0], at[1], at[2]); }
 }
@@ -7167,29 +7194,36 @@ static void draw_lasers(BYTE *player)
 
 static void on_wall(float up, float turn, float *to)
 {
-    to[0] = cosf(up) * cosf(turn) * WALL; to[1] = sinf(up) * WALL; to[2] = cosf(up) * sinf(turn) * WALL;
+    to[0] = cosf(up) * cosf(turn) * arena.wide; to[1] = sinf(up) * arena.high; to[2] = cosf(up) * sinf(turn) * arena.wide;
 }
+static float wall_row(int i) { return i < 0 ? -wall_rows[-i] : i < wall_count ? wall_rows[i] : 1.5708f; }
 /* The part of the wall close to him, as rows of bricks. The rows get fewer bricks towards the top. */
 static void draw_wall(BYTE *player)
 {
-    const float *at = (float *)(player + 0x194), full = 6.2831853f, high = WALL_CELL / WALL;
-    float far_out = sqrtf(dot(at, at)), up, turn;
+    const float *at = (float *)(player + 0x194), full = 6.2831853f;
+    float far_out, up, turn;
     int i, j, k, row, reach = (int)(WALL_SEEN / WALL_CELL) + 1;
-    if (!rogue.on || !arena.there || arena.grace > 0 || far_out < WALL - WALL_SEEN || far_out > WALL * 1.5f) return;
-    up = asinf(at[1] / far_out);
+    if (!rogue.on || !arena.there || arena.grace > 0) return;
+    far_out = wall_distance(at);
+    if (far_out < arena.wide - WALL_SEEN * arena.wide / arena.high || far_out > arena.wide * 1.5f) return;
+    up = asinf(at[1] * (arena.wide / arena.high) / far_out);
     turn = atan2f(at[2], at[0]);
-    row = (int)floorf(up / high);
+    for (row = 0; row + 1 < wall_count && wall_rows[row + 1] <= up; row++) {}
     for (i = row - reach; i <= row + reach; i++) {
-        float low = i * high, wide;
-        int bricks = (int)(cosf(low + high / 2) * full / high), middle;
-        if (low > 1.5707f || low < -1.5707f || bricks < 6) continue;
+        float low, next, wide;
+        int bricks, middle;
+        if (i < -reach || i >= wall_count) continue;
+        low = wall_row(i);
+        next = wall_row(i + 1);
+        bricks = (int)(cosf((low + next) / 2) * full * arena.wide / WALL_CELL);
+        if (bricks < 6) continue;
         wide = full / bricks;
         middle = (int)floorf(turn / wide);
         for (j = middle - reach; j <= middle + reach; j++) {
             float corner[3][3], left = (j + (i & 1) * 0.5f) * wide;
             on_wall(low, left, corner[0]);
             on_wall(low, left + wide, corner[1]);
-            on_wall(fminf(low + high, 1.5707f), left, corner[2]);
+            on_wall(next, left, corner[2]);
             for (k = 1; k < 3; k++) {
                 float half[3] = {(corner[0][0] + corner[k][0]) / 2, (corner[0][1] + corner[k][1]) / 2, (corner[0][2] + corner[k][2]) / 2};
                 float shows = 1 - apart(half, at) / WALL_SEEN, purple[4] = {0.55f, 0.1f, 1, 0};
@@ -7242,6 +7276,24 @@ static void next_frame(void)
     if (costs.frames >= 3600) { tell_costs(); }
 }
 
+/* In a run you have to buy the megaton. Until then it never charges, and the game thinks it's still reloading. */
+static void lock_megaton(BYTE *player, float held, float seconds)
+{
+    static int locked;
+    static float tries;
+    float *left = (float *)(player + RELOAD_LEFT);
+    if (may_blast()) {
+        if (locked) *left = 0;
+        locked = 0;
+        return;
+    }
+    locked = 1;
+    *left = reloads[reload[0]];
+    *charge_of(player) = charge = 0;
+    tries = held > 0 ? tries + seconds : 0;
+    if (tries > 0.6f && tries - seconds <= 0.6f) say("The megaton is locked. You can buy it in the shop");
+}
+
 static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *player, void *unused, float seconds)
 {
     static float left_before[COUNT(powers)];
@@ -7273,6 +7325,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
         if (i && *left > left_before[i] + 0.05f) mega->log("%s used, cooldown %.1f s", powers[i], *left);
         left_before[i] = *left;
     }
+    lock_megaton(player, after, seconds);
     watch_restart(player);
     lap(T_REST);
     follow_map();
@@ -7514,8 +7567,8 @@ static void paint_bar(unsigned *out, float full)
 /* ---- the shop, and the big words at the start of a wave: only letters, so you still see the game. Windows draws them twice as
  * big as they get, which makes the edges smooth. */
 #define SHOP_W           820
-#define SHOP_H           476
-#define SHOP_SIZE        0.53f          /* of the screen's height */
+#define SHOP_H           518
+#define SHOP_SIZE        0.575f         /* of the screen's height */
 #define NEXT_WAVE        SHOP           /* the line below the others */
 #define WHITE            0xffffff
 #define PURPLE           0xb478ff       /* the line you're on */
@@ -7587,7 +7640,7 @@ static void paint_shop(const char *told)
     snprintf(text, sizeof text, "%d points", score.points);
     words(text, SHOP_W - 10, 4, 40, WHITE, TA_RIGHT);
     for (i = 0; i < SHOP; i++) {
-        int y = 66 + i * 42, costs = price(i), color = i == rogue.row ? PURPLE : costs && score.points >= costs ? WHITE : GRAY;
+        int y = 66 + i * 42, costs = price(i), color = i == rogue.row ? PURPLE : costs && score.points >= costs && !needs_blast(i) ? WHITE : GRAY;
         words(shop[i].name, 10, y, 26, color, TA_LEFT);
         if (costs) snprintf(text, sizeof text, "%s \xe2\x86\x92 %s", shop[i].step[rogue.level[i]], shop[i].step[rogue.level[i] + 1]);
         else snprintf(text, sizeof text, "%s", shop[i].step[rogue.level[i]]);
