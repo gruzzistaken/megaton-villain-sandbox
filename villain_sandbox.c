@@ -11379,10 +11379,10 @@ static void save_stats(int now)
     last = GetTickCount();
     stats_saved = sum;
     snprintf(other, sizeof other, "%s.new", stats_path);
-    if (!(file = fopen(other, "w"))) { mega->log("couldn't save what you've done"); return; }
-    fputs("; What you've done with Villain Sandbox. Delete this file to start from 0.\n", file);
+    if (!(file = fopen(other, "w"))) { mega->log("couldn't save the statistics"); return; }
+    fputs("; Statistics of Villain Sandbox. Delete this file to start from 0.\n", file);
     for (i = 0; i < DIDS; i++) fprintf(file, "%s=%.0f\n", deeds[i].name, done_ever(i));
-    if (fclose(file) || !MoveFileExA(other, stats_path, MOVEFILE_REPLACE_EXISTING)) mega->log("couldn't save what you've done");
+    if (fclose(file) || !MoveFileExA(other, stats_path, MOVEFILE_REPLACE_EXISTING)) mega->log("couldn't save the statistics");
 }
 
 static void find_settings(void)
@@ -11635,7 +11635,7 @@ static void paint_stats(void)
     char text[40];
     int i;
     clear_ink();
-    words("WHAT YOU'VE DONE", 10, 2, 32, WHITE, TA_LEFT);
+    words("STATISTICS", 10, 2, 32, WHITE, TA_LEFT);
     words("Now", 610, 14, 20, WHITE, TA_RIGHT);
     words("All time", SHOP_W - 10, 14, 20, WHITE, TA_RIGHT);
     for (i = 0; i < DIDS; i++) {
@@ -11818,7 +11818,7 @@ static void draw(int playing)
         ADD("%sInvisible to enemies:  < %s >\n\n", ARROW(ROW_UNSEEN), unseen ? "on" : "off");
         ADD("%sLanding shockwave:  < %s >\n", ARROW(ROW_LANDING), landing ? "on" : "off");
         ADD("%sVillain goals:  < %s >\n", ARROW(ROW_GOALS), goals ? "on" : "off");
-        ADD("%sWhat you've done:  < show >\n\n", ARROW(ROW_STATS));
+        ADD("%sStatistics:  < show >\n\n", ARROW(ROW_STATS));
 #undef ARROW
         ADD("Up / Down: select     Left / Right: change\n");
         ADD("Keypad 8: spawn 1     Keypad 5: spawn %d     K: remove all\nKeypad 7 / 9: change enemy without the menu\nKeypad 1: hide the hands and all text     Keypad 3: slow motion\nEnemies here now: %d\n", WAVE, enemy_count);
