@@ -50,7 +50,7 @@ Everything you destroy gives you points, shown in the top right.
 
 **Enemy war** lets two teams of enemies fight each other in Free Mode. In the menu, pick an enemy for the red and the blue team and how many each gets, then turn "War" on. They line up in front of you and charge. You're invisible to them until you turn that off, and then both teams come for you too. The Spider can't take part.
 
-A team can also get a **Mothership** as its boss. It has 3 lasers and 2 cannons on its hull, and launches as many allies as you pick. With "Tweaked Mothership" on, one that you spawn outside a war attacks the city with the same weapons and launches enemies, instead of using its own big laser. Its lasers cut buildings in two, like heat vision does, and the top falls off. Turn it off for the one from the game.
+A team can also get a **Mothership** as its boss. It has 3 lasers and 2 cannons on its hull, and launches as many allies as you pick. One in five shots of its lasers cuts an enemy in half, but never another Mothership. With "Tweaked Mothership" on, one that you spawn outside a war attacks the city with the same weapons and launches enemies, instead of using its own big laser. Its lasers cut buildings in two, like heat vision does, and the top falls off. Turn it off for the one from the game.
 
 Turn on "Heat vision cuts planets in half" in the menu. Then fly out until you can see the whole planet, and draw a line right across it with heat vision. It splits along your line, and the halves drift apart with a glowing cut. It works on rocky planets, moons, gas planets and stars, but not on black holes or neutron stars. If you cut the Earth, the game restarts after about 20 seconds, like it does after a megaton.
 

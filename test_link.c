@@ -15,6 +15,7 @@ static struct {
     float wait, fly[3], flies, side, sides, hold[2], off[2], look[3], frames, since, sweep, sweeps, across[3], beside, calm;
     BYTE *item;
     float watch[3]; char until[16];
+    float cut[2], was[3]; BYTE *victim; float *late, *lasts; int seen, held;       /* the next enemy a laser cuts in half */
 } link;
 static void test_path(char *out, const char *name) { snprintf(out, MAX_PATH, "%.*s%s", (int)(strrchr(settings_path, '\\') + 1 - settings_path), settings_path, name); }
 
@@ -228,7 +229,7 @@ static void test_do(BYTE *player, float seconds)
         if (test_done() || link.wait <= 0) { mega->log("test: %s %s", link.until, link.wait > 0 ? "came" : "never came"); link.until[0] = 0; link.wait = 0; }
         else return;
     }
-    while (link.next < link.count && link.wait <= 0 && !(link.watch[0] > 0)) {
+    while (link.next < link.count && link.wait <= 0 && !(link.watch[0] > 0) && !(link.cut[0] > 0)) {
         char *line = link.lines[link.next++], word[16] = "", *rest;
         float n[4] = {0};
         int k;
@@ -257,6 +258,7 @@ static void test_do(BYTE *player, float seconds)
         else if (!strcmp(word, "goto")) move_player(player, n);
         else if (!strcmp(word, "fly")) { memcpy(link.fly, n, 12); link.flies = n[3]; }
         else if (!strcmp(word, "side")) { link.side = n[0]; link.sides = n[1]; }
+        else if (!strcmp(word, "cut")) { link.cut[0] = n[0]; link.cut[1] = n[1]; link.victim = NULL; }       /* go and look at the next enemy a laser is about to cut in half, from so far and so high */
         else if (!strcmp(word, "watch")) { link.watch[0] = n[0]; link.watch[1] = n[1]; link.watch[2] = n[2]; }        /* go and look at the next house a laser cuts */
         else if (!strcmp(word, "see")) {        /* so far from the Mothership, and so high, with the city behind it */
             int i, k;
@@ -430,6 +432,47 @@ static void test_aim(BYTE *player)
     int i = closest_hunter(player), k, n;
     memcpy(test_side, side, 12);
     if (link.calm) { for (k = 0; k < COUNT(hunters); k++) hunters[k].time = 0; message_until = 0; }
+    if (link.cut[0] > 0) {
+        int i, g, k;
+        for (i = 0; i < COUNT(ships); i++) for (g = 0; g < SHIP_LASERS && link.cut[0] > 0; g++) {
+            int foe = ships[i].gun[g].foe;
+            float way[3], to[3];
+            if (!(ships[i].gun[g].firing > 0) || !ships[i].gun[g].slices || foe < 0 || !hunters[foe].ufo || !hunters[foe].team || hunters[foe].kind == SHIP_KIND) continue;
+            link.victim = hunters[foe].ufo;
+            for (k = 0; k < 3; k++) way[k] = place_of(link.victim)[k] - ships[i].gun[g].at[k];
+            way[1] = 0;
+            if (!make_unit(way)) continue;
+            to[0] = place_of(link.victim)[0] - way[2] * link.cut[0]; to[2] = place_of(link.victim)[2] + way[0] * link.cut[0];       /* from the side of the ray */
+            to[1] = fmaxf(place_of(link.victim)[1] + link.cut[1], 40);
+            for (k = 0, n = 0; k < COUNT(hunters); k++) if (hunters[k].ufo && hunters[k].kind == SHIP_KIND) { const float *box = box_of(hunters[k].ufo); n |= to[0] > box[0] - 90 && to[0] < box[3] + 90 && to[1] > box[1] - 60 && to[1] < box[4] + 60 && to[2] > box[2] - 90 && to[2] < box[5] + 90; }
+            if (n || do_height(to) < 60) continue;                  /* not inside a Mothership, nor between the houses */
+            link.seen = -1;
+            link.late = ships[i].gun[g].end; link.lasts = &ships[i].gun[g].firing; link.held = 110;
+            move_player(player, to);
+            link.cut[0] = 0;
+            link.aim = 4;
+            mega->log("test: watching a %s that's about to be cut", enemies[hunters[foe].kind].name);
+        }
+    }
+    if (link.aim == 4 && link.held > 0) {   /* the ray misses it until the camera is still */
+        int i;
+        for (i = 0; i < COUNT(hunters) && hunters[i].ufo != link.victim; i++) {}
+        if (i < COUNT(hunters) && --link.held) { hunters[i].hp = fmaxf(hunters[i].hp, 60); *link.lasts = SHIP_LASTS; memcpy(link.late, place_of(link.victim), 12); link.late[1] += 20 + link.held * 0.7f; }
+        else link.held = 0;
+    }
+    if (link.aim == 4) {                    /* on it, and then on its halves */
+        int i;
+        float to[3], best = 80;
+        if (link.victim && is_listed(enemies_here(player), link.victim)) memcpy(link.was, place_of(link.victim), 12);
+        else if (link.victim) {
+            for (i = 0; i < COUNT(halves); i++) if (halves[i].parts && halves[i].seconds < 0.3f && apart(halves[i].middle, link.was) < best) { best = apart(halves[i].middle, link.was); link.seen = i; }
+            link.victim = NULL;
+        }
+        if (link.seen >= 0 && halves[link.seen].parts) for (k = 0; k < 3; k++) link.was[k] = halves[link.seen].middle[k] + halves[link.seen].move[k];
+        for (k = 0; k < 3; k++) to[k] = link.was[k] - at[k];
+        make_unit(to);
+        memcpy(link.look, to, 12);
+    }
     if (link.watch[0] > 0) {
         int i, g, k;
         for (i = 0; i < COUNT(ships); i++) for (g = 0; g < SHIP_LASERS && link.watch[0] > 0; g++) if (ships[i].gun[g].firing > 0 && ships[i].gun[g].slices && ships[i].gun[g].time < 0.2f && do_height(ships[i].gun[g].line) > link.watch[2]) {
@@ -528,7 +571,7 @@ static void test_before(BYTE *player, float seconds)
         if ((next -= seconds) <= 0) { next = 0.1f; mega->log("test: place %.3f %.3f %.3f, near %s, space %d, scene %p", at[0], at[1], at[2], planet_name(*(BYTE **)(player + 0x614)), player[IN_SPACE], (void *)*(BYTE **)(player + PLAYER_SCENE)); }
         test_watch -= seconds;
     }
-    if (link.aim) test_aim(player);
+    if (link.aim || link.cut[0] > 0) test_aim(player);
     if (test_held && input && *(BYTE **)(input + 0x2d8)) {
         BYTE *keys = *(BYTE **)(input + 0x2d8);
         keys[test_held] = test_holds > 0 ? 0x80 : 0x10;

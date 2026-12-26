@@ -8077,7 +8077,7 @@ static void ship_hit(const float *at)
 static int worm_did_it(const float *at)
 {
     int i;
-    for (i = 0; i < COUNT(ship_hits); i++) if (ship_hits[i].time && GetTickCount() - ship_hits[i].time < 10000 && apart(ship_hits[i].at, at) < 90) return 1;
+    for (i = 0; i < COUNT(ship_hits); i++) if (ship_hits[i].time && (int)(GetTickCount() - ship_hits[i].time) < 10000 && apart(ship_hits[i].at, at) < 90) return 1;
     for (i = 0; i < COUNT(hunters); i++) if (hunters[i].ufo && hunters[i].job == BURROWS && hunters[i].steered && hunters[i].time < 1.5f && hunters[i].burst != 1 && apart(hunters[i].out, at) < 90) return 1;
     return 0;
 }
@@ -8295,6 +8295,7 @@ static void (*do_read_matrix)(BYTE *, float *) = game_box;
 #define SHIP_BURNS       9.0f           /* a second, each laser */
 #define SHIP_LASTS       1.8f           /* s, a ray */
 #define SHIP_RESTS       1.6f
+#define SHIP_CUTS        20             /* %, of the rays: cuts what it hits in half */
 #define SHIP_LOADS       4.0f           /* s between two shells of a cannon */
 #define SHIP_CHARGES     1.3f           /* of those it glows */
 #define SHELL_SPEED      480.0f
@@ -8603,6 +8604,7 @@ static void hit_foe(BYTE *player, int i, const float *place, float much, int pus
     else hurt(much * 0.3f);
 }
 
+static struct { BYTE *ufo; int by; float from[3], way[3]; } ship_cut;       /* done after all enemies had their turn */
 static void run_ship(BYTE *player, int i, float seconds)
 {
     const int side = hunters[i].team - 1;
@@ -8640,10 +8642,16 @@ static void run_ship(BYTE *player, int i, float seconds)
                 *time = rand() % 60 * -0.01f;
                 for (k = 0; k < 3; k++) end[k] += (foe >= 0 ? hunters[foe].speed[k] * seconds : 0) + (to[k] - end[k]) * step;
                 if (apart(end, to) > wide + 8) continue;
-                if (foe >= 0) wound(foe, SHIP_BURNS * (hunters[foe].kind == SHIP_KIND ? 3 : 1) * seconds, side + 1);
+                if (foe >= 0 && ships[i].gun[g].slices && hunters[foe].kind != SHIP_KIND && !ship_cut.ufo) {
+                    ships[i].gun[g].slices = 0;     /* one for each ray */
+                    ship_cut.ufo = hunters[foe].ufo;
+                    ship_cut.by = side + 1;
+                    for (k = 0; k < 3; k++) { ship_cut.from[k] = from[k]; ship_cut.way[k] = to[k] - from[k]; }
+                } else if (foe >= 0) wound(foe, SHIP_BURNS * (hunters[foe].kind == SHIP_KIND ? 3 : 1) * seconds, side + 1);
                 else hurt(8 * seconds);
             } else if (*time > SHIP_RESTS) {
                 ships[i].gun[g].firing = SHIP_LASTS;
+                ships[i].gun[g].slices = rand() % 100 < SHIP_CUTS;
                 for (k = 0; k < 3; k++) end[k] = to[k] + rand() % 100 - 50;
             }
         } else if (*time > SHIP_LOADS) {
@@ -9450,6 +9458,7 @@ static int lie_down(BYTE *player, EnemyHalf *h, const float *at, float seconds)
     return 1;
 }
 
+static float cut_blast = 1;
 static int cut_enemy(BYTE *player, BYTE *ufo, const float *way, const float *through)
 {
     static BYTE __attribute__((aligned(16))) step[0x1000];
@@ -9496,7 +9505,7 @@ static int cut_enemy(BYTE *player, BYTE *ufo, const float *way, const float *thr
     }
     halves_going = 1;
     for (i = 0; i < COUNT(hunters); i++) if (hunters[i].ufo == ufo) hunters[i].ufo = NULL;
-    do_play(BUILDING_BLAST, middle, fminf(fmaxf(size[1] / 40, 0.7f), 2.5f), 0, 0);      /* small, or it hides the halves */
+    do_play(BUILDING_BLAST, middle, fminf(fmaxf(size[1] / 40, 0.7f), 2.5f) * cut_blast, 0, 0);      /* small, or it hides the halves */
     do_remove(scene, ufo);
     return 1;
 }
@@ -9694,6 +9703,26 @@ static void jump_on(int from)
     do_play(BUILDING_BLAST, place_of(hunters[next].ufo), 5, 0, 0);
     strike(next);
     if (!is_dying(hunters[next].ufo)) hunters[next].struck = 0;     /* it lives on, and its end is his own work */
+}
+
+/* A laser of a Mothership cuts an enemy of the other team in half. */
+static int (*do_cut_enemy)(BYTE *, BYTE *, const float *, const float *) = cut_enemy;
+static void run_ship_cut(BYTE *player)
+{
+    BYTE *ufo = ship_cut.ufo;
+    float normal[3], up[3] = {chance(-1, 1), chance(0.3f, 1), chance(-1, 1)};
+    int i;
+    ship_cut.ufo = NULL;
+    for (i = 0; ufo && i < COUNT(hunters) && hunters[i].ufo != ufo; i++) {}
+    if (!ufo || i == COUNT(hunters) || !can_fight(i) || !is_listed(enemies_here(player), ufo)) return;
+    if (!make_unit(ship_cut.way)) return;
+    cross(normal, ship_cut.way, up);
+    if (!make_unit(normal)) return;
+    cut_blast = 0.35f;                      /* in a war there's enough fire already, and you should see the halves */
+    i = do_cut_enemy(player, ufo, normal, ship_cut.from) ? i : i - COUNT(hunters);
+    cut_blast = 1;
+    if (i >= 0) { mega->log("a laser of %s cuts a %s in half", teams[ship_cut.by - 1], enemies[hunters[i].kind].name); hunters[i].ufo = NULL; }
+    else wound(i + COUNT(hunters), 1e6f, ship_cut.by);
 }
 
 /* ---- what a Mothership's weapons sound like: the game's own ray while a laser is on, and its cannon warning while a cannon
@@ -10160,6 +10189,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     run_smoke((float *)(player + 0x194), seconds);
     lap(T_SMOKE);
     run_enemies(player, seconds);
+    run_ship_cut(player);
     run_ship_sounds(player);
     run_slice(player, seconds);
     run_wall(player, seconds);
