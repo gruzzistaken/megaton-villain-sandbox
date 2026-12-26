@@ -9,6 +9,7 @@
  *   snap name                                           a picture, Mods\test_name.bmp */
 #define INPUT            0xa8256c       /* +0x40: what the mouse does, buttons from +0xc on */
 #define IN_FRONT         0x888eb0       /* is the game's window in front? */
+static float step_seconds; static double all_seconds;
 static struct {
     char lines[256][96];
     int next, count, was_held[2], aim, sideways, picked, ended;
@@ -110,6 +111,7 @@ static void test_live(BYTE *player)
         }
         for (i = 0; i < COUNT(bolts); i++) flying += bolts[i].left > 0;
         fprintf(file, "shots flying %d\n", flying);
+        fprintf(file, "time x%g x%g, set x%g, steps %.5f, %.2f s passed\n", (&GLOBAL(float, TIME_FACTOR))[0], (&GLOBAL(float, TIME_FACTOR))[1], slowed, step_seconds, all_seconds);
         fprintf(file, "message %s\nbanner %s / %s\n", (int)(message_until - GetTickCount()) > 0 ? message : "", (int)(banner.until - GetTickCount()) > 0 ? banner.big : "", (int)(banner.until - GetTickCount()) > 0 ? banner.small : "");
     }
     fclose(file);
@@ -278,7 +280,7 @@ static void test_do(BYTE *player, float seconds)
             int k;
             goals = 1;
             goal.on = goal.level = 0;
-            for (k = 0; k < 500 && !(goal.on && goal.kind == (int)n[0]); k++) { goal.last = 0; goal.level = n[0] > 4 ? 3 : 0; pick_goal((int)n[0] != 6); }
+            for (k = 0; k < 500 && !(goal.on && goal.kind == (int)n[0]); k++) { goal.last = 0; goal.level = n[0] > 8 ? 4 : 0; pick_goal(!away_from_home(goal_kinds[(int)n[0]].what)); }
         }
         else if (!strcmp(word, "daily")) {      /* that kind, that many, for today */
             daily.kind = (int)n[0]; daily.many = (int)n[1];
@@ -738,6 +740,7 @@ static void test_before(BYTE *player, float seconds)
     float *at = (float *)(player + 0x194), to[3];
     int k, i;
     link.frames++;
+    step_seconds = seconds; all_seconds += seconds;
     if (!(seconds > 0)) return;
     if (link.flies > 0) { link.flies -= seconds; for (k = 0; k < 3; k++) to[k] = at[k] + link.fly[k] * seconds; move_player(player, to); }
     if (link.sides > 0 && (i = closest_hunter(player)) >= 0) {

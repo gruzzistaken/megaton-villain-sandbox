@@ -100,9 +100,9 @@ Everything you destroy gives you points, shown in the top right.
 
 ## Villain goals
 
-Turn on "Villain goals" in the menu and Free Mode gives you things to do against the clock, for points: destroy buildings without a megaton, destroy enemies, throw cars, fly through buildings, make landing shockwaves, flatten a city, or destroy a planet. Each goal you finish makes the next one bigger and worth more. The clock stops while the menu is open.
+Turn on "Villain goals" in the menu and Free Mode gives you things to do against the clock, for points: destroy buildings without a megaton, in slow motion or in several cities, destroy enemies or cut them in half, throw cars, fly through buildings or close to the ground, make landing shockwaves, flatten a city, or destroy a planet or a star. There are 14 kinds. Each goal you finish makes the next one bigger and worth more. The clock stops while the menu is open.
 
-There's also a goal of the day, like "Fly through 60 buildings" or "Throw 30 cars or pieces". The date picks it from a list of 7, each with its own range of numbers. You have until midnight, and what you did so far is kept when you close the game. Only Free Mode counts. Turn it off with "Daily goal" in the menu.
+There's also a goal of the day, like "Fly through 60 buildings" or "Throw 30 cars or pieces". The date picks it from a list of 14, each with its own range of numbers. You have until midnight, and what you did so far is kept when you close the game. Only Free Mode counts. Turn it off with "Daily goal" in the menu.
 
 ## Statistics
 

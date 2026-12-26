@@ -666,16 +666,27 @@ static void buy_offer(int place)
 /* ---- what you've done, since the game started and in all. The second one is kept in Mods\\villain_sandbox_stats.ini. Roguelike
  * counts too: it gives you nothing there, so a run still starts from nothing. */
 enum { DID_HOUSES, DID_CITIES, DID_ENEMIES, DID_BOSSES, DID_PLANETS, DID_STARS, DID_GALAXIES, DID_BLASTS, DID_LASERS, DID_MEGATONS, DID_PARALYZES,
-    DID_THROWS, DID_FLOWN, DID_SHOCKS, DID_GOALS, DID_DAILIES, DID_WAVE, DID_METERS, DIDS };
+    DID_THROWS, DID_FLOWN, DID_SHOCKS, DID_GOALS, DID_DAILIES, DID_WAVE, DID_METERS, DIDS,
+    DID_SHOCKED = DIDS, DID_THROWN_AT, DID_SLOWED, DID_LOW, DID_PLACES, DID_SLICED, ALL_DIDS };        /* these are only for goals, and not on the page */
 static const struct { const char *name, *shown; } deeds[DIDS] = {
     {"buildings", "Buildings destroyed"}, {"cities", "Cities destroyed"}, {"enemies", "Enemies destroyed"}, {"bosses", "Bosses beaten"},
     {"planets", "Planets and moons destroyed"}, {"stars", "Stars destroyed"}, {"galaxies", "Galaxies destroyed"}, {"blasts", "Blasts fired"},
     {"lasers", "Lasers fired"}, {"megatons", "Megatons fired"}, {"paralyzes", "Paralyze used"}, {"throws", "Cars and pieces thrown"},
     {"flown_through", "Buildings flown through"}, {"shockwaves", "Landing shockwaves"}, {"goals", "Villain goals done"}, {"daily_goals", "Daily goals done"},
     {"best_wave", "Highest Roguelike wave"}, {"meters", "Distance flown"}};
-static double done[DIDS], done_before[DIDS];
-static int city_gone;                   /* a megaton destroyed this city. The game goes on blowing up what's left of it, and all of that is counted already */
+static double done[ALL_DIDS], done_before[DIDS];
+static int throwing, slow;                /* what does the damage now, and slow motion */
+static struct { int here, wrecked[64], count; } towns = {-1, {0}, 0};      /* the city he's in, and those where he broke something */
 static void did(int what, double many) { if (in_free_mode()) done[what] += many; }
+static void wreck_town(void)
+{
+    int i;
+    for (i = 0; i < towns.count && towns.wrecked[i] != towns.here; i++) {}
+    if (towns.here < 0 || i < towns.count || i == COUNT(towns.wrecked)) return;
+    towns.wrecked[towns.count++] = towns.here;
+    did(DID_PLACES, 1);
+}
+static int city_gone;                   /* a megaton destroyed this city. The game goes on blowing up what's left of it, and all of that is counted already */
 static double done_ever(int what) { return what == DID_WAVE ? fmax(done[what], done_before[what]) : done[what] + done_before[what]; }
 
 static int worth(int kind) { return rogue.on ? destroyed[kind].points * gives(BUY_POINTS) / 100 * (waves.risk ? RISK_PAYS : 1) : destroyed[kind].points; }
@@ -687,6 +698,11 @@ static void earn(int kind)
     score.many++;
     score.until = GetTickCount() + 2500;
     score.count[kind]++;
+    if (kind == HIT_BUILDING) {
+        wreck_town();
+        if (throwing && !city_gone) did(DID_THROWN_AT, 1);
+        if (slow && !city_gone) did(DID_SLOWED, 1);
+    }
     if (kind != HIT_BUILDING || !city_gone) did(kind == HIT_BUILDING ? DID_HOUSES : kind == HIT_BOSS ? DID_BOSSES : kind == HIT_PLANET ? DID_PLANETS : kind == HIT_STAR ? DID_STARS : kind == HIT_GALAXY ? DID_GALAXIES : DID_ENEMIES, 1);
     score.points += worth(kind);
     score.all += worth(kind);
@@ -1403,6 +1419,18 @@ static const char *planet_name(BYTE *planet)
 {
     const char *name = planet ? *(const char **)(planet + 8) : NULL;
     return !planet ? "none" : name && *name ? name : "unnamed";
+}
+
+static void forget_smoke(void);
+/* Another city: its buildings have the same numbers as the last one's, and it's whole. So is one that was destroyed, when he comes back. */
+static void watch_town(void)
+{
+    BYTE *town = GLOBAL(BYTE *, TOWN);
+    int number = town ? *(int *)(town + TOWN_NUMBER) : -1;
+    if (number < 0 || number == towns.here || travelling) return;
+    if (towns.here >= 0) forget_smoke();
+    towns.here = number;
+    mega->log("he's in city %d", number);
 }
 
 /* The game restarts Free Mode by itself a little after a megaton destroys a city
@@ -5719,7 +5747,7 @@ static void tell_costs(void);
 #define TIME_FACTOR      0xa96e90       /* right after it is the one for the next frame, which the game makes 1 again each time */
 #define SHOW_HANDS       0x7d4          /* a byte in the player */
 static const float slowness[] = {1, 0.3f, 0.1f, 0.02f};
-static int photo, slow, hands_hidden;
+static int photo, hands_hidden;
 static float slowed = 1;                /* what the mod set the game to */
 static DWORD photo_told;
 static void set_time(float factor)
@@ -5729,9 +5757,32 @@ static void set_time(float factor)
     if (factor != slowed) mega->log("the world goes at x%g", factor);
     slowed = factor;
 }
+/* A city is a scene in a scene in a scene, and the game multiplies the time by that number in each of them: x0.3 became x0.008. So it's
+ * 1 in the inner ones, and only the first one counts. */
+#define STEP_SCENE       0x884fe0       /* thiscall(scene, seconds) */
+static UpdateFn do_step_scene;
+static int inner_steps;
+static float pace = 1;                  /* what the outer one did to this frame */
+static void __attribute__((fastcall)) step_inner(BYTE *scene, void *unused, float seconds)
+{
+    float *factor = &GLOBAL(float, TIME_FACTOR);
+    (void)unused;
+    if (!inner_steps) pace = *factor;
+    if (slowed != 1) *factor = 1;
+    inner_steps++;
+    do_step_scene(scene, seconds);
+    inner_steps--;
+    if (slowed != 1) *factor = slowed;
+}
+static int change_call(DWORD where, DWORD from, void *to);
+static void connect_steps(void)
+{
+    do_step_scene = (UpdateFn)AT(STEP_SCENE);
+    if (!change_call(0x6c5cf1, STEP_SCENE, step_inner) || !change_call(0x6c5e89, STEP_SCENE, step_inner)) mega->log("slow motion is too slow in cities");
+}
 static float own_time(float seconds)
 {
-    float factor = GLOBAL(float, TIME_FACTOR);          /* the game puts it back to 1 when it starts a scene */
+    float factor = inner_steps ? pace : GLOBAL(float, TIME_FACTOR);          /* the game puts it back to 1 when it starts a scene */
     if (slowed == 1 || !(factor > 0 && factor < 1)) return seconds;
     seconds /= factor;
     return seconds > 0.1f ? 0.1f : seconds;
@@ -5771,6 +5822,8 @@ static void leave_free_mode(void)
     photo = slow = hands_hidden = 0;    /* the next game makes a new player */
     drop_built();
     stop_pulling();
+    towns.here = -1;
+    towns.count = 0;
     if (reloads_changed) {
         memcpy(&GLOBAL(float, POWER_RELOADS), normal_reloads, sizeof normal_reloads);
         reloads_changed = 0;
@@ -6311,7 +6364,9 @@ static void follow_thrown(float seconds)
             ball[3] = fminf(fmaxf((reach + 10) * (0.5f + strength / 2), thrown[i].dropped ? 10 : 25), 60);
             if (thrown[i].car) { ball[3] = CAR_CRASH * (0.5f + strength / 2); strength *= CAR_STRENGTH; }
             mega->log("the %s %s %s after %.1f s, from %.0f to %.0f m/s: a crash %.0f m wide, strength %.2f", thrown[i].dropped ? "dropped" : "thrown", thrown[i].car ? "car" : "piece", gone ? "broke" : "hit something", thrown[i].seconds, was, now, ball[3] * 2, strength);
+            throwing = 1;
             do_crash(ball, was > 30 && !thrown[i].car ? inside : NULL, strength);
+            throwing = 0;
             thrown[i].hits++;
             if (thrown[i].car && gone) *wear_of(thrown[i].piece) = 0;
             else if (thrown[i].car && ++*wear_of(thrown[i].piece) >= CAR_CRASHES) { burst(thrown[i].piece, thrown[i].type); thrown[i].piece = NULL; continue; }
@@ -10476,7 +10531,7 @@ static void do_slice(BYTE *player, BYTE *ufo)
     float way[3], up[3] = {chance(-1, 1), chance(0.3f, 1), chance(-1, 1)};
     cross(way, slice.first, slice.last);
     if (slice.wide < 0.04f || !make_unit(way)) { cross(way, slice.last, up); if (!make_unit(way)) { way[0] = way[2] = 0; way[1] = 1; } }     /* it hardly moved, so any way will do */
-    if (cut_enemy(player, ufo, way, (float *)(player + 0x194))) { say("You cut it in half"); earn(HIT_ENEMY); }
+    if (cut_enemy(player, ufo, way, (float *)(player + 0x194))) { say("You cut it in half"); earn(HIT_ENEMY); did(DID_SLICED, 1); }
     else if (slice.killed) { slice.letting = 1; do_kill(ufo, place_of(ufo)); slice.letting = 0; }
     slice.ufo = slice.killed = NULL;
 }
@@ -11005,6 +11060,7 @@ static void test_before(BYTE *player, float seconds), test_frame(void), test_ite
 #define SHOCK_HUGE       150.0f         /* m: a Mothership doesn't mind */
 static struct { float at[3], wide, front, dust; int next, all, going, houses, hit; BYTE *struck[32]; } shock;
 static struct { float was[3], fell, since; int known; } dive;
+#define LOW_FLIGHT       50.0f          /* m above the ground, for the goal */
 
 static void start_shock(BYTE *player, const float *at, float fell)
 {
@@ -11035,6 +11091,10 @@ static void watch_flight(BYTE *player, float seconds)
     memcpy(dive.was, at, sizeof dive.was);
     if (!dive.known || fast > 3000) { dive.known = 1; dive.fell = 0; return; }
     did(DID_METERS, fast * seconds);
+    if (fast > 30 && !player[UNDER_WATER] && do_height(at) < LOW_FLIGHT) {
+        static float low;
+        for (low += fast * seconds; low >= 1000; low -= 1000) did(DID_LOW, 1);
+    }
     if (down >= dive.fell) { dive.fell = down; dive.since = 0; }
     else if ((dive.since += seconds) > 0.25f) { dive.fell = fmaxf(down, 0); dive.since = 0; }
     if (!landing || rogue.on || shock.going || player[UNDER_WATER] || dive.fell < SHOCK_FROM || down > dive.fell * 0.35f || do_height(at) > SHOCK_NEAR) return;
@@ -11055,7 +11115,7 @@ static void run_shock(BYTE *player, float seconds)
         float ball[4] = {shock.at[0] + cosf(turn) * out, shock.at[1] + 22, shock.at[2] + sinf(turn) * out, SHOCK_BALL};
         if (out > shock.front) break;
         n = do_buildings(ball, found, COUNT(found));
-        for (i = 0; i < n; i++) shock.houses += note_hit_on(ball, SHOCK_BALL, SHOCK_BALL / 2, found[i]);
+        for (i = 0; i < n; i++) if (note_hit_on(ball, SHOCK_BALL, SHOCK_BALL / 2, found[i])) { shock.houses++; if (!city_gone) did(DID_SHOCKED, 1); }
         if (n) { quiet++; do_crash(ball, NULL, 0.7f); quiet--; }
     }
     if (shock.front > shock.dust && shock.dust < shock.wide) {        /* rings of dust that run away from him */
@@ -11091,8 +11151,18 @@ static const struct { int what, many, time, points, from; const char *one, *text
     {DID_THROWS, 5, 90, 500, 0, "", "Throw %d cars or pieces"},
     {DID_FLOWN, 20, 60, 500, 0, "", "Fly through %d buildings"},
     {DID_SHOCKS, 3, 60, 600, 0, "", "Make %d landing shockwaves"},
+    {DID_SHOCKED, 15, 60, 600, 0, "", "Hit %d buildings with shockwaves"},
+    {DID_THROWN_AT, 6, 90, 700, 0, "", "Hit %d buildings with thrown things"},
+    {DID_SLOWED, 10, 60, 600, 0, "", "Destroy %d buildings in slow motion"},
+    {DID_LOW, 5, 60, 600, 0, "", "Fly %d km below 50 m"},
+    {DID_PLACES, 3, 180, 800, 1, "", "Destroy a building in %d cities"},
+    {DID_SLICED, 3, 120, 1000, 1, "", "Cut %d enemies in half"},
     {DID_CITIES, 1, 180, 1500, 2, "Flatten a city with a megaton", ""},
-    {DID_PLANETS, 1, 300, 3000, 3, "Destroy a planet or moon", ""}};
+    {DID_PLANETS, 1, 300, 3000, 3, "Destroy a planet or moon", ""},
+    {DID_STARS, 1, 300, 4000, 4, "Destroy a star", ""}};
+static int away_from_home(int what) { return what == DID_PLANETS || what == DID_STARS; }
+static int needs_enemies(int what) { return what == DID_ENEMIES || what == DID_SLICED; }
+static int on_buildings(int what) { return what == DID_CITIES || what == DID_HOUSES || what == DID_FLOWN || what == DID_SHOCKED || what == DID_THROWN_AT || what == DID_SLOWED; }
 static struct { int on, kind, many, level, last, send, got; float left, wait, next; double seen; } goal;
 static int goal_many(int kind) { return goal_kinds[kind].many == 1 ? 1 : (int)(goal_kinds[kind].many * fminf(1 + 0.25f * goal.level, 3) + 0.5f); }
 static int goal_pays(void) { return goal_kinds[goal.kind].points + 100 * goal.level; }
@@ -11109,8 +11179,8 @@ static void pick_goal(int at_home)
     char text[64];
     for (i = 0; i < COUNT(goal_kinds); i++) {
         int what = goal_kinds[i].what;
-        if (what == DID_PLANETS ? at_home && goal.level < goal_kinds[i].from : !at_home || goal.level < goal_kinds[i].from) continue;
-        if ((what == DID_SHOCKS && !landing) || (what == DID_ENEMIES && unseen) || ((what == DID_CITIES || no_megaton(what)) && city_gone) || (at_home && i + 1 == goal.last)) continue;
+        if (away_from_home(what) ? at_home && goal.level < goal_kinds[i].from : !at_home || goal.level < goal_kinds[i].from) continue;
+        if (((what == DID_SHOCKS || what == DID_SHOCKED) && !landing) || (needs_enemies(what) && unseen) || (what == DID_SLICED && !cut_enemies) || (on_buildings(what) && city_gone) || (at_home && i + 1 == goal.last)) continue;
         fits[n++] = i;
     }
     if (!n) { goal.wait = GOAL_RESTS; return; }
@@ -11120,7 +11190,7 @@ static void pick_goal(int at_home)
     goal.left = (float)goal_kinds[goal.kind].time;
     goal.seen = done[goal_kinds[goal.kind].what];
     goal.got = 0;
-    goal.send = goal_kinds[goal.kind].what == DID_ENEMIES ? goal.many : 0;
+    goal.send = needs_enemies(goal_kinds[goal.kind].what) ? goal.many : 0;
     goal.next = 0;
     goal.on = 1;
     goal_text(text, sizeof text);
@@ -11133,7 +11203,7 @@ static void run_goals(BYTE *player, float seconds)
     BYTE *planet = *(BYTE **)(player + NEAR_PLANET);
     int home = planet && planet == GLOBAL(BYTE *, EARTH) && !player[IN_SPACE];
     char text[64];
-    goal_fights = goals && !rogue.on && goal.on && goal_kinds[goal.kind].what == DID_ENEMIES;
+    goal_fights = goals && !rogue.on && goal.on && needs_enemies(goal_kinds[goal.kind].what);
     if (!goals || rogue.on) { goal.on = goal.level = 0; goal.wait = 2; return; }
     if (!(seconds > 0) || war.on || war.over > 0 || travelling || menu_open || typing || doomed() || *(BYTE **)(player + GOING_TO)) return;       /* the clock waits for you */
     if (!goal.on) { if ((goal.wait -= seconds) <= 0) pick_goal(home); return; }
@@ -11175,9 +11245,16 @@ static const struct { int what, low, high, step, pays; const char *one, *text; }
     {DID_THROWS, 10, 50, 10, 1000, "", "Throw %d cars or pieces"},
     {DID_FLOWN, 20, 100, 10, 1000, "", "Fly through %d buildings"},
     {DID_SHOCKS, 10, 30, 10, 1000, "", "Make %d landing shockwaves"},
+    {DID_SHOCKED, 50, 150, 10, 1000, "", "Hit %d buildings with shockwaves"},
+    {DID_THROWN_AT, 10, 50, 10, 1000, "", "Hit %d buildings with thrown things"},
+    {DID_SLOWED, 20, 60, 10, 1000, "", "Destroy %d buildings in slow motion"},
+    {DID_LOW, 10, 50, 10, 1000, "", "Fly %d km below 50 m"},
+    {DID_PLACES, 3, 10, 1, 1000, "", "Destroy a building in %d cities"},
     {DID_CITIES, 1, 3, 1, 1500, "Flatten a city with a megaton", "Flatten %d cities with megatons"},
-    {DID_PLANETS, 1, 3, 1, 2000, "Destroy a planet or moon", "Destroy %d planets or moons"}};
-static struct { int day, kind, many, got, over, told; int kept_day, kept_got; float since; double seen; } daily;
+    {DID_PLANETS, 1, 3, 1, 2000, "Destroy a planet or moon", "Destroy %d planets or moons"},
+    {DID_STARS, 1, 3, 1, 2000, "Destroy a star", "Destroy %d stars"},
+    {DID_GALAXIES, 1, 2, 1, 2500, "Destroy a galaxy", "Destroy %d galaxies"}};
+static struct { int day, kind, many, got, over, told; int kept_day, kept_got, kept_what, kept_many; float since; double seen; } daily;
 static unsigned day_dice(unsigned n) { n = (n ^ n >> 16) * 0x45d9f3b; n = (n ^ n >> 16) * 0x45d9f3b; return n ^ n >> 16; }
 static int today(void)
 {
@@ -11219,7 +11296,7 @@ static void new_day(int day)
     memset(&daily.day, 0, (BYTE *)&daily.kept_day - (BYTE *)&daily.day);
     daily.day = day;
     daily_of(day, &daily.kind, &daily.many);
-    if (daily.kept_day == day) daily.got = daily.kept_got;
+    if (daily.kept_day == day && daily.kept_what == daily_kinds[daily.kind].what && daily.kept_many == daily.many) daily.got = daily.kept_got;
     daily.over = daily.got >= daily.many;
     daily.seen = done[daily_kinds[daily.kind].what];
     daily_text(text, sizeof text);
@@ -11302,6 +11379,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     lock_megaton(player, after, seconds);
     count_lasers(player);
     if (rogue.on && waves.number > done[DID_WAVE]) done[DID_WAVE] = waves.number;
+    watch_town();
     watch_restart(player);
     lap(T_REST);
     follow_map();
@@ -11337,10 +11415,10 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     run_ship_sounds(player);
     run_slice(player, seconds);
     run_flat();
-    watch_flight(player, seconds);
+    watch_flight(player, own_time(seconds));
     run_shock(player, seconds);
-    run_goals(player, seconds);
-    run_daily(seconds);
+    run_goals(player, own_time(seconds));
+    run_daily(own_time(seconds));
     run_wall(player, seconds);
     watch_game(player, before);
     run_photo(player);          /* last: until here, seconds goes with the old speed */
@@ -11454,6 +11532,8 @@ static void load_stats(void)
         for (i = 0; i < DIDS; i++) if (!strcmp(line, deeds[i].name)) done_before[i] = n;
         if (!strcmp(line, "daily_day") && n < 1e9) daily.kept_day = (int)n;
         if (!strcmp(line, "daily_so_far") && n < 1e9) daily.kept_got = (int)n;
+        if (!strcmp(line, "daily_what") && n < 1e9) daily.kept_what = (int)n;       /* another version may have another goal for the same day */
+        if (!strcmp(line, "daily_many") && n < 1e9) daily.kept_many = (int)n;
     }
     fclose(file);
 }
@@ -11471,7 +11551,7 @@ static void save_stats(int now)
     if (!(file = fopen(other, "w"))) { mega->log("couldn't save the statistics"); return; }
     fputs("; Statistics of Villain Sandbox. Delete this file to start from 0.\n", file);
     for (i = 0; i < DIDS; i++) fprintf(file, "%s=%.0f\n", deeds[i].name, done_ever(i));
-    if (daily.day) fprintf(file, "daily_day=%d\ndaily_so_far=%d\n", daily.day, daily.got);
+    if (daily.day) fprintf(file, "daily_day=%d\ndaily_what=%d\ndaily_many=%d\ndaily_so_far=%d\n", daily.day, daily_kinds[daily.kind].what, daily.many, daily.got);
     if (fclose(file) || !MoveFileExA(other, stats_path, MOVEFILE_REPLACE_EXISTING)) mega->log("couldn't save the statistics");
 }
 
@@ -12940,6 +13020,7 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
     real_update = (UpdateFn)*slot;
     *slot = (void *)my_update;
     VirtualProtect(slot, sizeof *slot, old, &old);
+    connect_steps();
     slot = (void **)AT(SHOT_UPDATE_SLOT);
     if (VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old)) {
         real_shot_update = (UpdateFn)*slot;
