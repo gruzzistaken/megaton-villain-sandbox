@@ -377,11 +377,6 @@ static int sh_beams, sh_beam_at; static BYTE sh_beam[COUNT(hunters)][16];
 static BYTE *sh_make(BYTE *scene, BYTE *ufo, int which) { CHECK(scene && ufo && which >= 0 && which < 4); if (which & 1) { int n = sh_beams++ % 8; sh_items[8 + n] = sh_beam[n]; return sh_beam[n]; } sh_items[sh_made % 8] = sh_object[sh_made % 8]; return sh_object[sh_made++ % 8]; }
 static void sh_drop(BYTE *scene, BYTE *object) { CHECK(scene && object); sh_dropped++; }
 static void sh_place(BYTE *object, const float *m) { if (object >= sh_beam[0] && object < sh_beam[8]) { sh_beam_at++; CHECK(fabsf(dot(m, m + 4)) < .5f && fabsf(dot(m + 8, m + 4)) < .5f && dot(m + 4, m + 4) > 1); return; } CHECK(object >= sh_object[0]); sh_wide = sqrtf(dot(m, m)); memcpy(sh_at, m + 12, 12); CHECK(fabsf(sqrtf(dot(m + 4, m + 4)) - sh_wide) < .01f && fabsf(dot(m, m + 4)) < .1f); }
-static BYTE hb_object[300][0x120]; static void *hb_items[300]; static int hb_made, hb_kind[300], hb_dropped; static float hb_m[300][16];
-static BYTE *hb_make(BYTE *scene, BYTE *ufo, int which) { CHECK(scene && ufo && which >= BAR_BACK && which <= BAR_BLUE && hb_made < 300); hb_kind[hb_made] = which; hb_items[hb_made] = hb_object[hb_made]; return hb_object[hb_made++]; }
-static void hb_drop(BYTE *scene, BYTE *object) { CHECK(scene && object); hb_dropped++; }
-static void hb_place(BYTE *object, const float *m) { memcpy(hb_m[(object - hb_object[0]) / 0x120], m, 64); }
-static int hb_shown(int n) { return !(*(DWORD *)(hb_object[n] + 0x10c) & NOT_DRAWN); }
 /* the waves themselves, the bosses and the three later kinds */
 static void test_waves(BYTE *pl, List *list, BYTE **all, float d)
 {
@@ -423,19 +418,6 @@ static void test_waves(BYTE *pl, List *list, BYTE **all, float d)
     FRESH(10); for(n=0;n<900&&hunters[0].burst<2;n++) run_enemies(pl,d); at[0]+=400; for(n=0;n<100;n++) run_enemies(pl,d); CHECK(!s_pushes&&health.left==1e6f);
     /* a boss that's left behind comes again */
     start_wave(5); FRESH(6); k=waves.to_come; CHECK(!waves.bosses); list->count=0; run_enemies(pl,d); CHECK(waves.bosses==1&&waves.to_come==k+1);
-    /* the health bars. The game keeps the box around each one, so here that's done first */
-    #define HB(s_) do{ int e_,k_; for(e_=0;e_<2;e_++) for(k_=0;k_<3;k_++){ float c_=((float*)(all[e_]+0x60))[k_]; ((float*)(all[e_]+BOX))[k_]=c_-5; ((float*)(all[e_]+BOX))[k_+3]=c_+5; } run_bars(pl,s_); }while(0)
-    { int on=rogue.on,there=arena.there,ph=photo,type=GLOBAL(int,TYPE_PIECE); List op=lists_i[14]; void*mk=(void*)do_make_bar,*dp=(void*)do_drop_shield,*pp=(void*)do_place_prop; BYTE*u1=all[1]; float*q=(float*)(u1+0x60),*eye=(float*)(pl+PLAYER_EYE),*look=(float*)(pl+LOOKS_AT),old[12],w,full; memcpy(old,look,36); memcpy(old+9,eye,12);
-      do_make_bar=hb_make; do_drop_shield=hb_drop; do_place_prop=hb_place; GLOBAL(int,TYPE_PIECE)=14; lists_i[14].items=(void*)hb_items; lists_i[14].count=300; hb_made=hb_dropped=0; memset(bars,0,sizeof bars); bars_scene=NULL; photo=0; rogue.on=1; arena.there=1; megaton_until=0;
-      memset(look,0,36); look[0]=1; look[5]=-1; look[7]=1; HB(d); start_wave(10); waves.bosses=0; FRESH(17); memcpy(eye,at,12); full=(float)hunters[0].lives; HB(0); CHECK(!hb_made); HB(d); draw_bars(); CHECK(hb_made==2&&hb_kind[0]==BAR_BACK&&hb_kind[1]==BAR_RED&&hb_shown(0)&&hb_shown(1));
-      w=sqrtf(dot(hb_m[1],hb_m[1])); CHECK(sqrtf(dot(hb_m[0],hb_m[0]))>w&&hb_m[1][13]>at[1]&&hb_m[1][12]<hb_m[0][12]&&fabsf(hb_m[1][14]+hb_m[1][2]/2)<.1f); /* in the middle above it, the coloured one in front */
-      hit_boss(0,1); hit_boss(0,1); HB(d); CHECK(hb_made==2&&fabsf(sqrtf(dot(hb_m[1],hb_m[1]))/w-(full-2)/full)<.02f&&fabsf(bars[0].part-(full-2)/full)<.001f);
-      photo=1; draw_bars(); CHECK(!hb_shown(0)&&!hb_shown(1)); photo=0; draw_bars(); CHECK(hb_shown(0)); look[0]=-1; HB(d); draw_bars(); CHECK(!hb_shown(0)&&!hb_shown(1)); look[0]=1;
-      { float was=p[0]; p[0]=5000; HB(d); draw_bars(); CHECK(!hb_shown(0)); p[0]=was; p[1]=-200; HB(d); draw_bars(); CHECK(!hb_shown(0)); p[1]=300; HB(d); draw_bars(); CHECK(hb_shown(0)); }
-      /* another one, which joins the blue team: its bar goes blue, and full again */
-      memset(q,0,12); *(int*)(u1+UFO_STATE_NOW)=0; q[0]=400; q[1]=300; list->count=2; HB(d); CHECK(hb_made==4&&bars[1].ufo==u1&&bars[1].part==1); hunters[1].ufo=u1; hunters[1].team=2; hunters[1].hp=50; HB(d); CHECK(hb_made==5&&hb_kind[4]==BAR_BLUE&&hb_dropped==1&&bars[1].part==1); hunters[1].hp=20; HB(d); CHECK(fabsf(bars[1].part-.4f)<.001f); hunters[1].hp=-3; HB(d); draw_bars(); CHECK(bars[1].part==0&&!hb_shown(4)&&hb_shown(2));
-      list->count=1; HB(d); CHECK(hb_dropped==3&&!bars[1].ufo&&bars[0].ufo==u); { BYTE m=GLOBAL(BYTE,FREE_MODE); GLOBAL(BYTE,FREE_MODE)=0; rogue.on=0; HB(d); CHECK(hb_dropped==5&&!bars[0].ufo); HB(d); CHECK(hb_made==5); GLOBAL(BYTE,FREE_MODE)=m; }
-      for(n=0;n<2;n++) for(k=0;k<3;k++){ ((float*)(all[n]+BOX))[k]=-5; ((float*)(all[n]+BOX))[k+3]=5; } memcpy(look,old,36); memcpy(eye,old+9,12); memset(bars,0,sizeof bars); bars_scene=NULL; do_make_bar=mk; do_drop_shield=dp; do_place_prop=pp; photo=ph; GLOBAL(int,TYPE_PIECE)=type; lists_i[14]=op; rogue.on=on; arena.there=there; want_spawn=0; list->count=0; memset(hunters,0,sizeof hunters); }
     /* a Burger shields the ones around it, and a boss with half its hits left calls two that shield only that boss */
     { int on=rogue.on,there=arena.there,full,type=GLOBAL(int,TYPE_PIECE); List op=lists_i[14]; void*mk=(void*)do_make_shield,*dp=(void*)do_drop_shield,*pp=(void*)do_place_prop; BYTE*u1=all[1],*u2=all[2]; float*p1=(float*)(u1+0x60),*p2=(float*)(u2+0x60); do_make_shield=sh_make; do_drop_shield=sh_drop; do_place_prop=sh_place; GLOBAL(int,TYPE_PIECE)=14; lists_i[14].items=(void*)sh_items; lists_i[14].count=COUNT(hunters); sh_made=sh_dropped=0; memset(shields,0,sizeof shields);
       rogue.on=1; arena.there=1; megaton_until=0; *(int*)(u1+UFO_STATE_NOW)=*(int*)(u2+UFO_STATE_NOW)=0; start_wave(10); waves.bosses=0; FRESH(17); full=hunters[0].lives; k=waves.to_come; for(n=0;n<full-full/2-1;n++) hit_boss(0,1); run_enemies(pl,d); CHECK(hunters[0].lives==full/2+1&&!hunters[0].guard&&!hunters[0].called); run_shields(pl,d); CHECK(!sh_made);

@@ -70,7 +70,6 @@ Let two teams of enemies fight each other in Free Mode. In the menu, pick an ene
 
 - **Mothership:** a team can get one as its boss, and it launches as many allies as you pick. Some shots of its lasers cut an enemy in half.
 - **Burgers:** up to 3 come along with each team and shield its strongest fighters.
-- **Health bars:** every enemy has one above it. The blue team's are blue.
 
 With "Tweaked Mothership" on, a Mothership that you spawn outside a war attacks the city with the same 3 lasers and 2 cannons and launches enemies, instead of using its own big laser. Its lasers cut buildings in two. Turn it off for the one from the game.
 
