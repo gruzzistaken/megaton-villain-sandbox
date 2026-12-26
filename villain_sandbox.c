@@ -2745,6 +2745,14 @@ static void colour_look(BYTE *look, float r, float g, float b, float a)
     float __attribute__((aligned(16))) v[4] = {r, g, b, a};
     ((void (__thiscall *)(BYTE *, const char *, const float *))AT(0x674f00))(look, (const char *)AT(0xa07de4), v);
 }
+/* Any other value of a look. The game finds them by the checksum of their name, and knows how long each one is. */
+static int set_look(BYTE *look, const char *name, const float *value)
+{
+    unsigned sum = ~0u;
+    int k;
+    for (; *name; name++) for (sum ^= (BYTE)*name, k = 0; k < 8; k++) sum = sum >> 1 ^ (0xedb88320 & -(sum & 1));
+    return ((char (__thiscall *)(BYTE *, unsigned, const float *))AT(0x5f6ab0))(look, ~sum, value) != 0;
+}
 static void cool_glow(float time)
 {
     float before = time < NOVA_BLAST ? time / NOVA_BLAST : 1, left = time < NOVA_BLAST ? 1 : expf(-(time - NOVA_BLAST) * 0.06f);
@@ -10152,6 +10160,170 @@ static void run_shields(BYTE *player, float seconds)
     }
 }
 
+/* ---- a health bar above every enemy. It's two flat plates that face him: a dark one, and one in front of it that gets shorter. */
+#define BARS             64
+#define BAR_REACH        3500.0f        /* m */
+#define BAR_NEAR         120.0f         /* m, never drawn further away than this, but smaller: the air there takes the colour away */
+#define BAR_CLOSEST      10.0f
+#define BAR_ANGLE        0.07f          /* as wide as this part of how far away it is, so it stays readable */
+#define BAR_FLAT         0.11f          /* high, for its width */
+#define BAR_EDGE         0.16f          /* of its height, dark all around */
+enum { BAR_BACK, BAR_RED, BAR_BLUE };
+static BYTE *bar_models[3], *bar_looks[3], *bars_scene;
+static struct { BYTE *ufo, *back, *fill; int blue, from; float most, part; } bars[BARS];
+static float bar_light(float deep) { return deep; }
+static int bar_shape(Heap *heap)
+{
+    Corner c[4];
+    int k;
+    for (k = 0; k < 4; k++) {
+        const float at[3] = {(float)(k & 1), (float)(k >> 1), 0};
+        shield_corner(&c[k], (float[3]){0, 0, 1}, 1);
+        memcpy(c[k].at, at, 12);
+        memcpy(c[k].q, at, 12);
+    }
+    return put_triangle(heap, &c[0], &c[1], &c[2]) && put_triangle(heap, &c[0], &c[2], &c[1]) && put_triangle(heap, &c[1], &c[3], &c[2]) && put_triangle(heap, &c[1], &c[2], &c[3]);
+}
+static BYTE *make_bar(BYTE *scene, BYTE *ufo, int which)
+{
+    static const char *const names[3] = {"VillainBarBack", "VillainBarRed", "VillainBarBlue"};
+    static const float colours[3][3] = {{0.004f, 0.004f, 0.005f}, {1, 0.03f, 0.02f}, {0.05f, 0.28f, 1}};
+    static BYTE __attribute__((aligned(16))) step[0x1000];
+    static int failed;
+    BYTE *object = NULL, *like, **model = &bar_models[which];
+    if (failed) return NULL;
+    step_in(step, scene);
+    if (!*model && (like = any_model(ufo, 0))) {
+        Heap heap = {0};
+        float middle[3];
+        if ((bar_looks[which] || (bar_looks[which] = new_look("Constant_Emissive", names[which]))) && bar_shape(&heap)) {
+            colour_look(bar_looks[which], 0, 0, 0, 1);          /* the sun does nothing to it, it only glows */
+            if (!set_look(bar_looks[which], "g_vEmissive", colours[which])) mega->log("the health bars don't glow");
+            ((BYTE **(__thiscall *)(BYTE **, const char *))AT(0x464cc0))(model, (const char *)AT(0xa5c66b));
+            weld(&heap);
+            light_above = 0;
+            if (*model) add_to_model(model, &heap, bar_looks[which], like, 0, bar_light);
+            if (*model && model_size(*model, middle)) finish_shape(model, 0);
+        }
+        drop_heap(&heap);
+        if (!*model) { failed = 1; mega->log("there are no health bars to see"); }
+    }
+    if (*model) object = new_object(model);
+    step_out(step);
+    return object;
+}
+static BYTE *(*do_make_bar)(BYTE *, BYTE *, int) = make_bar;
+/* How much is left of an enemy, in hits, in what it has in a war, or in its red dots. from says which. */
+static float strength_of(BYTE *ufo, int *from, int *blue)
+{
+    BYTE *dots[16];
+    int i, n;
+    *blue = 0;
+    for (i = 0; i < COUNT(hunters) && hunters[i].ufo != ufo; i++) {}
+    if (i < COUNT(hunters)) {
+        *blue = hunters[i].team == 2;
+        if (hunters[i].team) { *from = 1; return hunters[i].hp; }
+        if ((hunters[i].boss || is_armored(i)) && hunters[i].lives) { *from = 2; return (float)hunters[i].lives; }
+    }
+    n = find_dots(ufo, dots, COUNT(dots), 0, 0);
+    *from = 3;
+    return dots_left(dots, n);
+}
+static void drop_bar(BYTE *scene, List *pieces, int i)
+{
+    if (bars[i].back && is_listed(pieces, bars[i].back)) do_drop_shield(scene, bars[i].back);
+    if (bars[i].fill && is_listed(pieces, bars[i].fill)) do_drop_shield(scene, bars[i].fill);
+    memset(&bars[i], 0, sizeof bars[i]);
+}
+static void run_bars(BYTE *player, float seconds)
+{
+    BYTE *scene = player ? *(BYTE **)(player + 0x610) : NULL;
+    const float *eye = (float *)(player + PLAYER_EYE);
+    List *ufos, *pieces;
+    int i, any = 0;
+    unsigned n;
+    if (!scene || !(seconds > 0)) return;
+    if (bars_scene != scene) { memset(bars, 0, sizeof bars); bars_scene = scene; }
+    ufos = in_free_mode() ? objects(scene, TYPE_UFO) : NULL;
+    for (i = 0; i < BARS; i++) any |= bars[i].ufo != NULL;
+    if (!any && !(ufos && ufos->count)) return;
+    pieces = objects(scene, TYPE_PIECE);
+    for (i = 0; i < BARS; i++) if (bars[i].ufo && (!ufos || !is_listed(ufos, bars[i].ufo) || is_dying(bars[i].ufo))) drop_bar(scene, pieces, i);
+    for (n = 0; ufos && n < ufos->count; n++) {
+        BYTE *ufo = ufos->items[n];
+        int from, blue, empty = -1;
+        float left;
+        if (is_dying(ufo)) continue;
+        for (i = 0; i < BARS && bars[i].ufo != ufo; i++) if (!bars[i].ufo && empty < 0) empty = i;
+        if (i == BARS) { if (empty < 0) continue; i = empty; bars[i].ufo = ufo; }
+        left = strength_of(ufo, &from, &blue);
+        if (blue != bars[i].blue && bars[i].fill) { if (is_listed(pieces, bars[i].fill)) do_drop_shield(scene, bars[i].fill); bars[i].fill = NULL; }
+        bars[i].blue = blue;
+        if (from != bars[i].from) { bars[i].from = from; bars[i].most = 0; }
+        bars[i].most = fmaxf(bars[i].most, left);
+        bars[i].part = bars[i].most > 0 ? fmaxf(left / bars[i].most, 0) : 1;       /* one that can't be hurt has a full one */
+        if (bars[i].back && !is_listed(pieces, bars[i].back)) bars[i].back = NULL;
+        if (bars[i].fill && !is_listed(pieces, bars[i].fill)) bars[i].fill = NULL;
+        if (!bars[i].back) bars[i].back = do_make_bar(scene, ufo, BAR_BACK);
+        if (!bars[i].fill) bars[i].fill = do_make_bar(scene, ufo, blue ? BAR_BLUE : BAR_RED);
+        if (!bars[i].back || !bars[i].fill) continue;
+        pieces = objects(scene, TYPE_PIECE);
+        {
+            float __attribute__((aligned(16))) m[16] = {0};
+            const float *box = box_of(ufo);
+            const float *view = (float *)(player + LOOKS_AT);
+            float spot[3], way[3], side[3], up[3] = {0, 1, 0}, away, wide, high, edge, closer, thick;
+            int k, worm;
+            for (k = 0; k < 3; k++) { spot[k] = (box[k] + box[k + 3]) / 2; way[k] = spot[k] - eye[k]; }
+            away = sqrtf(dot(way, way));
+            wide = fmaxf(away * BAR_ANGLE, 3) * (box[4] - box[1] > 250 ? 2.2f : 1);
+            high = wide * BAR_FLAT;
+            edge = high * BAR_EDGE;
+            spot[1] = box[4] + high * 2;
+            for (k = 0; k < COUNT(hunters) && !(hunters[k].ufo == ufo && hunters[k].job == BURROWS); k++) {}
+            worm = k < COUNT(hunters);
+            if (worm) spot[1] = fmaxf(spot[1], place_of(ufo)[1] + WORM_THICK * 2.5f);
+            bars[i].part = away > BAR_REACH || do_height(worm ? place_of(ufo) : spot) < 0 ? -1 : bars[i].part;       /* a Drill that's under the ground */
+            for (k = 0; k < 3; k++) way[k] = spot[k] - eye[k];
+            if (dot(way, view) < 0) bars[i].part = -1;
+            thick = sqrtf((box[3] - box[0]) * (box[3] - box[0]) + (box[4] - box[1]) * (box[4] - box[1]) + (box[5] - box[2]) * (box[5] - box[2])) / 2;
+            if (worm) thick = fmaxf(thick, WORM_THICK * 5);     /* its own body would hide it */
+            closer = fminf(fmaxf(fminf(BAR_NEAR, away - thick), BAR_CLOSEST) / fmaxf(sqrtf(dot(way, way)), 1), 1);
+            for (k = 0; k < 3; k++) spot[k] = eye[k] + way[k] * closer;
+            away *= closer; wide *= closer; high *= closer; edge *= closer;
+            if (!make_unit(way)) way[0] = 1;
+            if (GLOBAL(BYTE *, GAME)[0x1880]) {         /* in VR it stays level and turns to him, however he holds his head */
+                if (fabsf(way[1]) > 0.999f) { up[0] = 1; up[1] = 0; }
+                cross(side, up, way);
+                make_unit(side);
+                cross(up, way, side);
+            } else {
+                memcpy(side, view + 3, 12);
+                memcpy(up, view + 6, 12);
+            }
+            for (k = 0; k < 3; k++) { m[k] = side[k] * (wide + 2 * edge); m[4 + k] = up[k] * (high + 2 * edge); m[8 + k] = way[k]; m[12 + k] = spot[k] - side[k] * (wide / 2 + edge) - up[k] * edge; }
+            m[15] = 1;
+            do_place_prop(bars[i].back, m);
+            for (k = 0; k < 3; k++) { m[k] = side[k] * wide * fmaxf(bars[i].part, 0.0001f); m[4 + k] = up[k] * high; m[12 + k] = spot[k] - side[k] * wide / 2 - way[k] * fmaxf(away * 0.002f, 0.05f); }
+            do_place_prop(bars[i].fill, m);
+        }
+    }
+}
+static void show_bar(BYTE *object, int on)
+{
+    if (object) *(DWORD *)(object + 0x10c) = on ? *(DWORD *)(object + 0x10c) & ~(DWORD)NOT_DRAWN : *(DWORD *)(object + 0x10c) | NOT_DRAWN;
+}
+static void (*do_show_bar)(BYTE *, int) = show_bar;
+static void draw_bars(void)             /* solid ones: the list for rays only adds light, and the dark plate would be gone */
+{
+    int i;
+    if (!GLOBAL(BYTE *, PLAYER) || bars_scene != *(BYTE **)(GLOBAL(BYTE *, PLAYER) + 0x610)) return;
+    for (i = 0; i < BARS; i++) {
+        do_show_bar(bars[i].back, !photo && bars[i].part >= 0);
+        do_show_bar(bars[i].fill, !photo && bars[i].part > 0);
+    }
+}
+
 /* Where a ray goes into a box, or -1. */
 static float meets_box(const float *from, const float *way, const float *box, float wider)
 {
@@ -10762,6 +10934,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     run_enemies(player, seconds);
     run_ship_cut(player);
     run_shields(player, seconds);
+    run_bars(player, seconds);
     run_ship_sounds(player);
     run_slice(player, seconds);
     run_wall(player, seconds);
@@ -11864,7 +12037,7 @@ __attribute__((cdecl, force_align_arg_pointer)) void trails(BYTE *player)
     static int seen;
     float color[4] = {(beam.color >> 16 & 255) / 255.0f, (beam.color >> 8 & 255) / 255.0f, (beam.color & 255) / 255.0f, (beam.color >> 24) / 255.0f};
     int i, drawn = 0;
-    if (player && player == GLOBAL(BYTE *, PLAYER) && in_free_mode()) { draw_lasers(player); draw_shields(); draw_wall(player); }
+    if (player && player == GLOBAL(BYTE *, PLAYER) && in_free_mode()) { draw_lasers(player); draw_shields(); draw_bars(); draw_wall(player); }
     if (!player || player != beam.player || player != GLOBAL(BYTE *, PLAYER)) return;
     for (i = 0; i < beam.count; i++) {
         Beam *b;
