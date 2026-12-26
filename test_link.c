@@ -280,6 +280,11 @@ static void test_do(BYTE *player, float seconds)
             goal.on = goal.level = 0;
             for (k = 0; k < 500 && !(goal.on && goal.kind == (int)n[0]); k++) { goal.last = 0; goal.level = n[0] > 4 ? 3 : 0; pick_goal((int)n[0] != 6); }
         }
+        else if (!strcmp(word, "daily")) {      /* that kind, that many, for today */
+            daily.kind = (int)n[0]; daily.many = (int)n[1];
+            daily.got = daily.over = daily.told = 0; daily.since = 0;
+            daily.seen = done[daily_kinds[daily.kind].what];
+        }
         else if (!strcmp(word, "goto")) move_player(player, n);
         else if (!strcmp(word, "fly")) { memcpy(link.fly, n, 12); link.flies = n[3]; }
         else if (!strcmp(word, "side")) { link.side = n[0]; link.sides = n[1]; }

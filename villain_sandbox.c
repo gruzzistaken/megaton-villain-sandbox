@@ -178,7 +178,7 @@ enum { PAD0 = 0x52, PAD_DOT = 0x53, PAD7 = 0x47, PAD8 = 0x48, PAD9 = 0x49, PAD5 
        UP = 0xC8, DOWN = 0xD0, LEFT = 0xCB, RIGHT = 0xCD, ENTER = 0x1C, PAD_ENTER = 0x9C, BACKSPACE = 0x0E };
 static const BYTE own_keys[] = {PAD0, PAD_DOT, PAD7, PAD8, PAD9, PAD5, KEY_K, PAD1, PAD3};
 static const BYTE menu_keys[] = {UP, DOWN, LEFT, RIGHT};     /* the mod's only while its menu is open */
-enum { ROW_SPEED, ROW_RELOADS, ROW_SHOTS = ROW_RELOADS + COUNT(powers), ROW_SPREAD, ROW_CUT, ROW_SLICE, ROW_ENEMY, ROW_TWEAKED, ROW_RED, ROW_BLUE, ROW_SIZE, ROW_BURGERS, ROW_SHIPS, ROW_LAUNCHES, ROW_WAR, ROW_UNSEEN, ROW_LANDING, ROW_GOALS, ROW_STATS, ROWS };
+enum { ROW_SPEED, ROW_RELOADS, ROW_SHOTS = ROW_RELOADS + COUNT(powers), ROW_SPREAD, ROW_CUT, ROW_SLICE, ROW_ENEMY, ROW_TWEAKED, ROW_RED, ROW_BLUE, ROW_SIZE, ROW_BURGERS, ROW_SHIPS, ROW_LAUNCHES, ROW_WAR, ROW_UNSEEN, ROW_LANDING, ROW_GOALS, ROW_DAILY, ROW_STATS, ROWS };
 /* The simple blast, megaton and heat vision: how many at once, and the degrees between two of them. */
 static const int shot_counts[] = {1, 2, 3, 4, 5, 7, 9};
 static const float spreads[] = {1, 2, 3, 5, 10, 15, 20, 30};
@@ -200,7 +200,7 @@ static int next_raider = -1;            /* the one in hunters[] that launches wh
 static const int war_helpers[] = {0, 1, 2, 3};
 static int war_burgers;               /* so many of them help each team, in war_helpers */
 static int war_ships, war_launches = 2;                     /* in war_sizes */
-static int landing = 1, goals;            /* the shockwave when you hit the ground fast, and villain goals */
+static int landing = 1, goals, dailies = 1;   /* the shockwave when you hit the ground fast, villain goals, and the goal of the day */
 static int unseen, seen_before;         /* no enemy fires at you or fights you */
 static struct { int on, to_come[2], alive[2], next, begun, ships, to_launch[2], launches, helpers[2]; float launch_wait[2]; float middle[3], ahead[3], wait, over, time; } war;       /* next: the team of the one that's being made */
 static const char *const teams[] = {"Red", "Blue"};
@@ -666,12 +666,12 @@ static void buy_offer(int place)
 /* ---- what you've done, since the game started and in all. The second one is kept in Mods\\villain_sandbox_stats.ini. Roguelike
  * counts too: it gives you nothing there, so a run still starts from nothing. */
 enum { DID_HOUSES, DID_CITIES, DID_ENEMIES, DID_BOSSES, DID_PLANETS, DID_STARS, DID_GALAXIES, DID_BLASTS, DID_LASERS, DID_MEGATONS, DID_PARALYZES,
-    DID_THROWS, DID_FLOWN, DID_SHOCKS, DID_GOALS, DID_WAVE, DID_METERS, DIDS };
+    DID_THROWS, DID_FLOWN, DID_SHOCKS, DID_GOALS, DID_DAILIES, DID_WAVE, DID_METERS, DIDS };
 static const struct { const char *name, *shown; } deeds[DIDS] = {
     {"buildings", "Buildings destroyed"}, {"cities", "Cities destroyed"}, {"enemies", "Enemies destroyed"}, {"bosses", "Bosses beaten"},
     {"planets", "Planets and moons destroyed"}, {"stars", "Stars destroyed"}, {"galaxies", "Galaxies destroyed"}, {"blasts", "Blasts fired"},
     {"lasers", "Lasers fired"}, {"megatons", "Megatons fired"}, {"paralyzes", "Paralyze used"}, {"throws", "Cars and pieces thrown"},
-    {"flown_through", "Buildings flown through"}, {"shockwaves", "Landing shockwaves"}, {"goals", "Villain goals done"},
+    {"flown_through", "Buildings flown through"}, {"shockwaves", "Landing shockwaves"}, {"goals", "Villain goals done"}, {"daily_goals", "Daily goals done"},
     {"best_wave", "Highest Roguelike wave"}, {"meters", "Distance flown"}};
 static double done[DIDS], done_before[DIDS];
 static int city_gone;                   /* a megaton destroyed this city. The game goes on blowing up what's left of it, and all of that is counted already */
@@ -11167,6 +11167,91 @@ static void run_goals(BYTE *player, float seconds)
     goal.wait = GOAL_RESTS;
 }
 
+/* ---- the goal of the day: one from a list with a number from a range, picked by the date. No clock: you have until midnight, and it's kept
+ * with the statistics. Every kind comes once in as many days as there are kinds. */
+static const struct { int what, low, high, step, pays; const char *one, *text; } daily_kinds[] = {
+    {DID_HOUSES, 50, 200, 10, 1000, "", "Destroy %d buildings, no megaton"},
+    {DID_ENEMIES, 10, 30, 10, 1500, "", "Destroy %d enemies"},
+    {DID_THROWS, 10, 50, 10, 1000, "", "Throw %d cars or pieces"},
+    {DID_FLOWN, 20, 100, 10, 1000, "", "Fly through %d buildings"},
+    {DID_SHOCKS, 10, 30, 10, 1000, "", "Make %d landing shockwaves"},
+    {DID_CITIES, 1, 3, 1, 1500, "Flatten a city with a megaton", "Flatten %d cities with megatons"},
+    {DID_PLANETS, 1, 3, 1, 2000, "Destroy a planet or moon", "Destroy %d planets or moons"}};
+static struct { int day, kind, many, got, over, told; int kept_day, kept_got; float since; double seen; } daily;
+static unsigned day_dice(unsigned n) { n = (n ^ n >> 16) * 0x45d9f3b; n = (n ^ n >> 16) * 0x45d9f3b; return n ^ n >> 16; }
+static int today(void)
+{
+    SYSTEMTIME now;
+    FILETIME f;
+    GetLocalTime(&now);
+    if (!SystemTimeToFileTime(&now, &f)) return 1;
+    return (int)((((ULONGLONG)f.dwHighDateTime << 32) | f.dwLowDateTime) / 864000000000ULL);
+}
+static void shuffle_days(int turn, int *order)
+{
+    int i;
+    for (i = 0; i < COUNT(daily_kinds); i++) order[i] = i;
+    for (i = COUNT(daily_kinds) - 1; i > 0; i--) { int k = day_dice(turn * 64 + i) % (i + 1), was = order[i]; order[i] = order[k]; order[k] = was; }
+}
+static void daily_of(int day, int *kind, int *many)
+{
+    int order[COUNT(daily_kinds)], before[COUNT(daily_kinds)], turn = day / COUNT(daily_kinds);
+    shuffle_days(turn, order);
+    shuffle_days(turn - 1, before);
+    if (order[0] == before[COUNT(daily_kinds) - 1]) { order[0] = order[1]; order[1] = before[COUNT(daily_kinds) - 1]; }      /* not the same two days in a row */
+    *kind = order[day % COUNT(daily_kinds)];
+    *many = daily_kinds[*kind].low + daily_kinds[*kind].step * (day_dice(day + 0x5000000) % ((daily_kinds[*kind].high - daily_kinds[*kind].low) / daily_kinds[*kind].step + 1));
+}
+static void daily_text(char *out, size_t size)
+{
+    if (daily.many == 1) snprintf(out, size, "%s", daily_kinds[daily.kind].one);
+    else snprintf(out, size, daily_kinds[daily.kind].text, daily.many);
+}
+/* Twice as much for the highest number as for the lowest. */
+static int daily_pays(void)
+{
+    int low = daily_kinds[daily.kind].low, high = daily_kinds[daily.kind].high;
+    return daily_kinds[daily.kind].pays * (100 + 100 * (daily.many - low) / (high - low)) / 100;
+}
+static void new_day(int day)
+{
+    char text[64];
+    memset(&daily.day, 0, (BYTE *)&daily.kept_day - (BYTE *)&daily.day);
+    daily.day = day;
+    daily_of(day, &daily.kind, &daily.many);
+    if (daily.kept_day == day) daily.got = daily.kept_got;
+    daily.over = daily.got >= daily.many;
+    daily.seen = done[daily_kinds[daily.kind].what];
+    daily_text(text, sizeof text);
+    mega->log("today's goal: %s, %d so far", text, daily.got);
+}
+static void run_daily(float seconds)
+{
+    char text[64];
+    int what, day = today();
+    if (daily.day != day) new_day(day);
+    what = daily_kinds[daily.kind].what;
+    if (dailies && !rogue.on && !daily.over && (!no_megaton(what) || (!city_gone && !flat.going))) daily.got += (int)(done[what] - daily.seen + 0.5);
+    daily.seen = done[what];
+    if (!dailies || rogue.on || daily.over) return;
+    if (daily.got >= daily.many) {
+        int pays = daily_pays();
+        daily.got = daily.many;
+        daily.over = 1;
+        score.points += pays;
+        score.all += pays;
+        did(DID_DAILIES, 1);
+        snprintf(text, sizeof text, "+%d points. A new one tomorrow", pays);
+        show_banner("DAILY GOAL DONE", text, 4000);
+        mega->log("daily goal done, +%d points", pays);
+    } else if (!daily.told && !travelling && !menu_open && !typing && (daily.since += seconds) > 4 && (int)(banner.until - GetTickCount()) <= 0) {
+        daily.told = 1;
+        daily_text(text, sizeof text);
+        show_banner("TODAY'S GOAL", text, 4000);
+    }
+}
+static int daily_shows(void) { return dailies && !rogue.on && daily.many && !daily.over; }
+
 /* A new ray of heat vision, however long it lasts. */
 static void count_lasers(BYTE *player)
 {
@@ -11255,6 +11340,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     watch_flight(player, seconds);
     run_shock(player, seconds);
     run_goals(player, seconds);
+    run_daily(seconds);
     run_wall(player, seconds);
     watch_game(player, before);
     run_photo(player);          /* last: until here, seconds goes with the old speed */
@@ -11287,6 +11373,7 @@ static const Setting settings[] = {
     {"invisible", NULL, off_on, COUNT(off_on), &unseen},
     {"landing_shockwave", NULL, off_on, COUNT(off_on), &landing},
     {"villain_goals", NULL, off_on, COUNT(off_on), &goals},
+    {"daily_goal", NULL, off_on, COUNT(off_on), &dailies},
 };
 static float setting_value(const Setting *s, int i) { return s->whole ? s->whole[i] : s->from[i]; }
 
@@ -11351,7 +11438,7 @@ static void save_settings(int now)
 #define STATS_EVERY      15000
 static char stats_path[MAX_PATH + 32];
 static double stats_saved;              /* all of them together, to see that something changed */
-static double stats_sum(void) { double sum = 0; int i; for (i = 0; i < DIDS; i++) sum += done[i]; return sum; }
+static double stats_sum(void) { double sum = 0; int i; for (i = 0; i < DIDS; i++) sum += done[i]; return sum + daily.day * 1000.0 + daily.got; }
 static void load_stats(void)
 {
     char line[128], *value, *end;
@@ -11365,6 +11452,8 @@ static void load_stats(void)
         n = strtod(value, &end);
         if (end == value || !(n >= 0 && n < 1e15)) continue;
         for (i = 0; i < DIDS; i++) if (!strcmp(line, deeds[i].name)) done_before[i] = n;
+        if (!strcmp(line, "daily_day") && n < 1e9) daily.kept_day = (int)n;
+        if (!strcmp(line, "daily_so_far") && n < 1e9) daily.kept_got = (int)n;
     }
     fclose(file);
 }
@@ -11382,6 +11471,7 @@ static void save_stats(int now)
     if (!(file = fopen(other, "w"))) { mega->log("couldn't save the statistics"); return; }
     fputs("; Statistics of Villain Sandbox. Delete this file to start from 0.\n", file);
     for (i = 0; i < DIDS; i++) fprintf(file, "%s=%.0f\n", deeds[i].name, done_ever(i));
+    if (daily.day) fprintf(file, "daily_day=%d\ndaily_so_far=%d\n", daily.day, daily.got);
     if (fclose(file) || !MoveFileExA(other, stats_path, MOVEFILE_REPLACE_EXISTING)) mega->log("couldn't save the statistics");
 }
 
@@ -11639,7 +11729,7 @@ static void paint_stats(void)
     words("Now", 610, 14, 20, WHITE, TA_RIGHT);
     words("All time", SHOP_W - 10, 14, 20, WHITE, TA_RIGHT);
     for (i = 0; i < DIDS; i++) {
-        int y = 48 + i * 26;
+        int y = 46 + i * 24;
         words(deeds[i].shown, 10, y, 20, WHITE, TA_LEFT);
         deed_text(i, done[i], text, sizeof text);
         words(text, 610, y, 20, WHITE, TA_RIGHT);
@@ -11719,7 +11809,7 @@ static void show_hud(int on)
         if (bar >= 0) paint_bar(pixels, bar / 50.0f);
         mega->show_picture(TOP_LEFT, bar >= 0 ? pixels : NULL, BAR_W, BAR_H, BAR_H * HUD_SCALE);
     }
-    on = on && (rogue.on || score.all || war.on || war.over > 0 || goal.on);
+    on = on && (rogue.on || score.all || war.on || war.over > 0 || goal.on || daily_shows());
     if (on) {
         int top = 0;
         if (score.many && (int)(score.until - GetTickCount()) > 0)
@@ -11738,6 +11828,9 @@ static void show_hud(int on)
             int s = (int)ceilf(goal.left);
             goal_text(goal_line, sizeof goal_line);
             snprintf(goal_left, sizeof goal_left, "%d / %d     %d:%02d", goal_got(), goal.many, s / 60, s % 60);
+        } else if (daily_shows() && !fights) {
+            daily_text(goal_line, sizeof goal_line);
+            snprintf(goal_left, sizeof goal_left, "%d / %d     today", daily.got, daily.many);
         }
         snprintf(now, sizeof now, "%d|%d|%s|%s|%s|%s|%s|%s|%s|%s", rogue.on, fights, ship_line(0), ship_line(1), wave_text, left_text, points_text, news, goal_line, goal_left);
         if (!strcmp(now, last)) return;
@@ -11818,6 +11911,10 @@ static void draw(int playing)
         ADD("%sInvisible to enemies:  < %s >\n\n", ARROW(ROW_UNSEEN), unseen ? "on" : "off");
         ADD("%sLanding shockwave:  < %s >\n", ARROW(ROW_LANDING), landing ? "on" : "off");
         ADD("%sVillain goals:  < %s >\n", ARROW(ROW_GOALS), goals ? "on" : "off");
+        ADD("%sDaily goal:  < %s >", ARROW(ROW_DAILY), dailies ? "on" : "off");
+        if (dailies && daily.over) ADD("  (done, a new one tomorrow)");
+        else if (dailies && daily.many) ADD("  (%d of %d)", daily.got, daily.many);
+        ADD("\n");
         ADD("%sStatistics:  < show >\n\n", ARROW(ROW_STATS));
 #undef ARROW
         ADD("Up / Down: select     Left / Right: change\n");
@@ -11981,6 +12078,9 @@ static int menu_arrows(void)
     } else if (row == ROW_GOALS) {
         goals = step(goals, by, COUNT(off_on));
         mega->log("villain goals: %s", goals ? "on" : "off");
+    } else if (row == ROW_DAILY) {
+        dailies = step(dailies, by, COUNT(off_on));
+        mega->log("daily goal: %s", dailies ? "on" : "off");
     } else if (row == ROW_STATS) {
         stats_open = 1;
     } else {

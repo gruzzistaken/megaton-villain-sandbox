@@ -30,7 +30,7 @@ To uninstall, delete `dinput8.dll` and the `Mods` folder. No game file is change
 | Keypad 3 | Slow motion: x0.3, x0.1, nearly stopped, normal. You still move at normal speed |
 | K | Remove all enemies |
 
-The menu sets the megaton's charge speed, the cooldown of each power, how many simple blasts, megatons or heat rays you fire at once and how wide they spread, the enemy, and the enemy war. It also turns cutting planets and enemies in half, the landing shockwave and villain goals on or off. Its last row shows your statistics.
+The menu sets the megaton's charge speed, the cooldown of each power, how many simple blasts, megatons or heat rays you fire at once and how wide they spread, the enemy, and the enemy war. It also turns cutting planets and enemies in half, the landing shockwave, villain goals and the daily goal on or off. Its last row shows your statistics.
 
 ## Blow up a planet
 
@@ -101,6 +101,8 @@ Everything you destroy gives you points, shown in the top right.
 ## Villain goals
 
 Turn on "Villain goals" in the menu and Free Mode gives you things to do against the clock, for points: destroy buildings without a megaton, destroy enemies, throw cars, fly through buildings, make landing shockwaves, flatten a city, or destroy a planet. Each goal you finish makes the next one bigger and worth more. The clock stops while the menu is open.
+
+There's also a goal of the day, like "Fly through 60 buildings" or "Throw 30 cars or pieces". The date picks it from a list of 7, each with its own range of numbers. You have until midnight, and what you did so far is kept when you close the game. Only Free Mode counts. Turn it off with "Daily goal" in the menu.
 
 ## Statistics
 
