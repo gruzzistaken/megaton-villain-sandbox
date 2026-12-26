@@ -9077,7 +9077,7 @@ static void keep_going(BYTE *player, const int *has_ship, float seconds)
         if (war.more_wait[side] > 0 || war.alive[side] + war.to_come[side] + (war.next == side + 1) >= war_sizes[war_size]) continue;
         war.small[side] = any_kind(side);
         line_up(side, war.small[side], 1);
-        war.more_wait[side] = WAR_MORE;
+        war.more_wait[side] = war.to_come[side] > 1 ? 0 : WAR_MORE;       /* at once while others still wait in front of him */
     }
     if ((war.ship_wait -= seconds) > 0) return;
     war.ship_wait = WAR_MORE_SHIPS;
