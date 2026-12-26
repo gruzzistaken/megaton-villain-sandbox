@@ -202,7 +202,7 @@ static int war_burgers;               /* so many of them help each team, in war_
 static int war_ships, war_launches = 2;                     /* in war_sizes */
 static int landing = 1, goals, dailies = 1;   /* the shockwave when you hit the ground fast, villain goals, and the goal of the day */
 static int unseen, seen_before;         /* no enemy fires at you or fights you */
-static struct { int on, to_come[2], alive[2], next, begun, ships, to_launch[2], launches, open, endless, met, crowd, used[2], small[2]; BYTE line[2][240]; float launch_wait[2], more_wait[2], ship_wait, lost; float middle[3], ahead[3], wait, over, time; } war;       /* next: the team of the one that's being made */
+static struct { int on, to_come[2], alive[2], next, begun, ships, to_launch[2], launches, open, endless, met, crowd, used[2], small[2]; BYTE line[2][240]; float launch_wait[2], more_wait[2], ship_wait, lost; int asked; float middle[3], ahead[3], wait, over, time; } war;       /* next: the team of the one that's being made */
 static const char *const teams[] = {"Red", "Blue"};
 
 /* ----------------------------------------------------------------- cities */
@@ -7602,6 +7602,7 @@ static void find_spawned(List *list, float seconds)
             hunters[k].laser = hunters[k].shoots = hunters[k].boss = 0;
             hunters[k].foe = -1;
             hunters[k].launched = war.launches;
+            if (!war.on && !(war.over > 0)) hunters[k].leaves = 0.001f;
             war.next = war.launches = 0;
             spawned.left = 0.2f;
             mega->log("enemy %p, a %s, fights for %s", ufo, enemies[spawned.kind].name, teams[hunters[k].team - 1]);
@@ -8845,6 +8846,7 @@ enum { FIGHTS_CLOSE, FIGHTS_FAR, FIGHTS_RAY, FIGHTS_WORM, FIGHTS_SLAM, FIGHTS_SH
 #define WAR_OPEN         9              /* and when he sends them himself */
 #define WAR_MORE         2.5f           /* s between two new ones of a team, in a random war */
 #define WAR_MORE_SHIPS   75.0f          /* s until it thinks about new Motherships */
+#define WAR_LEFT         8000.0f        /* m. He went to another city, and a random war goes on there */
 #define WAR_FAR          1500.0f        /* m. When he sends some this far from the others, they all come here */
 #define WAR_GATHERS      9.0f           /* s at most, until both are lined up and it begins */
 #define WAR_APART        440.0f         /* m between the teams at the start */
@@ -8981,6 +8983,13 @@ static int line_up(int side, int kind, int many)
     war.to_come[side] += many;
     return 1;
 }
+/* The one that's on its way: 1 when he's being made already, and otherwise he isn't made any more. */
+static int on_his_way(void)
+{
+    if (!war.next) return 0;
+    if (want_spawn && next_kind >= 0) { want_spawn = 0; next_kind = -1; return 0; }
+    return spawned.kind >= 0;
+}
 static void place_war(const BYTE *player)
 {
     const float *at = (const float *)(player + 0x194), *look = (const float *)(player + LOOKS_AT);
@@ -8993,10 +9002,11 @@ static void place_war(const BYTE *player)
 }
 static void new_war(BYTE *player, int crowd)
 {
-    int k;
+    int k, next = on_his_way() ? war.next : 0;
     for (k = 0; k < COUNT(hunters); k++) if (hunters[k].ufo && hunters[k].team && !hunters[k].leaves) { hunters[k].leaves = 0.001f; hunters[k].firing = 0; }     /* of the war before */
     if (seen_before) unseen = seen_before = 0;
     memset(&war, 0, sizeof war);
+    war.next = next;                        /* he fights in this one */
     place_war(player);
     war.on = 1;
     war.crowd = crowd;
@@ -9058,7 +9068,7 @@ static void random_war(BYTE *player)
 static void keep_going(BYTE *player, const int *has_ship, float seconds)
 {
     int side, missing = 0;
-    if (apart(war.middle, (float *)(player + 0x194)) > WAR_FAR) place_war(player);
+    if (apart(war.middle, (float *)(player + 0x194)) > WAR_LEFT) place_war(player);
     for (side = 0; side < 2; side++) {
         if (war.more_wait[side] > 0) war.more_wait[side] -= seconds;
         if (war.more_wait[side] > 0 || war.alive[side] + war.to_come[side] + (war.next == side + 1) >= war_sizes[war_size]) continue;
@@ -9102,7 +9112,8 @@ static void stop_war(const char *why)
 {
     int i;
     if (!war.on) return;
-    war.on = war.next = 0;
+    if (!on_his_way()) war.next = 0;        /* or he leaves as soon as he's there */
+    war.on = 0;
     war.to_come[0] = war.to_come[1] = war.to_launch[0] = war.to_launch[1] = war.ships = war.open = war.endless = 0;
     if (seen_before) unseen = seen_before = 0;
     for (i = 0; i < COUNT(hunters); i++) if (hunters[i].ufo && hunters[i].team && !hunters[i].leaves) { hunters[i].leaves = 0.001f; hunters[i].firing = 0; }
@@ -9478,8 +9489,9 @@ static void run_raid(BYTE *player, int i, List *list, float seconds)
 }
 static int ship_of(int team) { int i; for (i = 0; i < COUNT(hunters); i++) if (can_fight(i) && hunters[i].kind == SHIP_KIND && hunters[i].team == team) return i; return -1; }
 
-/* The lit panels under a Mothership are one model that all of them share, blue the way the game made it. The red team's ship gets
- * a red copy: while that ship is drawn, the copy stands in for the model. In a war the game doesn't paint the panels again. */
+/* The lit panels under a Mothership are one model that all of them share. The game paints it again for every one that attacks a city,
+ * and leaves it the way it was then: gray, or not there at all. In a war it doesn't paint it. So each team has a copy in its own
+ * colour, and while its ship is drawn, that stands in for the model. */
 #define RUNES_DRAW_SLOT  0xa053e0       /* CUfoRunes draws: thiscall(runes) */
 #define RUNES_MODEL      0xa8bc84
 #define COPY_MODEL       0x861fa0       /* thiscall(model, from, 1, 1, -1) */
@@ -9487,60 +9499,57 @@ static int ship_of(int team) { int i; for (i = 0; i < COUNT(hunters); i++) if (c
 #define MODEL_CARD       0x124          /* the video card's copy of those */
 #define FILL_CARD        0x8ab8f0       /* thiscall(card, from, bytes, 1) */
 static void (__thiscall *real_runes_draw)(BYTE *);
-static BYTE *red_runes, *red_runes_of, *last_red;       /* the copy, the model it was made from, and the last red Mothership */
+static struct { BYTE *model, *of, *ship; } runes_of[2];        /* for each team the copy, the model it was made from, and its last ship */
 
-static int is_red_ship(const BYTE *ufo)
+/* The team of a Mothership, or 0. */
+static int panel_team(BYTE *ufo)
 {
-    int i;
+    int i, k;
     for (i = 0; ufo && i < COUNT(hunters); i++) {
         if (hunters[i].ufo != ufo) continue;
-        if (hunters[i].team == 1) last_red = hunters[i].ufo;
-        else if (last_red == ufo) last_red = NULL;
-        return hunters[i].team == 1;
+        for (k = 0; k < 2; k++) if (hunters[i].team == k + 1) runes_of[k].ship = ufo; else if (runes_of[k].ship == ufo) runes_of[k].ship = NULL;
+        return hunters[i].team;
     }
-    return ufo && ufo == last_red;      /* one that's falling keeps its colour */
+    for (k = 0; ufo && k < 2; k++) if (runes_of[k].ship == ufo && is_dying(ufo)) return k + 1;     /* one that's falling keeps its colour */
+    return 0;
 }
 
-/* Red where it was blue, and hardly any of the other two. */
-static void make_red(BYTE *colours, unsigned count)
+static BYTE *game_copy_runes(BYTE *from, unsigned colour)
 {
-    unsigned i;
-    for (i = 0; i < count; i++) {
-        BYTE *c = colours + 4 * i, was = c[0];
-        c[0] = c[2];
-        c[2] = was;
-        if (c[0] > c[2]) { c[1] = (BYTE)(c[1] / 5); c[2] = (BYTE)(c[2] / 5); }
-        else { c[1] = (BYTE)(c[1] / 5); c[0] = (BYTE)(c[0] / 5); }
-    }
+    BYTE *model = NULL;
+    unsigned *colours, count = *(unsigned *)(from + MODEL_COLOURS + 4), i;
+    ((BYTE **(__thiscall *)(BYTE **, const char *))AT(0x464cc0))(&model, (const char *)AT(0xa5c66b));
+    if (!model) return NULL;
+    ((void (__thiscall *)(BYTE *, BYTE *, int, int, int))AT(COPY_MODEL))(model, from, 1, 1, -1);
+    colours = *(unsigned **)(model + MODEL_COLOURS);
+    if (!colours || *(unsigned *)(model + MODEL_COLOURS + 4) != count) { drop_model(&model); return NULL; }
+    for (i = 0; i < count; i++) colours[i] = colour;
+    ((void (__thiscall *)(BYTE *, const void *, unsigned, int))AT(FILL_CARD))(model + MODEL_CARD, colours, 4 * count, 1);
+    *(int *)(model + MODEL_CARD + 0x28) = -1;
+    *(int *)(model + MODEL_CARD + 0x2c) = 4;
+    mega->log("a Mothership gets panels of its own, %u points in %08x", count, colour);
+    return model;
 }
+static BYTE *(*do_copy_runes)(BYTE *, unsigned) = game_copy_runes;
 
-static int have_red_runes(void)
+static BYTE *team_runes(int team)
 {
-    BYTE *from = GLOBAL(BYTE *, RUNES_MODEL), *colours;
-    unsigned count, first;
-    if (!from || !(count = *(unsigned *)(from + MODEL_COLOURS + 4))) return 0;
-    if (red_runes && red_runes_of == from) return 1;
-    if (red_runes) drop_model(&red_runes);
-    red_runes = NULL;
-    ((BYTE **(__thiscall *)(BYTE **, const char *))AT(0x464cc0))(&red_runes, (const char *)AT(0xa5c66b));
-    if (!red_runes) return 0;
-    ((void (__thiscall *)(BYTE *, BYTE *, int, int, int))AT(COPY_MODEL))(red_runes, from, 1, 1, -1);
-    red_runes_of = from;
-    colours = *(BYTE **)(red_runes + MODEL_COLOURS);
-    if (!colours || *(unsigned *)(red_runes + MODEL_COLOURS + 4) != count) return 0;
-    first = *(unsigned *)colours;
-    make_red(colours, count);
-    ((void (__thiscall *)(BYTE *, const void *, unsigned, int))AT(FILL_CARD))(red_runes + MODEL_CARD, colours, 4 * count, 1);
-    *(int *)(red_runes + MODEL_CARD + 0x28) = -1;
-    *(int *)(red_runes + MODEL_CARD + 0x2c) = 4;
-    mega->log("the red Mothership gets red panels: %u points, %08x is %08x now", count, first, *(unsigned *)colours);
-    return 1;
+    static const unsigned colours[2] = {0xfff80c0c, 0xff3f3ff8};
+    BYTE *from = GLOBAL(BYTE *, RUNES_MODEL);
+    int k = team - 1;
+    if (!from || !*(unsigned *)(from + MODEL_COLOURS + 4)) return NULL;
+    if (runes_of[k].of == from) return runes_of[k].model;
+    if (runes_of[k].model) drop_model(&runes_of[k].model);
+    runes_of[k].of = from;
+    return runes_of[k].model = do_copy_runes(from, colours[k]);
 }
 
 static void __attribute__((thiscall, force_align_arg_pointer)) my_runes_draw(BYTE *runes)
 {
-    BYTE *shared = GLOBAL(BYTE *, RUNES_MODEL);
-    if (is_red_ship(*(BYTE **)(runes + ATTACK_OF)) && have_red_runes()) GLOBAL(BYTE *, RUNES_MODEL) = red_runes;
+    BYTE *shared = GLOBAL(BYTE *, RUNES_MODEL), *own = NULL;
+    int team = panel_team(*(BYTE **)(runes + ATTACK_OF));
+    if (team) own = team_runes(team);
+    if (own) GLOBAL(BYTE *, RUNES_MODEL) = own;
     real_runes_draw(runes);
     GLOBAL(BYTE *, RUNES_MODEL) = shared;
 }
@@ -9764,7 +9773,13 @@ static void run_war(List *list, float seconds)
         room[i] = war.alive[i] < war.crowd + (ship_of(2 - i) < 0 ? 2 : 0);
     }
     if (!war.next || want_spawn || spawned.kind >= 0) war.lost = 0;
-    else if ((war.lost += seconds) > 1) { war.next = war.launches = 0; war.lost = 0; }      /* the game was paused just then, and he never came */
+    else if ((war.lost += seconds) > 1) {   /* the game was paused just then, and he never came: once more */
+        if (war.asked == SHIP_KIND) war.ships |= 1 << (war.next - 1);
+        else if (war.launches) war.to_launch[war.next - 1]++;
+        else line_up(war.next - 1, war.asked, 1);
+        war.next = war.launches = 0;
+        war.lost = 0;
+    }
     if (war.endless) keep_going(GLOBAL(BYTE *, PLAYER), has_ship, seconds);
     else if (left[0] && left[1]) war.met = 1;
     else if (war.met || !war.open) {
@@ -9794,7 +9809,7 @@ static void run_war(List *list, float seconds)
         war.ships &= ~(1 << side);
         war.next = side + 1;
         war.wait = 0.4f;
-        next_kind = SHIP_KIND;
+        next_kind = war.asked = SHIP_KIND;
         want_spawn = 1;
         return;
     }
@@ -9804,7 +9819,7 @@ static void run_war(List *list, float seconds)
         war.to_launch[side]--;
         war.launches = 1;
         war.next = side + 1;
-        next_kind = war.small[side];
+        next_kind = war.asked = war.small[side];
         want_spawn = 1;
         return;
     }
@@ -9814,7 +9829,7 @@ static void run_war(List *list, float seconds)
     war.wait = 0.2f;
     war.to_come[side]--;
     war.next = side + 1;
-    next_kind = war.line[side][war.used[side]++];
+    next_kind = war.asked = war.line[side][war.used[side]++];
     want_spawn = 1;
 }
 
@@ -10834,6 +10849,7 @@ static void run_enemies(BYTE *player, float seconds)
     if (!home) {                            /* they are still there when you get back */
         memset(bolts, 0, sizeof bolts);
         for (i = 0; i < COUNT(hunters); i++) hunters[i].on = 0;
+        if (war.on && (!GLOBAL(BYTE *, EARTH) || doomed())) stop_war("the Earth is gone");
         if (!wave_runs() || (waves.away -= seconds) > 0) return;
         waves.away = 20;
         if (!GLOBAL(BYTE *, EARTH) || doomed()) say("The Earth is gone, so no more waves come. Start a new run in the main menu");
@@ -13245,7 +13261,7 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
     if (!connect_menu()) mega->log("Free Mode may stay locked until a menu is opened and closed");
     if (!show_free_in_vr()) mega->log("Free Mode stays out of the menu in VR");
     if (!connect_pitch()) mega->log("the stick doesn't look up and down in VR");
-    if (!connect_runes()) mega->log("the red Mothership keeps blue panels");
+    if (!connect_runes()) mega->log("both Motherships have blue panels");
     if (!connect_light()) mega->log("planets stay dark when their star is gone");
     real_travel_step = (void (__thiscall *)(BYTE *, float))AT(UPDATE_SCENE);
     find_cars = (void (__thiscall *)(BYTE *, void *, void *, void *, int, unsigned, int))AT(FIND_CARS);
