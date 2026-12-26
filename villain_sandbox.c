@@ -399,6 +399,7 @@ static const struct { const char *name, *about, *step[SHOP_STEPS]; int cost[SHOP
     {"Interest", "Points you didn't spend grow after each wave, by 2000 at most", {"0%", "5%", "10%", "20%"}, {0, 400, 1200, 3000}, {0, 5, 10, 20}}};       /* once it saved you, you can buy it again */
 static struct { int picked, on, level[SHOP], row, before[6], swaps, risk; } rogue;     /* picked in the main menu; it starts once you're in the game */
 
+static int hidden(void) { return unseen && !rogue.on; }       /* being invisible is for the sandbox, in a run they always see you */
 static int gives(int what) { return shop[what].gives[rogue.level[what]]; }
 static int soft_blast(void) { return rogue.on && rogue.level[BUY_CURVE] == 3; }
 static const char *about(int what) { return what == BUY_CURVE && rogue.level[what] >= 2 ? "Almost aims for you, but your basic blasts do a third less damage" : shop[what].about; }
@@ -511,13 +512,14 @@ static void start_wave(int n)
 static void show_wave(void)
 {
     char big[32], small[96];
-    int i, n = 0, others = waves.to_come - bosses_in(waves.number);
+    int i, n = 0, bosses = 0, all = waves.to_come + waves.alive;     /* when he comes back in the middle of a wave, a part of it is gone */
+    for (i = 0; i < COUNT(boss_kinds); i++) bosses += waves.bosses >> i & 1;
     snprintf(big, sizeof big, waves.number == LAST_WAVE ? "FINAL WAVE" : is_boss_wave(waves.number) ? "BOSS WAVE %d" : waves.risk ? "HARD WAVE %d" : "WAVE %d", waves.number);
-    if (is_boss_wave(waves.number)) {
+    if (bosses) {
         for (i = 0; i < COUNT(boss_kinds); i++) if (waves.bosses & 1 << i) n += snprintf(small + n, sizeof small - n, "%s, ", enemies[boss_kinds[i]].name);
-        snprintf(small + n - 2, sizeof small - n + 2, " and %d others in %s", others, arenas[arena.city].shown);
+        snprintf(small + n - 2, sizeof small - n + 2, " and %d others in %s", all - bosses, arenas[arena.city].shown);
     } else {
-        n = snprintf(small, sizeof small, "%d enemies in %s", waves.to_come, arenas[arena.city].shown);
+        n = snprintf(small, sizeof small, all == 1 ? "%d enemy in %s" : "%d enemies in %s", all, arenas[arena.city].shown);
         for (i = 0; i < COUNT(wave_kinds); i++) if (waves.number > 5 && wave_kinds[i].from == waves.number) snprintf(small + n, sizeof small - n, ". New: %s", enemies[wave_kinds[i].kind].name);
     }
     if (waves.risk) { n = strlen(small); snprintf(small + n, sizeof small - n, ". Double points"); }
@@ -1318,7 +1320,7 @@ static void do_jobs_once(void)
     }
     if (want_spawn) {
         char text[512];
-        int n = want_spawn, i, chosen = enemy;
+        int n = next_kind >= 0 ? 1 : want_spawn, i, chosen = enemy;
         int enemy = next_kind >= 0 ? next_kind : chosen;
         want_spawn = 0;
         before_spawn(next_kind);
@@ -6858,8 +6860,35 @@ static int __attribute__((fastcall, force_align_arg_pointer)) choose_spot(void *
     return 0;
 }
 
+/* The game's cars look which buildings and roads are around them. While another city is loading, what they find can be from the old
+ * one, with a number that the new one doesn't have. The game would crash on that. It gets a kind of thing the car isn't looking
+ * for, and leaves it out. */
+#define THING_NUMBER     0x44a680       /* thiscall(city, number, which list) */
+#define THING_KIND       0x15
+typedef BYTE *(__attribute__((thiscall)) *ThingFn)(void *, unsigned, int *);
+static ThingFn real_thing;
+static BYTE *not_wanted(const BYTE *types)              /* types: a bit for each kind it looks for, and how many kinds there are */
+{
+    static BYTE thing[64];
+    const DWORD *bits = *(const DWORD **)(types + 0x278);
+    unsigned k, count = *(unsigned *)(types + 0x284);
+    for (k = 0; k < 255 && k < count && (bits[k / 32] >> k % 32 & 1); k++) {}
+    thing[THING_KIND] = (BYTE)k;
+    return thing;
+}
+static BYTE *__attribute__((thiscall, force_align_arg_pointer, noinline)) find_thing(void *city, unsigned number, int *list)
+{
+    BYTE *thing = real_thing(city, number, list);
+    static int said;
+    if (thing) return thing;
+    if (!said) { said = 1; mega->log("stopped a crash of a car in a city that's still loading"); }
+    return not_wanted(*(BYTE **)((BYTE *)list - 0x30 + 0x20));     /* both are in the caller's own memory: the list at 0x30, the types at 0x20 */
+}
+
 static void connect_touch(void)
 {
+    real_thing = (ThingFn)AT(THING_NUMBER);
+    if (!change_call(0x47bcd3, THING_NUMBER, find_thing)) mega->log("a car can still crash the game when the city changes");
     *(void **)&real_choose = AT(CHOOSES_SPOT);
     if (!change_call(0x96bac7, CHOOSES_SPOT, choose_spot)) mega->log("the game's physics can still crash");
     real_look = (LookFn)AT(LOOKS_AROUND);
@@ -7198,6 +7227,7 @@ static char fall_down(unsigned i, int state, void *more, void *most)
     if (!(high > -step[1])) end = "the ground";
     else if (falling[i].seconds > 0.3f && do_buildings(ball, found, COUNT(found))) end = "a building";
     else if (falling[i].seconds > FALL_LASTS) end = "nothing";
+    if (travelling) end = "nothing";        /* the city it fell on is going away right now */
     if (!end && falling[i].big) {
         for (k = 0; k < 3; k++) at[k] += step[k];
         do_move(ufo, at, (float *)(ufo + UFO_SPIN));
@@ -7376,6 +7406,7 @@ static void before_spawn(int kind)
     List *list = player ? enemies_here(player) : NULL;
     unsigned i;
     spawned.kind = -1;
+    if (kind < 0) { war.next = war.launches = 0; next_raider = -1; }       /* one of yours came before the one that was still on its way, or the war would wait for that one forever */
     if (kind < 0 && enemy != LASER_KIND && !(enemy == SHIP_KIND && tweaked && !rogue.on)) return;
     if (list && list->count > COUNT(spawned.was)) return;
     for (i = 0; list && i < list->count; i++) spawned.was[i] = list->items[i];
@@ -8512,7 +8543,7 @@ static int run_hunter(BYTE *player, int i, float fast, const float *his_speed, f
     if (hunters[i].leaves) {
         hunters[i].leaves += seconds;
         if (hunters[i].leaves > HUNT_LEAVES) { do_remove(*(BYTE **)(player + 0x610), ufo); return 0; }
-    } else if (hunters[i].laser && unseen && !rogue.on) hunters[i].on = 0;
+    } else if (hunters[i].laser && hidden()) hunters[i].on = 0;
     else if (hunters[i].laser) run_laser(player, i, place, seconds);
     else if (hunters[i].age >= 1) {
         if (hunters[i].shoots) run_shooter(player, i, place, away, his_speed, seconds);
@@ -8889,7 +8920,7 @@ static void shell_bursts(int b, const float *at)
     if (do_height(ball) < 40 && bolts[b].team != BOSS_TEAM) break_city(ball);
     if (bolts[b].team == RAID_TEAM) return;
     for (i = 0; i < COUNT(hunters); i++) if (can_fight(i) && hunters[i].team != bolts[b].team && from_box(i, ball) < SHELL_BLAST) wound(i, bolts[b].hurts * (hunters[i].kind == SHIP_KIND ? 2 : 1), bolts[b].team);
-    if (!unseen && !(health.beaten > 0) && apart(at, ball) < SHELL_BLAST && !hurt(bolts[b].team == BOSS_TEAM ? BOSS_SHELL : 25)) keep_quiet("A cannon hit you!");
+    if (!hidden() && !(health.beaten > 0) && apart(at, ball) < SHELL_BLAST && !hurt(bolts[b].team == BOSS_TEAM ? BOSS_SHELL : 25)) keep_quiet("A cannon hit you!");
 }
 static void war_bolt(int b, const float *was, const float *at, float seconds)
 {
@@ -8907,7 +8938,7 @@ static void war_bolt(int b, const float *was, const float *at, float seconds)
         wound(i, bolts[b].hurts, bolts[b].team);
         return;
     }
-    if (unseen || health.beaten > 0 || off_line(at, before, bolts[b].place) > (bolts[b].team == BOSS_TEAM ? BOSS_BURSTS : BOLT_WIDE)) return;
+    if (hidden() || health.beaten > 0 || off_line(at, before, bolts[b].place) > (bolts[b].team == BOSS_TEAM ? BOSS_BURSTS : BOLT_WIDE)) return;
     if (bolts[b].blast > 0) { shell_bursts(b, at); return; }
     (void)was;
     bolts[b].left = 0;
@@ -8937,7 +8968,7 @@ static int find_foe(BYTE *player, int i, const float *place, float *to, float *w
 {
     float best = 1e30f, away, spot[3];
     int k, was = hunters[i].foe;
-    if (hunters[i].thinks <= 0 || (was >= 0 ? !can_fight(was) || hunters[was].guard : was != WAR_YOU || unseen || health.beaten > 0)) {
+    if (hunters[i].thinks <= 0 || (was >= 0 ? !can_fight(was) || hunters[was].team == hunters[i].team || hunters[was].guard : was != WAR_YOU || hidden() || health.beaten > 0)) {
         hunters[i].thinks = 2 + rand() % 100 * 0.01f;
         hunters[i].foe = -1;
         for (k = 0; k < COUNT(hunters); k++) if (can_fight(k) && hunters[k].team != hunters[i].team) {
@@ -8945,7 +8976,7 @@ static int find_foe(BYTE *player, int i, const float *place, float *to, float *w
             away = apart(place, spot) + (hunters[k].kind == SHIP_KIND ? 300 : 0) + (hunters[k].guard ? 5000 : 0);           /* the small ones first, and not what a Burger shields */
             if (away < best) { best = away; hunters[i].foe = k; }
         }
-        if (!unseen && !(health.beaten > 0) && apart(place, (float *)(player + 0x194)) < fminf(best, 3000)) hunters[i].foe = WAR_YOU;
+        if (!hidden() && !(health.beaten > 0) && apart(place, (float *)(player + 0x194)) < fminf(best, 3000)) hunters[i].foe = WAR_YOU;
     }
     if (hunters[i].foe == -1) return 0;
     if (hunters[i].foe == WAR_YOU) { memcpy(to, player + 0x194, 12); *wide = 3; }
@@ -8955,7 +8986,7 @@ static int find_foe(BYTE *player, int i, const float *place, float *to, float *w
 static void hit_foe(BYTE *player, int i, const float *place, float much, int push)
 {
     if (hunters[i].foe >= 0) wound(hunters[i].foe, much, hunters[i].team);
-    else if (hunters[i].foe != WAR_YOU || unseen || health.beaten > 0) return;
+    else if (hunters[i].foe != WAR_YOU || hidden() || health.beaten > 0) return;
     else if (push) knock(player, place, RAM_PUSH, 20, "You were rammed!");
     else hurt(much * 0.3f);
 }
@@ -8983,11 +9014,11 @@ static void run_ship(BYTE *player, int i, float seconds)
         for (k = 0; k < 3; k++) from[k] = middle[k] + ships[i].gun[g].at[k];
         foe = ships[i].gun[g].foe;
         *time += seconds;
-        if (foe >= 0 ? !can_fight(foe) || hunters[foe].team == side + 1 : foe == WAR_YOU && (unseen || health.beaten > 0)) foe = -1;
+        if (foe >= 0 ? !can_fight(foe) || hunters[foe].team == side + 1 : foe == WAR_YOU && (hidden() || health.beaten > 0)) foe = -1;
         if (foe == -1 || (laser && ships[i].gun[g].firing <= 0 && *time > SHIP_RESTS)) {        /* each picks its own */
             foe = -1;
             for (n = 0; n <= COUNT(hunters); n++) {
-                if (n == COUNT(hunters)) { if (unseen || health.beaten > 0) break; memcpy(to, player + 0x194, 12); }
+                if (n == COUNT(hunters)) { if (hidden() || health.beaten > 0) break; memcpy(to, player + 0x194, 12); }
                 else { if (!can_fight(n) || hunters[n].team == side + 1) continue; spot_on(n, from, to); }
                 for (k = 0; k < 3; k++) way[k] = to[k] - from[k];
                 away = sqrtf(dot(way, way));
@@ -9889,7 +9920,7 @@ static void run_halves(BYTE *player, float seconds)
     List *pieces;
     unsigned found[8], j;
     int i, k, n, left = 0;
-    if (!halves_going || !(seconds > 0)) return;
+    if (!halves_going || !(seconds > 0) || travelling) return;
     pieces = scene ? objects(scene, TYPE_PIECE) : NULL;
     for (i = 0; i < COUNT(halves); i++) {
         EnemyHalf *h = &halves[i];
@@ -10395,7 +10426,7 @@ static void run_slice(BYTE *player, float seconds)
     List *list;
     unsigned i;
     run_halves(player, seconds);
-    if (seconds > 0) run_pits(player, seconds);
+    if (seconds > 0 && !travelling) run_pits(player, seconds);
     if (!may_slice(player) || !(seconds > 0) || !(list = enemies_here(player))) { slice.ufo = slice.killed = NULL; return; }
     if (slice.ufo && !is_listed(list, slice.ufo)) slice.ufo = slice.killed = NULL;
     if (*(float *)(player + BEAM_ON) > 0) {
@@ -10797,7 +10828,7 @@ static void draw_wall(BYTE *player)
     if (!rogue.on || !arena.there || arena.grace > 0) return;
     far_out = wall_distance(at);
     if (far_out < arena.wide - WALL_SEEN * arena.wide / arena.high || far_out > arena.wide * 1.5f) return;
-    up = asinf(at[1] * (arena.wide / arena.high) / far_out);
+    up = asinf(fmaxf(fminf(at[1] * (arena.wide / arena.high) / far_out, 1), -1));
     turn = atan2f(at[2], at[0]);
     for (row = 0; row + 1 < wall_count && wall_rows[row + 1] <= up; row++) {}
     for (i = row - reach; i <= row + reach; i++) {
@@ -10998,7 +11029,7 @@ static float setting_value(const Setting *s, int i) { return s->whole ? s->whole
 static void settings_text(char *out, int room)
 {
     int i, n = snprintf(out, room, "; Villain Sandbox. Only used in Free Mode. Delete this file to go back to normal.\n");
-    for (i = 0; i < COUNT(settings); i++) n += snprintf(out + n, room - n, "%s=%g\n", settings[i].name, setting_value(&settings[i], *settings[i].to));
+    for (i = 0; i < COUNT(settings); i++) n += snprintf(out + n, room - n, "%s=%g\n", settings[i].name, setting_value(&settings[i], settings[i].to == &unseen && seen_before ? 0 : *settings[i].to));      /* a war makes you invisible for a while, that isn't your setting */
     snprintf(out + n, room - n, "enemy=%s\nkeys_shown=%d\n", enemies[enemy].name, help_seen);
 }
 
@@ -11021,7 +11052,8 @@ static void read_setting(char *line)
     }
 }
 
-static char settings_saved[512];
+#define SETTINGS_ROOM    1024
+static char settings_saved[SETTINGS_ROOM];
 static void load_settings(void)
 {
     char line[128];
@@ -11037,9 +11069,9 @@ static void load_settings(void)
 /* Called every frame. Writes the file a second after the last change, not for every step on the way. */
 static void save_settings(int now)
 {
-    static char last[512];
+    static char last[SETTINGS_ROOM];
     static DWORD changed;
-    char text[512];
+    char text[SETTINGS_ROOM];
     FILE *file;
     if (!*settings_path || rogue.on) return;
     settings_text(text, sizeof text);
@@ -11108,7 +11140,7 @@ static int repeats(int key)
 
 /* ---- the health bar, the points and the shop, drawn as pictures here and shown by the loader in the corners of the screen. */
 #define PANEL_W          420
-#define PANEL_H          140
+#define PANEL_H          190            /* room for both teams, two Motherships, the points and the news */
 #define BAR_W            400
 #define BAR_H            36
 #define HUD_SCALE        (1 / 1300.0f)  /* a pixel, as a part of the screen's height */

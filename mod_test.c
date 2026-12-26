@@ -835,6 +835,29 @@ static void test_found(void)     /* what testing in the real game brought up */
     { static float spots[0x100],one[0x40]; int c; *(void**)&real_choose=AT(CHOOSES_SPOT); for(i=0;i<0x100;i++) spots[i]=NAN; for(i=0;i<0x40;i++) one[i]=NAN; c=real_choose(spots,one); printf("the game chooses %d\n",c); CHECK(c<0&&!choose_spot(spots,NULL,one)); }
     GLOBAL(BYTE*,PLAYER)=olds; GLOBAL(BYTE*,TOWN)=oldt; GLOBAL(City*,CITIES)=oc; GLOBAL(int,CITIES+4)=on; GLOBAL(int,TYPE_PLANET)=oldp;
 }
+static void test_hunt(void)      /* bugs found by reading everything again */
+{
+    static BYTE u[3][0x800]; int i, was_unseen=unseen, was_rogue=rogue.on, was_seen=seen_before; float to[3], wide, at[3]={0}; char text[SETTINGS_ROOM];
+    BYTE *was=GLOBAL(BYTE*,PLAYER);
+    /* a run sees you, whatever the sandbox has picked */
+    unseen=1; rogue.on=1; CHECK(!hidden()); rogue.on=0; CHECK(hidden());
+    /* a war isn't your setting */
+    seen_before=1; settings_text(text,sizeof text); CHECK(strstr(text,"invisible=0")); seen_before=0; settings_text(text,sizeof text); CHECK(strstr(text,"invisible=1")); unseen=0;
+    /* coming back in the middle of a boss wave, when the boss is already there or beaten */
+    rogue.on=1; start_wave(5); waves.bosses=0; waves.to_come=1; waves.alive=1; show_wave(); CHECK(!strncmp(banner.small,"2 enemies in ",13)); CHECK(!strcmp(banner.big,"BOSS WAVE 5"));
+    waves.to_come=0; show_wave(); CHECK(!strncmp(banner.small,"1 enemy in ",11)); start_wave(5); show_wave(); CHECK(strstr(banner.small,"Drill and 3 others")); memset(&waves,0,sizeof waves); rogue.on=0;
+    /* one of yours while one of the war is on its way */
+    GLOBAL(BYTE*,PLAYER)=NULL; war.next=2; war.launches=1; next_raider=3; before_spawn(-1); CHECK(!war.next&&!war.launches&&next_raider==-1); war.next=2; before_spawn(5); CHECK(war.next==2&&spawned.kind==5); war.next=0; spawned.kind=-1; GLOBAL(BYTE*,PLAYER)=was;
+    /* the one it fought is gone, and one of its own team has its number */
+    memset(hunters,0,sizeof hunters); memset(u,0,sizeof u); for(i=0;i<3;i++){ hunters[i].ufo=u[i]; hunters[i].team=1+(i==2); hunters[i].hp=9; hunters[i].half=5; } hunters[0].foe=1; hunters[0].thinks=2; unseen=1; CHECK(find_foe(NULL,0,at,to,&wide)&&hunters[0].foe==2); hunters[0].thinks=2; CHECK(find_foe(NULL,0,at,to,&wide)&&hunters[0].foe==2); memset(hunters,0,sizeof hunters);
+    /* a car in a city that's still loading */
+    { static BYTE city[0x100],things[4][60]; BYTE types[0x300]={0},frame[0x40]={0}; DWORD bits[8]={0xffffffff,5}; *(void**)(city+0xcc)=things; *(int*)(city+0xd0)=4; *(void**)(types+0x278)=bits; *(int*)(types+0x284)=60; *(void**)(frame+0x20)=types;
+      real_thing=(ThingFn)AT(THING_NUMBER); CHECK(find_thing(city,2,(int*)(frame+0x30))==things[2]); CHECK(!real_thing(city,9,(int*)(frame+0x30))); { BYTE*t=find_thing(city,9,(int*)(frame+0x30)); CHECK(t&&t[THING_KIND]==33); } }
+    CHECK(AT(0x47bcd3)[0]==0xe8&&(AT(0x47bcd8)+*(int*)AT(0x47bcd4)==(BYTE*)find_thing||AT(0x47bcd8)+*(int*)AT(0x47bcd4)==AT(THING_NUMBER)));
+    { static const BYTE code[]={0x0f,0xb6,0x40,0x15}, slot[]={0x8b,0x4c,0x24,0x20,0x8b,0x89,0x78,2,0,0}, place[]={0x8d,0x44,0x24,0x30}; CHECK(!memcmp(AT(0x47bcd8),code,4)&&!memcmp(AT(0x47bce8),slot,10)&&!memcmp(AT(0x47bccb),place,4)); }
+    unseen=was_unseen; rogue.on=was_rogue; seen_before=was_seen; banner.until=0;
+}
+
 static void test_travel(void)
 {
     static BYTE pl[0x1000]; BYTE*old=GLOBAL(BYTE*,PLAYER),**to=(BYTE**)(pl+GOING_TO);
@@ -899,7 +922,7 @@ static void test_light(void)
 }
 
 int main(int c,char**v){ do_new_pit=no_pit; int i; setvbuf(stdout,NULL,_IONBF,0); (void)c; if(!map_game(v[1])){puts("could not map the game");return 1;} printf("game code mapped at %p\n",base); mega=&t_api;
-  CHECK(right_game()); test_light(); test_trip(); test_travel(); test_found(); test_cutter(); test_blast(); test_beams(); test_balls();
+  CHECK(right_game()); test_light(); test_trip(); test_hunt(); test_travel(); test_found(); test_cutter(); test_blast(); test_beams(); test_balls();
   /* the reader, with the game's code */
   { Reader r={{(char*)AT(EMPTY_TEXT),1,1},NULL,0,-1}; const char*s="  // note\n  CScriptX { }"; 
     ((void(__thiscall*)(Reader*,const char*,unsigned,const char*))AT(0x82f9b0))(&r,s,strlen(s),NULL); CHECK(r.length==strlen(s)); CHECK(r.position==0); CHECK(r.data&&!strcmp(r.data,s));
@@ -1080,9 +1103,9 @@ int main(int c,char**v){ do_new_pit=no_pit; int i; setvbuf(stdout,NULL,_IONBF,0)
   last_update=GetTickCount(); frame(); CHECK(!hid[PAD8]); CHECK(!help_seen&&!strstr(shown,"Break a planet")); GLOBAL(BYTE,FREE_MODE)=1; message_until=0; frame(); CHECK(hid[PAD8]&&hid[PAD0]); CHECK(strstr(shown,"Break a planet")&&strlen(shown)<900); tap(PAD0); CHECK(help_seen&&strstr(shown,"Up / Down: select")); tap(PAD0); CHECK(!shown[0]);
   help_seen=0; frame(); CHECK(shown[0]); help_since-=HELP_TIME+99; frame(); frame(); CHECK(help_seen&&!shown[0]);
   /* settings: there and back, closest number, junk ignored */
-  { char a[512],b[512],line[64]; int i,old[COUNT(settings)],olde=enemy; for(i=0;i<COUNT(settings);i++) old[i]=*settings[i].to;
+  { char a[SETTINGS_ROOM],b[SETTINGS_ROOM],line[64]; int i,old[COUNT(settings)],olde=enemy; for(i=0;i<COUNT(settings);i++) old[i]=*settings[i].to;
     strcpy(settings_path,"build/test.ini"); remove(settings_path); load_settings(); save_settings(1); { FILE*f=fopen(settings_path,"r"); CHECK(!f); if(f)fclose(f); }
-    for(i=0;i<COUNT(settings);i++) *settings[i].to=settings[i].count-1-i%2; enemy=4; settings_text(a,sizeof a); CHECK(strlen(a)<540); save_settings(0); { FILE*f=fopen(settings_path,"r"); CHECK(!f); if(f)fclose(f); } save_settings(1);
+    for(i=0;i<COUNT(settings);i++) *settings[i].to=settings[i].count-1-i%2; enemy=4; settings_text(a,sizeof a); printf("settings: %u of %d\n",(unsigned)strlen(a),SETTINGS_ROOM); CHECK(strlen(a)<SETTINGS_ROOM-200); save_settings(0); { FILE*f=fopen(settings_path,"r"); CHECK(!f); if(f)fclose(f); } save_settings(1);
     for(i=0;i<COUNT(settings);i++) *settings[i].to=0; enemy=0; help_seen=0; load_settings(); settings_text(b,sizeof b); CHECK(!strcmp(a,b)&&enemy==4&&help_seen==1);
     strcpy(line,"multishot=6"); read_setting(line); CHECK(shot_counts[shots]==5||shot_counts[shots]==7); strcpy(line,"multishot=4\r\n"); read_setting(line); CHECK(shot_counts[shots]==4); strcpy(line,"multishot=x"); read_setting(line); strcpy(line,"multishot=nan"); read_setting(line); strcpy(line,"multishot=-5"); read_setting(line); strcpy(line,"what=5"); read_setting(line); strcpy(line,"junk"); read_setting(line); CHECK(shot_counts[shots]==4);
     remove(settings_path); settings_path[0]=0; for(i=0;i<COUNT(settings);i++) *settings[i].to=old[i]; enemy=olde; find_settings(); CHECK(strstr(settings_path,"\\villain_sandbox.ini")); settings_path[0]=0; }
