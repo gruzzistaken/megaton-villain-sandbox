@@ -519,7 +519,9 @@ static void show_wave(void)
     snprintf(big, sizeof big, waves.number == LAST_WAVE ? "FINAL WAVE" : is_boss_wave(waves.number) ? "BOSS WAVE %d" : waves.risk ? "HARD WAVE %d" : "WAVE %d", waves.number);
     if (bosses) {
         for (i = 0; i < COUNT(boss_kinds); i++) if (waves.bosses & 1 << i) n += snprintf(small + n, sizeof small - n, "%s, ", enemies[boss_kinds[i]].name);
-        snprintf(small + n - 2, sizeof small - n + 2, " and %d others in %s", all - bosses, arenas[arena.city].shown);
+        n -= 2;                                 /* the last comma */
+        if (all > bosses) n += snprintf(small + n, sizeof small - n, all - bosses == 1 ? " and 1 other" : " and %d others", all - bosses);
+        snprintf(small + n, sizeof small - n, " in %s", arenas[arena.city].shown);
     } else {
         n = snprintf(small, sizeof small, all == 1 ? "%d enemy in %s" : "%d enemies in %s", all, arenas[arena.city].shown);
         for (i = 0; i < COUNT(wave_kinds); i++) if (waves.number > 5 && wave_kinds[i].from == waves.number) snprintf(small + n, sizeof small - n, ". New: %s", enemies[wave_kinds[i].kind].name);
@@ -6278,14 +6280,20 @@ static void let_go(BYTE *player)
 }
 
 /* How often each car has crashed. It counts on when he picks the car up again. */
-static struct { BYTE *car; int crashes; } wear[32];
+#define WEAR_LASTS       120000         /* ms. After that another car may be at the same address */
+static struct { BYTE *car; int crashes; DWORD seen; } wear[32];
 static unsigned next_wear;
 static int *wear_of(BYTE *car)
 {
     unsigned i;
-    for (i = 0; i < COUNT(wear); i++) if (wear[i].car == car) return &wear[i].crashes;
+    for (i = 0; i < COUNT(wear); i++) if (wear[i].car == car) {
+        if (GetTickCount() - wear[i].seen > WEAR_LASTS) wear[i].crashes = 0;
+        wear[i].seen = GetTickCount();
+        return &wear[i].crashes;
+    }
     i = next_wear++ % COUNT(wear);
     wear[i].car = car;
+    wear[i].seen = GetTickCount();
     wear[i].crashes = 0;
     return &wear[i].crashes;
 }
@@ -7567,6 +7575,7 @@ static void come_out(int k, int ship)
     hunters[k].age = 1;
     mega->log("the Mothership launches it");
 }
+#define GONE_BOSS        ((BYTE *)1)     /* no enemy has this address */
 static void find_spawned(List *list, float seconds)
 {
     unsigned i;
@@ -7577,7 +7586,14 @@ static void find_spawned(List *list, float seconds)
         for (k = 0; k < spawned.count && spawned.was[k] != ufo; k++) {}
         if (k < spawned.count || spawned.count == COUNT(spawned.was)) continue;
         spawned.was[spawned.count++] = ufo;
-        for (k = 0; k < COUNT(hunters); k++) if (hunters[k].ufo == ufo) hunters[k].ufo = NULL;     /* a dead one was at the same address, and this one would die for it */
+        for (k = 0; k < COUNT(hunters); k++) {      /* a dead one was at the same address, and this one would die for it, or get its Burgers */
+            if (hunters[k].ufo == ufo) {
+                if (hunters[k].chases && !hunters[k].team && !hunters[k].fell && !hunters[k].leaves) earn(hunters[k].boss ? HIT_BOSS : hunters[k].laser ? HIT_WALKER : HIT_ENEMY);
+                hunters[k].ufo = NULL;
+            }
+            if (hunters[k].ward == ufo) hunters[k].ward = NULL;
+            if (hunters[k].charge == ufo) hunters[k].charge = GONE_BOSS;
+        }
         for (k = 0; k < COUNT(hunters) && hunters[k].ufo; k++) {}
         if (k == COUNT(hunters)) return;
         memset(&hunters[k], 0, sizeof hunters[k]);
@@ -10712,7 +10728,7 @@ static void run_slice(BYTE *player, float seconds)
     memcpy(slice.last, way, sizeof way);
     {
         const float *box = box_of(hit);
-        slice.wide = acosf(fminf(dot(slice.first, way), 1)) / fminf(atan2f(apart(box, box + 3) / 2 * 0.6f, apart(eye, place_of(hit))), SLICE_MOST);
+        slice.wide = acosf(fmaxf(fminf(dot(slice.first, way), 1), -1)) / fminf(atan2f(apart(box, box + 3) / 2 * 0.6f, apart(eye, place_of(hit))), SLICE_MOST);
     }
     if (slice.wide >= SLICE_ENOUGH) do_slice(player, hit);
 }
