@@ -30,7 +30,7 @@ To uninstall, delete `dinput8.dll` and the `Mods` folder. No game file is change
 | Keypad 3 | Slow motion: x0.3, x0.1, nearly stopped, normal. You still move at normal speed |
 | K | Remove all enemies |
 
-The menu sets the megaton's charge speed, the cooldown of each power, how many simple blasts, megatons or heat rays you fire at once and how wide they spread, the enemy, and the enemy war. It also turns cutting planets and enemies in half on or off.
+The menu sets the megaton's charge speed, the cooldown of each power, how many simple blasts, megatons or heat rays you fire at once and how wide they spread, the enemy, and the enemy war. It also turns cutting planets and enemies in half, the landing shockwave and villain goals on or off. Its last row shows what you've done.
 
 ## Blow up a planet
 
@@ -94,7 +94,17 @@ About half of the damaged spots on buildings smoke, at the hole or the heat visi
 
 Fly fast enough (150 m/s or more) and you go straight through buildings, with an explosion and a hole in each one.
 
+Dive at the ground at 90 m/s or more and you land with a shockwave: a crater, and damage to the buildings and enemies around you. The faster you fall, the wider it is. It works in Free Mode, on land on Earth. Turn it off with "Landing shockwave" in the menu.
+
 Everything you destroy gives you points, shown in the top right.
+
+## Villain goals
+
+Turn on "Villain goals" in the menu and Free Mode gives you things to do against the clock, for points: destroy buildings without a megaton, destroy enemies, throw cars, fly through buildings, make landing shockwaves, flatten a city, or destroy a planet. Each goal you finish makes the next one bigger and worth more. The clock stops while the menu is open.
+
+## What you've done
+
+The last row of the menu shows your numbers, since you started the game and of all time: buildings, cities, enemies, planets, stars and galaxies destroyed, blasts, lasers and megatons fired, and more. Roguelike counts too, but the numbers don't change anything in a run. They are kept in `Mods\villain_sandbox_stats.ini`; delete that file to start from 0.
 
 ## Destroy a galaxy
 

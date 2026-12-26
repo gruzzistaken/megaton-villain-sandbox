@@ -259,6 +259,27 @@ static void test_do(BYTE *player, float seconds)
             link.wait = 1;
         } else if (!player || !was_playing) mega->log("test: not playing, so that did nothing");
         else if (!strcmp(word, "city")) snprintf(want_city, sizeof want_city, "%s", rest);
+        else if (!strcmp(word, "houses")) {     /* how many buildings are this near, and how long it takes to find them */
+            static unsigned found[20000];
+            static BYTE __attribute__((aligned(16))) step[0x1000];
+            float ball[4] = {n[1], n[2], n[3], n[0]};
+            LARGE_INTEGER from, to, each;
+            int many;
+            if (!n[1] && !n[3]) memcpy(ball, player + 0x194, 12);
+            QueryPerformanceFrequency(&each);
+            QueryPerformanceCounter(&from);
+            step_in(step, *(BYTE **)(player + 0x610));
+            many = do_buildings(ball, found, COUNT(found));
+            step_out(step);
+            QueryPerformanceCounter(&to);
+            mega->log("test: %d buildings within %.0f m of %.0f %.0f %.0f, %.2f ms", many, n[0], ball[0], ball[1], ball[2], (to.QuadPart - from.QuadPart) * 1000.0 / each.QuadPart);
+        }
+        else if (!strcmp(word, "goal")) {       /* this one, now */
+            int k;
+            goals = 1;
+            goal.on = goal.level = 0;
+            for (k = 0; k < 500 && !(goal.on && goal.kind == (int)n[0]); k++) { goal.last = 0; goal.level = n[0] > 4 ? 3 : 0; pick_goal((int)n[0] != 6); }
+        }
         else if (!strcmp(word, "goto")) move_player(player, n);
         else if (!strcmp(word, "fly")) { memcpy(link.fly, n, 12); link.flies = n[3]; }
         else if (!strcmp(word, "side")) { link.side = n[0]; link.sides = n[1]; }
