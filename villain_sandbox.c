@@ -8313,10 +8313,10 @@ static void run_worm(BYTE *player, int i, float *place, const float *at, const f
 
 static int hunter_of(const BYTE *ufo) { int i; for (i = 0; ufo && i < COUNT(hunters); i++) if (hunters[i].ufo == ufo) return i; return -1; }
 /* ---- a Burger does what its side needs most. It shields the heaviest one that doesn't have enough Burgers yet. When they all
- * have enough, or there are only small ones, it goes after the other side with a laser. */
+ * have enough, it helps the one with the fewest. With nobody left to shield it rams. */
 #define MINDS            1.0f           /* s between two looks at who needs it */
 #define MINDS_STAYS      400.0f         /* it doesn't leave one for another that's hardly heavier */
-#define GUARD_CHASES     220.0f         /* m, it stays that close with its laser */
+#define CROWN_CHASES     220.0f         /* m, a Crown stays that close with its laser */
 static float fighter_hp(int kind);
 static int is_burger(int i) { return hunters[i].ufo && hunters[i].kind == 9 && !hunters[i].raids && !hunters[i].fell && !hunters[i].leaves && hunters[i].chases && !is_dying(hunters[i].ufo); }
 static int is_ally(int i, int k)
@@ -8349,9 +8349,15 @@ static void choose_ward(int i, float seconds)
         much = burgers_for(k) * 1000 + fighter_hp(hunters[k].kind) - apart(place_of(hunters[k].ufo), place_of(hunters[i].ufo)) * 0.1f + (k == now ? MINDS_STAYS : 0);
         if (much > best) { best = much; who = k; }
     }
+    if (who < 0) for (k = 0; k < COUNT(hunters); k++) {         /* the small ones. A boss calls its own */
+        if (!is_ally(i, k) || hunters[k].boss) continue;
+        for (n = have = 0; n < COUNT(hunters); n++) have += n != i && is_burger(n) && hunters[n].ward == hunters[k].ufo;
+        much = have * -1000 + fighter_hp(hunters[k].kind) - apart(place_of(hunters[k].ufo), place_of(hunters[i].ufo)) * 0.1f + (k == now ? MINDS_STAYS : 0);
+        if (much > best) { best = much; who = k; }
+    }
     if (who != now || (who < 0 && hunters[i].ward)) {
         if (who >= 0) mega->log("Burger %p shields %p, a %s", hunters[i].ufo, hunters[who].ufo, enemies[hunters[who].kind].name);
-        else mega->log("Burger %p isn't needed there any more and hunts", hunters[i].ufo);
+        else mega->log("Burger %p has nobody left to shield and rams", hunters[i].ufo);
         hunters[i].firing = 0;
         hunters[i].on = 0;
         hunters[i].time = 0;
@@ -8470,7 +8476,7 @@ static int run_hunter(BYTE *player, int i, float fast, const float *his_speed, f
     BYTE *ufo = hunters[i].ufo;
     float place[3], way[3], away, want, high, low, half;
     int k, walks, job = hunters[i].job, keeps = job == SHOOTS || job == SPINS || job == PULLS || job == BLINKS || job == BEAMS, who = job == GUARDS && !hunters[i].leaves ? guards_who(i) : -1;
-    keeps |= job == GUARDS;
+    keeps |= who >= 0;
     if (who >= 0) hunters[i].on = 0;
     if (hunters[i].steered) memcpy(place, hunters[i].place, 12);
     else memcpy(place, place_of(ufo), 12);
@@ -8499,10 +8505,18 @@ static int run_hunter(BYTE *player, int i, float fast, const float *his_speed, f
     else if (hunters[i].laser) run_laser(player, i, place, seconds);
     else if (hunters[i].age >= 1) {
         if (hunters[i].shoots) run_shooter(player, i, place, away, his_speed, seconds);
-        else if (job == SPINS) run_spin(player, i, place, seconds);
+        else if (job == SPINS && !hunters[i].burst) {           /* a Crown: its laser and its ring, in turns */
+            int was = hunters[i].on;
+            run_laser(player, i, place, seconds);
+            if (was && !hunters[i].on) hunters[i].burst = 1;
+        } else if (job == SPINS) {
+            float was = hunters[i].time;
+            run_spin(player, i, place, seconds);
+            if (was > 0 && hunters[i].time == 0) hunters[i].burst = 0;
+        }
         else if (job == PULLS) run_pull(player, i, place, away, seconds);
         else if (job == BLINKS) run_blinker(player, i, place, away, seconds);
-        else if (job == BEAMS || (job == GUARDS && who < 0)) run_laser(player, i, place, seconds);
+        else if (job == BEAMS) run_laser(player, i, place, seconds);
     }
     if (!hunters[i].chases || hunters[i].age < 1) return 1;
     if (hunters[i].rest > 0) hunters[i].rest -= seconds;
@@ -8550,9 +8564,9 @@ static int run_hunter(BYTE *player, int i, float fast, const float *his_speed, f
         for (k = 0; k < 3; k++) way[k] = to[k] - place[k];
         away = sqrtf(dot(way, way));
         want = fminf(away * 1.5f, wave_speed(waves.number) * 1.5f + away / 3);
-    } else if (job == GUARDS) want = away > GUARD_CHASES + half ? want : away < GUARD_CHASES / 2 + half ? -BOLT_BACKS : 0;       /* closer than the others */
+    } else if (job == SPINS && !hunters[i].burst) want = away > CROWN_CHASES + half ? want : away < CROWN_CHASES / 2 + half ? -BOLT_BACKS : 0;       /* closer than the others */
     else if (keeps && !(job == PULLS && hunters[i].burst)) want = away > KEEPS_FAR + half ? want : away < KEEPS_NEAR + half ? -BOLT_BACKS : 0;
-    if (job == SPINS && hunters[i].time >= SPIN_RESTS) want = 0;       /* it stands still, so the ring shows where the ray goes */
+    if (job == SPINS && hunters[i].burst && hunters[i].time >= SPIN_RESTS) want = 0;       /* it stands still, so the ring shows where the ray goes */
     if (job == CHARGES) want = hunters[i].rest > 0 ? away < 350 + half ? -200 : 0 : want * 1.2f;
     if (job == SLAMS && !hunters[i].leaves) { want = run_slam(player, i, place, way, seconds); away = sqrtf(dot(way, way)); }
     if (rogue.on && want > 0 && job != SLAMS && away < FIELD_REACH + half) want *= gives(BUY_SLOW) / 100.0f;
@@ -8600,8 +8614,8 @@ enum { FIGHTS_CLOSE, FIGHTS_FAR, FIGHTS_RAY, FIGHTS_WORM, FIGHTS_SLAM, FIGHTS_SH
 #define WAR_RAY          1.4f           /* s */
 #define WAR_YOU          -2             /* foe: you */
 static const struct { int kind, style; float hp, hurts, speed; } fighters[] = {        /* tuned by letting all of them fight each other, WARS=4 in the tests */
-    {5, FIGHTS_CLOSE, 90, 55, 420}, {4, FIGHTS_CLOSE, 110, 50, 360}, {1, FIGHTS_FAR, 90, 9, 160}, {0, FIGHTS_RAY, 170, 14, 60}, {7, FIGHTS_RAY, 110, 14, 180},
-    {13, FIGHTS_FAR, 90, 7, 220}, {12, FIGHTS_CLOSE, 160, 55, 260}, {11, FIGHTS_CLOSE, 130, 60, 300}, {8, FIGHTS_CLOSE, 165, 60, 240}, {9, FIGHTS_RAY, 170, 14, 260},
+    {5, FIGHTS_CLOSE, 90, 55, 420}, {4, FIGHTS_CLOSE, 110, 50, 360}, {1, FIGHTS_FAR, 90, 9, 160}, {0, FIGHTS_RAY, 170, 14, 60}, {7, FIGHTS_RAY, 110, 14, 260},
+    {13, FIGHTS_FAR, 90, 7, 220}, {12, FIGHTS_CLOSE, 160, 55, 260}, {11, FIGHTS_CLOSE, 130, 60, 300}, {8, FIGHTS_CLOSE, 165, 60, 240}, {9, FIGHTS_CLOSE, 170, 75, 280},
     {2, FIGHTS_CLOSE, 145, 60, 260}, {3, FIGHTS_FAR, 75, 8, 280}, {15, FIGHTS_FAR, 120, 8, 140}, {10, FIGHTS_SLAM, 260, 100, 300}, {6, FIGHTS_WORM, 300, 110, 330},
     {17, FIGHTS_CLOSE, 330, 80, 220}, {14, FIGHTS_RAY, 210, 15, 120}, {SHIP_KIND, FIGHTS_SHIP, 1300, 0, 60}};
 static int fighter_of(int kind) { int k; for (k = 0; k < COUNT(fighters) - 1 && fighters[k].kind != kind; k++) {} return k; }
@@ -9230,7 +9244,7 @@ static int run_fighter(BYTE *player, int i, const float *his_speed, float second
                     if (has && side < 50 && place[1] > to[1] - SLAM_HIGH / 2 && hunters[i].time > 1.5f) { hunters[i].burst = 1; hunters[i].time = 0; }
                 }
             } else {                        /* it stays at a distance and goes around it */
-                float reach = hunters[i].kind == 9 ? GUARD_CHASES : style == FIGHTS_RAY ? 450 : 400, in = has ? fmaxf(fminf((away - wide - reach) / 100, 1), -1) : 0, round = i & 1 ? 0.6f : -0.6f;
+                float reach = hunters[i].kind == 7 ? CROWN_CHASES : style == FIGHTS_RAY ? 450 : 400, in = has ? fmaxf(fminf((away - wide - reach) / 100, 1), -1) : 0, round = i & 1 ? 0.6f : -0.6f;
                 want[0] = (way[0] * in - way[2] * round) * fighters[f].speed;
                 want[1] = way[1] * in * fighters[f].speed;
                 want[2] = (way[2] * in + way[0] * round) * fighters[f].speed;
@@ -10720,7 +10734,7 @@ static void draw_old_lasers(BYTE *player)
             top[1] += 8 - do_height(top);
             do_shine(top, amber, hunters[i].time / WORM_WARNS);
         }
-        if (hunters[i].job == SPINS) draw_spin(player, i);
+        if (hunters[i].job == SPINS && hunters[i].burst) draw_spin(player, i);
         if (hunters[i].job == PULLS && hunters[i].time > MAGNET_RESTS && !hunters[i].burst) {
             static const float blue[4] = {0.15f, 0.4f, 1, 1};
             float line[4] = {0.3f, 0.6f, 1, 0.8f};
