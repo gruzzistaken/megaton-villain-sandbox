@@ -7515,7 +7515,7 @@ static int job_of(int kind)
     }
     return RAMS;
 }
-static struct { BYTE *ufo, *charge, *ward; int links; float minds; int guard, calls, called; float told, waits, round, struck_at, shell; int kind, job, boss, soft, jumped, slices; float rest; int laser, shoots, burst, chases, on, steered, pulled, dazed; float age, leaves, place[3], speed[3], half, time, end[3], burnt, turn[4], hit_at; int faces, tough, lives, struck, doses, team, foe, fell, tries, launched, raids; float hp, thinks, firing; float poison, out[3]; BYTE *dot; } hunters[24];
+static struct { BYTE *ufo, *charge, *ward; int links; float minds; int guard, calls, called; float told, waits, round, struck_at, shell; int kind, job, boss, soft, jumped, slices; float rest; int laser, shoots, burst, chases, on, steered, pulled, dazed; float age, leaves, place[3], speed[3], half, time, end[3], burnt, turn[4], hit_at; int faces, tough, lives, struck, doses, team, foe, fell, tries, launched, raids; float hp, thinks, firing; float poison, out[3]; BYTE *dot, *petals; } hunters[24];
 static struct { float place[3], speed[3], left; int team; float hurts, blast; } bolts[48];
 static struct { BYTE *was[64]; int count, kind; float left; } spawned = {.kind = -1};
 
@@ -7875,11 +7875,64 @@ static char real_attack(BYTE *part, float seconds)
     for (i = 0; i < COUNT(attack_tables); i++) if (*(BYTE **)part == AT(attack_tables[i])) return real_attacks[i](part, seconds);
     return 0;
 }
+/* A Disintegrator shoots out of the hole under its body, and its petals open for that. The same part of the game moves them as
+ * runs its attack, so it gets to run with a state of ours, and nothing to do in it. */
+#define PETALS_KIND      14             /* in enemies[] */
+#define PETALS_RUN       0x5f2f50
+#define PETALS_TABLE     0xa038b8       /* what it does in each state: 4 functions */
+#define PETALS_STATES    0x28           /* in the part */
+#define PETALS_STATE     0x44
+#define PETALS_CHANGES   0x58
+#define PETALS_HOLE      0x68           /* the ring around the hole */
+#define PETALS_OPEN      0xa0           /* 0 to 1 */
+#define WAR_RESTS        1.6f           /* s between two shots or rays */
+#define PETALS_EARLY     0.8f           /* s before a ray in a war */
+#define SHAKES           0xf2c          /* in the player */
+static char __attribute__((thiscall)) no_state(void *states, int what, int state, void *with, float seconds)
+{
+    (void)states; (void)what; (void)state; (void)with; (void)seconds;
+    return 1;
+}
+static int petals_open(int i)
+{
+    if (hunters[i].leaves) return 0;
+    return hunters[i].on || hunters[i].firing > 0 || (hunters[i].team && hunters[i].foe && hunters[i].time > WAR_RESTS - PETALS_EARLY);
+}
+static void move_petals(int i, BYTE *part, float seconds)
+{
+    static void *table[4];
+    BYTE *player = GLOBAL(BYTE *, PLAYER);
+    void *was = *(void **)(part + PETALS_STATES);
+    int state = *(int *)(part + PETALS_STATE), k;
+    BYTE changes = part[PETALS_CHANGES], shakes[0x18];
+    hunters[i].petals = part;
+    for (k = 1; k < 4; k++) table[k] = ((void **)AT(PETALS_TABLE))[k];
+    table[0] = (void *)no_state;
+    if (player) memcpy(shakes, player + SHAKES, sizeof shakes);
+    *(void **)(part + PETALS_STATES) = table;
+    *(int *)(part + PETALS_STATE) = petals_open(i) ? 4 : 0;
+    part[PETALS_CHANGES] = 0;
+    real_attack(part, seconds);
+    *(void **)(part + PETALS_STATES) = was;
+    *(int *)(part + PETALS_STATE) = state;
+    part[PETALS_CHANGES] = changes;
+    if (player) memcpy(player + SHAKES, shakes, sizeof shakes);        /* the game shakes the picture for as long as they're open */
+}
+/* Where its rays start. */
+static const float *hole_of(int i)
+{
+    BYTE *ring = hunters[i].kind == PETALS_KIND && hunters[i].petals ? *(BYTE **)(hunters[i].petals + PETALS_HOLE) : NULL;
+    return place_of(ring ? ring : hunters[i].ufo);
+}
+
 static char __attribute__((thiscall, force_align_arg_pointer)) my_attack(BYTE *part, float seconds)
 {
     BYTE *ufo = *(BYTE **)(part + ATTACK_OF);
     int i;
-    for (i = 0; ufo && i < COUNT(hunters); i++) if (hunters[i].ufo == ufo && (hunters[i].chases || hunters[i].raids) && !is_dying(ufo)) return *(BYTE **)part == AT(0xa053cc) || hunters[i].chases ? 0 : real_attack(part, seconds);
+    for (i = 0; ufo && i < COUNT(hunters); i++) if (hunters[i].ufo == ufo && (hunters[i].chases || hunters[i].raids) && !is_dying(ufo)) {
+        if (hunters[i].kind == PETALS_KIND) { move_petals(i, part, seconds); return 0; }
+        return *(BYTE **)part == AT(0xa053cc) || hunters[i].chases ? 0 : real_attack(part, seconds);
+    }
     return real_attack(part, seconds);
 }
 
@@ -8232,6 +8285,13 @@ static void face_him(int i, const float *place, const float *at, float seconds)
     int n = find_dots(ufo, dots, COUNT(dots), 0, 0), k, best = -1;
     const float *m = (float *)(ufo + 0x70), *box;
     float way[3], out[3], here[3], turn[4], size, side, step;
+    if (hunters[i].petals) {                /* the hole under it, at the end of its ray */
+        const float *to = hunters[i].on || hunters[i].firing > 0 ? hunters[i].end : at;
+        for (k = 0; k < 3; k++) { way[k] = to[k] - place[k]; out[k] = -m[4 + k]; here[k] = -(k == 1); }
+        if (!make_unit(way)) return;
+        size = 50;
+        turn_between(here, way, turn);
+    } else {
     for (k = 0; k < n; k++) {
         if (*(float *)(dots[k] + DOT_LEFT) <= 0) continue;
         if (dots[k] == hunters[i].dot) { best = k; break; }
@@ -8248,6 +8308,7 @@ static void face_him(int i, const float *place, const float *at, float seconds)
     turn_between(here, way, turn);
     if (hunters[i].dot != dots[best]) mega->log("enemy %p shows him its red dot, %d of %d, %.1f m from its middle, at %.2f %.2f %.2f", ufo, best + 1, n, size, here[0], here[1], here[2]);
     hunters[i].dot = dots[best];
+    }
     if (!hunters[i].faces) { memset(hunters[i].turn, 0, 16); hunters[i].turn[3] = 1; hunters[i].faces = 1; }
     side = 0;
     for (k = 0; k < 4; k++) side += turn[k] * hunters[i].turn[k];
@@ -8700,7 +8761,7 @@ static int run_hunter(BYTE *player, int i, float fast, const float *his_speed, f
         }
         else if (job == PULLS) run_pull(player, i, place, away, seconds);
         else if (job == BLINKS) run_blinker(player, i, place, away, seconds);
-        else if (job == BEAMS) run_laser(player, i, place, seconds);
+        else if (job == BEAMS) run_laser(player, i, hole_of(i), seconds);
     }
     if (!hunters[i].chases || hunters[i].age < 1) return 1;
     if (hunters[i].rest > 0) hunters[i].rest -= seconds;
@@ -8794,7 +8855,6 @@ enum { FIGHTS_CLOSE, FIGHTS_FAR, FIGHTS_RAY, FIGHTS_WORM, FIGHTS_SLAM, FIGHTS_SH
 #define WAR_ROOM         350.0f         /* m from the middle. Farther out they turn back */
 #define WAR_ENDS         6.0f           /* s that the winners stay */
 #define WAR_REACH        700.0f
-#define WAR_RESTS        1.6f           /* s between two shots or rays */
 #define WAR_RAY          1.4f           /* s */
 #define WAR_YOU          -2             /* foe: you */
 static const struct { int kind, style; float hp, hurts, speed; } fighters[] = {        /* tuned by letting all of them fight each other, WARS=4 in the tests */
@@ -10874,8 +10934,8 @@ static void draw_war(BYTE *player)
         }
         do_shine(place_of(hunters[i].ufo), glows[hunters[i].team - 1], 0.08f);        /* it's as big on the screen from far away */
         if (!(hunters[i].firing > 0) || hunters[i].leaves) continue;
-        draw_ray(player, place_of(hunters[i].ufo), hunters[i].end, 3.5f, color);
-        draw_ray(player, place_of(hunters[i].ufo), hunters[i].end, 0.6f, hot);
+        draw_ray(player, hole_of(i), hunters[i].end, 3.5f, color);
+        draw_ray(player, hole_of(i), hunters[i].end, 0.6f, hot);
         do_shine(hunters[i].end, glows[hunters[i].team - 1], 0.1f);
     }
 }
@@ -10895,7 +10955,7 @@ static void draw_old_lasers(BYTE *player)
         float red[4] = {1, 0.12f, 0.06f, 1}, hot[4] = {1, 0.8f, 0.7f, 1}, from[3], end[3];
         int fires = hunters[i].time >= LASER_AIMS;
         if (!hunters[i].ufo || !hunters[i].on) continue;
-        memcpy(from, place_of(hunters[i].ufo), 12);
+        memcpy(from, hole_of(i), 12);
         for (k = 0; k < 3; k++) end[k] = from[k] + (hunters[i].end[k] - from[k]) * (fires ? 3 : 1);
         if (!fires) red[3] = 0.5f;
         draw_ray(player, from, end, fires ? 1.6f : 0.15f, red);
