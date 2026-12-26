@@ -695,6 +695,15 @@ static void say(const char *format, ...)
     va_end(args);
     message_until = GetTickCount() + 4000;
 }
+/* What hit him isn't shown, he sees that himself. Only the log and the tests know. */
+static char last_hit[160];
+static void keep_quiet(const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    vsnprintf(last_hit, sizeof last_hit, format, args);
+    va_end(args);
+}
 
 static int in_free_mode(void)
 {
@@ -7519,7 +7528,7 @@ static void knock(BYTE *player, const float *from, float strength, float points,
     for (k = 0; k < 3; k++) way[k] *= strength;
     do_set_speed(player, way);
     if (lost) *hold = charge = 0;
-    if (!hurt(points)) say("%s%s", what, lost ? " You lost your megaton charge" : "");
+    if (!hurt(points)) keep_quiet("%s%s", what, lost ? " You lost your megaton charge" : "");
     mega->log("%s%s Health %.0f", what, lost ? " The charge is gone." : "", health.left);
 }
 
@@ -7560,7 +7569,7 @@ static void run_laser(BYTE *player, int i, const float *from, float seconds)
         float *hold = charge_of(player);
         int lost = *hold > 0.3f;
         if (lost) *hold = charge = 0;
-        say("A laser is burning you!%s", lost ? " You lost your megaton charge" : "");
+        keep_quiet("A laser is burning you!%s", lost ? " You lost your megaton charge" : "");
         mega->log("a laser is on him, health %.0f", health.left);
     }
     hunters[i].burnt += seconds;
@@ -7631,7 +7640,7 @@ static void run_bolts(const float *was, const float *at, float seconds)
         }
         if (health.beaten > 0 || off_line(he, before, after) > BOLT_WIDE) continue;
         bolts[b].left = 0;
-        if (!hurt(BOLT_HURTS)) say("You were shot!");
+        if (!hurt(BOLT_HURTS)) keep_quiet("You were shot!");
         mega->log("a shot hit him, health %.0f", health.left);
     }
 }
@@ -8092,7 +8101,7 @@ static void run_spin(BYTE *player, int i, const float *from, float seconds)
     if (he < 0) he += 6.2831853f;
     if (he < 3.1415927f) he += 6.2831853f;
     if (he < spin_angle(was) || he >= spin_angle(hunters[i].time) || sqrtf(off) > SPIN_WIDE || a * a + b * b > SPIN_REACH * SPIN_REACH) return;
-    if (!hurt(SPIN_HURTS)) say("The %s's ray hit you! Go over or under it", enemies[hunters[i].kind].name);
+    if (!hurt(SPIN_HURTS)) keep_quiet("The %s's ray hit you! Go over or under it", enemies[hunters[i].kind].name);
     mega->log("a turning ray hit him, health %.0f", health.left);
 }
 
@@ -8112,7 +8121,7 @@ static void run_pull(BYTE *player, int i, const float *from, float away, float s
     if (!make_unit(way)) return;
     for (k = 0; k < 3; k++) way[k] *= strength;
     do_set_speed(player, way);
-    say("The %s pulls you in!", enemies[hunters[i].kind].name);
+    keep_quiet("The %s pulls you in!", enemies[hunters[i].kind].name);
     mega->log("enemy %p pulls him in from %.0f m", hunters[i].ufo, away);
 }
 
@@ -8847,7 +8856,7 @@ static void shell_bursts(int b, const float *at)
     if (do_height(ball) < 40 && bolts[b].team != BOSS_TEAM) break_city(ball);
     if (bolts[b].team == RAID_TEAM) return;
     for (i = 0; i < COUNT(hunters); i++) if (can_fight(i) && hunters[i].team != bolts[b].team && from_box(i, ball) < SHELL_BLAST) wound(i, bolts[b].hurts * (hunters[i].kind == SHIP_KIND ? 2 : 1), bolts[b].team);
-    if (!unseen && !(health.beaten > 0) && apart(at, ball) < SHELL_BLAST && !hurt(bolts[b].team == BOSS_TEAM ? BOSS_SHELL : 25)) say("A cannon hit you!");
+    if (!unseen && !(health.beaten > 0) && apart(at, ball) < SHELL_BLAST && !hurt(bolts[b].team == BOSS_TEAM ? BOSS_SHELL : 25)) keep_quiet("A cannon hit you!");
 }
 static void war_bolt(int b, const float *was, const float *at, float seconds)
 {
@@ -8869,7 +8878,7 @@ static void war_bolt(int b, const float *was, const float *at, float seconds)
     if (bolts[b].blast > 0) { shell_bursts(b, at); return; }
     (void)was;
     bolts[b].left = 0;
-    if (!hurt(BOLT_HURTS)) say("You were shot!");
+    if (!hurt(BOLT_HURTS)) keep_quiet("You were shot!");
 }
 static void fire_bolt(int i, const float *from, const float *to, float turn)
 {
@@ -8968,7 +8977,7 @@ static void run_ship(BYTE *player, int i, float seconds)
                 if (apart(end, to) > wide + 8) continue;
                 if (ships[i].gun[g].slices && laser_cuts(foe, side + 1, from, to)) ships[i].gun[g].slices = 0;      /* one for each ray */
                 else if (foe >= 0) wound(foe, SHIP_BURNS * (hunters[foe].kind == SHIP_KIND ? 3 : 1) * seconds, side + 1);
-                else if (!hurt(8 * seconds) && hunters[i].boss) say("The Mothership's laser hits you! Fly fast");
+                else if (!hurt(8 * seconds) && hunters[i].boss) keep_quiet("The Mothership's laser hits you! Fly fast");
             } else if (*time > SHIP_RESTS) {
                 ships[i].gun[g].firing = SHIP_LASTS;
                 ships[i].gun[g].slices = rand() % 100 < SHIP_CUTS;
