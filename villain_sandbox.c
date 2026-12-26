@@ -10944,6 +10944,15 @@ static void write_line(unsigned *out, const char *text, int top, int high)
     FillRect(to, &all, GetStockObject(BLACK_BRUSH));
     font = CreateFontA(-high, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Arial");
     was = SelectObject(to, font);
+    {                                       /* too long for the picture: smaller letters */
+        struct tagSIZE size;
+        if (GetTextExtentPoint32A(to, text, (int)strlen(text), &size) && size.cx > PANEL_W - 8) {
+            SelectObject(to, was);
+            DeleteObject(font);
+            font = CreateFontA(-(int)(high * (PANEL_W - 8.0f) / size.cx), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Arial");
+            was = SelectObject(to, font);
+        }
+    }
     TextOutA(to, PANEL_W - 12, 3, text, strlen(text));
     GdiFlush();
     DeleteObject(SelectObject(to, was));
@@ -11103,6 +11112,17 @@ static void show_middle(int on)
     else { paint_banner(); mega->show_picture(MIDDLE, shop_pixels, BANNER_W, BANNER_H, SHOP_SIZE * BANNER_H / SHOP_H); }
 }
 
+/* "Red: 3 Shooters, 2 Burgers" */
+static void team_text(int side, char *text, size_t size)
+{
+    int i, all = war.alive[side] + war.to_come[side] + war.to_launch[side], burgers = 0;
+    if (war_kinds[war_team[side]] != 9) for (burgers = war.helpers[side], i = 0; i < COUNT(hunters); i++) burgers += hunters[i].ufo && hunters[i].team == side + 1 && hunters[i].kind == 9 && !hunters[i].leaves && !is_dying(hunters[i].ufo) && !hunters[i].fell;
+    if (burgers > all) burgers = all;
+    all -= burgers;
+    i = snprintf(text, size, "%s: %d %s%s", side ? "Blue" : "Red", all, enemies[war_kinds[war_team[side]]].name, all == 1 ? "" : "s");
+    if (burgers) snprintf(text + i, size - i, ", %d Burger%s", burgers, burgers == 1 ? "" : "s");
+}
+
 static const char *ship_line(int side)
 {
     static char text[2][32];
@@ -11136,8 +11156,8 @@ static void show_hud(int on)
         snprintf(left_text, sizeof left_text, waves.shop ? "done" : enemies_left() == 1 ? "1 enemy left" : "%d enemies left", enemies_left());
         if (bosses) snprintf(left_text, sizeof left_text, "%s: %d hit%s left", bosses > 1 ? "Bosses" : "Boss", lives, lives == 1 ? "" : "s");
         if (fights) {
-            snprintf(wave_text, sizeof wave_text, "Red: %d %s%s", war.alive[0] + war.to_come[0] + war.to_launch[0], enemies[war_kinds[war_team[0]]].name, war.alive[0] + war.to_come[0] + war.to_launch[0] == 1 ? "" : "s");
-            snprintf(left_text, sizeof left_text, "Blue: %d %s%s", war.alive[1] + war.to_come[1] + war.to_launch[1], enemies[war_kinds[war_team[1]]].name, war.alive[1] + war.to_come[1] + war.to_launch[1] == 1 ? "" : "s");
+            team_text(0, wave_text, sizeof wave_text);
+            team_text(1, left_text, sizeof left_text);
         }
         snprintf(points_text, sizeof points_text, "%d points", score.points);
         snprintf(now, sizeof now, "%d|%d|%s|%s|%s|%s|%s|%s", rogue.on, fights, ship_line(0), ship_line(1), wave_text, left_text, points_text, news);
