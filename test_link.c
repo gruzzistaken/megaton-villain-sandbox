@@ -131,6 +131,36 @@ static void test_tree(BYTE *object, int deep, int *count)
     for (child = *(BYTE **)(object + FIRST_CHILD); child && deep < 6 && many++ < 60; child = *(BYTE **)(child + NEXT_CHILD)) test_tree(child, deep + 1, count);
 }
 
+static void log_parts(BYTE *object, int deep)      /* its models: the look of each part, and the colours of its corners */
+{
+    BYTE *child, *model = *(BYTE **)(object + 0x110);
+    int many = 0;
+    unsigned i, k, parts;
+    if (!IsBadReadPtr(model, 0x2a0) && *(unsigned *)(model + 0x20)) {
+        BYTE *list = *(BYTE **)(model + 0x294);
+        const DWORD *color = *(DWORD **)(model + 0x40), *index = *(DWORD **)(model + 0x7c);
+        unsigned colors = *(unsigned *)(model + 0x44), corners = *(unsigned *)(model + 0x80);
+        parts = *(unsigned *)(model + 0x298);
+        mega->log("model %p of %p, %u points, %u corners, %u parts, %u colours", model, object, *(unsigned *)(model + 0x20), corners, parts, colors);
+        for (i = 0; list && i < parts && i < 20; i++) {
+            const DWORD *p = (DWORD *)(list + i * 20);
+            DWORD seen[6] = {0};
+            unsigned n[6] = {0}, kinds = 0;
+            log_look("  part", (BYTE *)p[0]);
+            for (k = p[1]; k < p[1] + p[3] && k < corners; k++) {
+                unsigned c, q;
+                if (index[k] >= colors) continue;
+                c = color[index[k]];
+                for (q = 0; q < kinds && seen[q] != c; q++) {}
+                if (q == kinds) { if (kinds == 6) continue; seen[kinds++] = c; }
+                n[q]++;
+            }
+            mega->log("  numbers %u %u %u %u, colours %08lx x%u %08lx x%u %08lx x%u %08lx x%u", (unsigned)p[1], (unsigned)p[2], (unsigned)p[3], (unsigned)p[4], seen[0], n[0], seen[1], n[1], seen[2], n[2], seen[3], n[3]);
+        }
+    }
+    for (child = *(BYTE **)(object + FIRST_CHILD); child && deep < 6 && many++ < 60; child = *(BYTE **)(child + NEXT_CHILD)) log_parts(child, deep + 1);
+}
+
 static int test_done(void)              /* what "until" waits for */
 {
     if (!strcmp(link.until, "shop")) return waves.shop;
@@ -354,6 +384,9 @@ static void test_do(BYTE *player, float seconds)
         else if (!strcmp(word, "shatter")) { unsigned f[8]; float b[4] = {n[0], n[1], n[2], 45}; mega->log("test: %u buildings within 45 m, ground %.0f m below", do_buildings(b, f, 8), do_height(b)); quiet++; ((void (__cdecl *)(const float *, int))AT(SHATTER))(n, 1); quiet--; test_ball_wide = -1; }       /* only cutting the building there, */
         else if (!strcmp(word, "crater")) { quiet++; land_hard(player, closest_enemy(player), n, 94, 140); quiet--; test_ball_wide = -1; }       /* only the crater */
         else if (!strcmp(word, "burgers")) war_burgers = (int)n[0];
+        else if (!strcmp(word, "parts")) { int i; for (i = 0; i < COUNT(hunters); i++) if (hunters[i].ufo && hunters[i].kind == (int)n[0]) { log_parts(hunters[i].ufo, 0); break; } }      /* the models of an enemy, and their looks */
+        else if (!strcmp(word, "send")) send_fighters(player, (int)n[0], (int)n[1], (int)n[2]);
+        else if (!strcmp(word, "random")) random_war(player);
         else if (!strcmp(word, "unseen")) unseen = (int)n[0];
         else if (!strcmp(word, "calm")) link.calm = n[0];           /* they hold their fire */
         else if (!strcmp(word, "beside")) link.beside = n[0];      /* aims so many degrees next to it, to the right */

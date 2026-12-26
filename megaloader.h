@@ -5,13 +5,13 @@
  * Return 1 if the mod started, 0 if it can't run. */
 #ifndef MEGALOADER_H
 #define MEGALOADER_H
-#define MEGA_API_VERSION 5
+#define MEGA_API_VERSION 6
 
 enum { VR_UP = 1, VR_DOWN = 2, VR_LEFT = 4, VR_RIGHT = 8,      /* either stick */
        VR_TRIGGER = 16, VR_UPPER = 32, VR_LOWER = 64,         /* upper is B or Y, lower is A or X */
        VR_BOTH_STICKS = 128, VR_OTHER = 256 };                /* both sticks pressed in at once */
 
-enum { TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT, MIDDLE };
+enum { TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT, MIDDLE, RIGHT_SIDE };       /* the last one is halfway up, since version 6 */
 
 typedef struct MegaApi {
     int version;

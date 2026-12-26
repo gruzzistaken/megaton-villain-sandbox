@@ -23,6 +23,7 @@ To uninstall, delete `dinput8.dll` and the `Mods` folder. No game file is change
 | --- | --- |
 | Keypad 0 | Open or close the menu |
 | Arrow keys | In the menu: up and down pick a row, left and right change it |
+| Keypad 6 | Open or close the war menu. Enter spawns or starts what you picked |
 | Keypad . | Open the picker: cities, planets, moons and galaxies. Type a name, then press Enter |
 | Keypad 7 / 9 | Previous or next enemy |
 | Keypad 8 / 5 | Spawn 1 or 5 of that enemy |
@@ -30,7 +31,7 @@ To uninstall, delete `dinput8.dll` and the `Mods` folder. No game file is change
 | Keypad 3 | Slow motion: x0.3, x0.1, nearly stopped, normal. You still move at normal speed |
 | K | Remove all enemies |
 
-The menu sets the megaton's charge speed, the cooldown of each power, how many simple blasts, megatons or heat rays you fire at once and how wide they spread, the enemy, and the enemy war. It also turns cutting planets and enemies in half, the landing shockwave, villain goals and the daily goal on or off. Its last row shows your statistics.
+The menu sets the megaton's charge speed, the cooldown of each power, how many simple blasts, megatons or heat rays you fire at once and how wide they spread, and the enemy. It also turns cutting planets and enemies in half, the landing shockwave, villain goals and the daily goal on or off. Its last row shows your statistics.
 
 ## Blow up a planet
 
@@ -66,7 +67,15 @@ What some of the enemies do:
 
 ## Enemy war
 
-Let two teams of enemies fight each other in Free Mode. In the menu, pick an enemy for the red and the blue team and how many each gets, then turn "War" on. You're invisible to them until you turn that off, and then both teams come for you too. The Spider can't take part.
+Let two teams of enemies fight each other in Free Mode. Press Keypad 6 for the war menu at the right side of the screen. It has three ways to start one:
+
+- **Spawn:** pick an enemy, its team and how many, and send them in. Do that as often as you like, also during a war.
+- **Start this war:** pick one kind of enemy for each team and how many each gets.
+- **Start a random war:** both teams get as many enemies as you set, but of 2 or 3 random kinds. Sometimes both get a Mothership too.
+
+You're invisible to them until you turn that off, and then both teams come for you too. The Spider can't take part.
+
+Teams can also have help:
 
 - **Mothership:** a team can get one as its boss, and it launches as many allies as you pick. Some shots of its lasers cut an enemy in half.
 - **Burgers:** up to 3 come along with each team and shield its strongest fighters.

@@ -174,11 +174,11 @@ static const struct { const char *name, *parts; } enemies[] = {
 static int enemy;
 
 /* Keys, as DirectInput numbers */
-enum { PAD0 = 0x52, PAD_DOT = 0x53, PAD7 = 0x47, PAD8 = 0x48, PAD9 = 0x49, PAD5 = 0x4C, PAD1 = 0x4F, PAD3 = 0x51, KEY_K = 0x25,
+enum { PAD0 = 0x52, PAD_DOT = 0x53, PAD7 = 0x47, PAD8 = 0x48, PAD9 = 0x49, PAD5 = 0x4C, PAD1 = 0x4F, PAD3 = 0x51, PAD6 = 0x4D, KEY_K = 0x25,
        UP = 0xC8, DOWN = 0xD0, LEFT = 0xCB, RIGHT = 0xCD, ENTER = 0x1C, PAD_ENTER = 0x9C, BACKSPACE = 0x0E };
-static const BYTE own_keys[] = {PAD0, PAD_DOT, PAD7, PAD8, PAD9, PAD5, KEY_K, PAD1, PAD3};
+static const BYTE own_keys[] = {PAD0, PAD_DOT, PAD7, PAD8, PAD9, PAD5, KEY_K, PAD1, PAD3, PAD6};
 static const BYTE menu_keys[] = {UP, DOWN, LEFT, RIGHT};     /* the mod's only while its menu is open */
-enum { ROW_SPEED, ROW_RELOADS, ROW_SHOTS = ROW_RELOADS + COUNT(powers), ROW_SPREAD, ROW_CUT, ROW_SLICE, ROW_ENEMY, ROW_TWEAKED, ROW_RED, ROW_BLUE, ROW_SIZE, ROW_BURGERS, ROW_SHIPS, ROW_LAUNCHES, ROW_WAR, ROW_UNSEEN, ROW_LANDING, ROW_GOALS, ROW_DAILY, ROW_STATS, ROWS };
+enum { ROW_SPEED, ROW_RELOADS, ROW_SHOTS = ROW_RELOADS + COUNT(powers), ROW_SPREAD, ROW_CUT, ROW_SLICE, ROW_ENEMY, ROW_TWEAKED, ROW_WAR, ROW_UNSEEN, ROW_LANDING, ROW_GOALS, ROW_DAILY, ROW_STATS, ROWS };
 /* The simple blast, megaton and heat vision: how many at once, and the degrees between two of them. */
 static const int shot_counts[] = {1, 2, 3, 4, 5, 7, 9};
 static const float spreads[] = {1, 2, 3, 5, 10, 15, 20, 30};
@@ -202,7 +202,7 @@ static int war_burgers;               /* so many of them help each team, in war_
 static int war_ships, war_launches = 2;                     /* in war_sizes */
 static int landing = 1, goals, dailies = 1;   /* the shockwave when you hit the ground fast, villain goals, and the goal of the day */
 static int unseen, seen_before;         /* no enemy fires at you or fights you */
-static struct { int on, to_come[2], alive[2], next, begun, ships, to_launch[2], launches, helpers[2]; float launch_wait[2]; float middle[3], ahead[3], wait, over, time; } war;       /* next: the team of the one that's being made */
+static struct { int on, to_come[2], alive[2], next, begun, ships, to_launch[2], launches, open, met, crowd, used[2], small[2]; BYTE line[2][240]; float launch_wait[2]; float middle[3], ahead[3], wait, over, time; } war;       /* next: the team of the one that's being made */
 static const char *const teams[] = {"Red", "Blue"};
 
 /* ----------------------------------------------------------------- cities */
@@ -8840,7 +8840,9 @@ static int run_hunter(BYTE *player, int i, float fast, const float *his_speed, f
 /* ---- a war between two teams of enemies. Each goes for the closest one of the other team, or for you when you aren't invisible. */
 enum { FIGHTS_CLOSE, FIGHTS_FAR, FIGHTS_RAY, FIGHTS_WORM, FIGHTS_SLAM, FIGHTS_SHIP };
 #define WAR_AT_ONCE      6              /* of each team, the others come when there's room */
-#define WAR_CROWD        (WAR_AT_ONCE + war_helpers[war_burgers])
+#define WAR_MIXED        8              /* the same in a random war, */
+#define WAR_OPEN         9              /* and when he sends them himself */
+#define WAR_FAR          1500.0f        /* m. When he sends some this far from the others, they all come here */
 #define WAR_GATHERS      9.0f           /* s at most, until both are lined up and it begins */
 #define WAR_APART        440.0f         /* m between the teams at the start */
 #define WAR_AHEAD        420.0f         /* m in front of you */
@@ -8966,26 +8968,101 @@ static void arm_ship(int i)
     mega->log("the Mothership's hull reaches %.0f m, its bottom is %.0f m below the middle", far_out, ships[i].out[SHIP_POINTS - 1]);
 }
 
-static void start_war(BYTE *player)
+/* Who still has to come waits in a line, one for each team. */
+static int line_up(int side, int kind, int many)
 {
-    const float *at = (float *)(player + 0x194), *look = (float *)(player + LOOKS_AT);
+    if (war.to_come[side] + many > COUNT(war.line[side])) return 0;
+    memmove(war.line[side], war.line[side] + war.used[side], war.to_come[side]);
+    war.used[side] = 0;
+    memset(war.line[side] + war.to_come[side], kind, many);
+    war.to_come[side] += many;
+    return 1;
+}
+static void place_war(const BYTE *player)
+{
+    const float *at = (const float *)(player + 0x194), *look = (const float *)(player + LOOKS_AT);
+    int k;
+    war.ahead[0] = look[0];
+    war.ahead[1] = 0;
+    war.ahead[2] = look[2];
+    if (!make_unit(war.ahead)) { war.ahead[0] = 1; war.ahead[1] = war.ahead[2] = 0; }
+    for (k = 0; k < 3; k++) war.middle[k] = at[k] + war.ahead[k] * WAR_AHEAD;
+}
+static void new_war(BYTE *player, int crowd)
+{
     int k;
     for (k = 0; k < COUNT(hunters); k++) if (hunters[k].ufo && hunters[k].team && !hunters[k].leaves) { hunters[k].leaves = 0.001f; hunters[k].firing = 0; }     /* of the war before */
     if (seen_before) unseen = seen_before = 0;
     memset(&war, 0, sizeof war);
-    war.ahead[0] = look[0];
-    war.ahead[2] = look[2];
-    if (!make_unit(war.ahead)) { war.ahead[0] = 1; war.ahead[1] = war.ahead[2] = 0; }
-    for (k = 0; k < 3; k++) war.middle[k] = at[k] + war.ahead[k] * WAR_AHEAD;
+    place_war(player);
     war.on = 1;
-    war.to_come[0] = war.to_come[1] = war_sizes[war_size];
-    war.ships = ship_teams[war_ships];
-    for (k = 0; k < 2; k++) if (war.ships >> k & 1) war.to_launch[k] = war_sizes[war_launches];
-    for (k = 0; k < 2; k++) war.to_come[k] += war.helpers[k] = war_helpers[war_burgers];
+    war.crowd = crowd;
+    for (k = 0; k < 2; k++) war.small[k] = war_kinds[war_team[k]];
     seen_before = !unseen;
     unseen = 1;
-    mega->log("a war starts, %d x %s against %d x %s", war_sizes[war_size], enemies[war_kinds[war_team[0]]].name, war_sizes[war_size], enemies[war_kinds[war_team[1]]].name);
+}
+static void bring_ships(int ships)
+{
+    int k;
+    war.ships |= ships;
+    for (k = 0; k < 2; k++) if (ships >> k & 1) war.to_launch[k] = war_sizes[war_launches];
+}
+static void start_war(BYTE *player)
+{
+    int k;
+    new_war(player, WAR_AT_ONCE + war_helpers[war_burgers]);
+    for (k = 0; k < 2; k++) {
+        line_up(k, war.small[k], 1);
+        line_up(k, 9, war_helpers[war_burgers]);        /* its Burgers come after the first one */
+        line_up(k, war.small[k], war_sizes[war_size] - 1);
+    }
+    bring_ships(ship_teams[war_ships]);
+    mega->log("a war starts, %d x %s against %d x %s", war_sizes[war_size], enemies[war.small[0]].name, war_sizes[war_size], enemies[war.small[1]].name);
     show_banner("WAR", "You're invisible to them. Turn that off in the menu to join the fight", 4000);
+}
+/* As many on each side as the menu says, but of kinds nobody picked: 2 or 3 for each team. Now and then both get a Mothership. */
+static void random_war(BYTE *player)
+{
+    int side, k, n, kinds[3], many;
+    new_war(player, WAR_MIXED);
+    for (side = 0; side < 2; side++) {
+        many = 2 + rand() % 2;
+        for (k = 0; k < many; k++) {
+            kinds[k] = war_kinds[rand() % COUNT(war_kinds)];
+            for (n = 0; n < k; n++) if (kinds[n] == kinds[k]) { k--; break; }
+        }
+        for (k = 0; k < war_sizes[war_size]; k++) line_up(side, kinds[k < many ? k : rand() % many], 1);
+        war.small[side] = kinds[rand() % many];
+    }
+    if (rand() % 3 == 0) bring_ships(3);
+    mega->log("a random war starts, %d on each side%s", war_sizes[war_size], war.ships ? ", with Motherships" : "");
+    show_banner("RANDOM WAR", "You're invisible to them. Turn that off in the menu to join the fight", 4000);
+}
+static int ship_of(int team);
+/* He picks one and its team. Without a war going on this starts one that doesn't end when a team is beaten, so he can send more. */
+static void send_fighters(BYTE *player, int side, int kind, int many)
+{
+    if (!war.on) { new_war(player, WAR_OPEN); war.open = war.begun = 1; }
+    else if (war.open && apart(war.middle, (float *)(player + 0x194)) > WAR_FAR) place_war(player);
+    if (kind == SHIP_KIND) {
+        if (ship_of(side + 1) >= 0 || war.ships >> side & 1 || (war.next == side + 1 && (next_kind == SHIP_KIND || spawned.kind == SHIP_KIND))) { say("%s already has a Mothership", teams[side]); return; }
+        many = 1;
+        war.small[side] = war_kinds[war_team[side]];
+        bring_ships(1 << side);
+    } else if (!line_up(side, kind, many)) { say("%s has too many waiting already", teams[side]); return; }
+    say("%d %s%s for the %s team", many, enemies[kind].name, many == 1 ? "" : "s", side ? "blue" : "red");
+    mega->log("he sends %d x %s to %s", many, enemies[kind].name, teams[side]);
+}
+/* How many of each kind a team has here and in its line. Gives how many kinds. */
+static int count_kinds(int side, int *many)
+{
+    int i, kinds = 0;
+    memset(many, 0, COUNT(enemies) * sizeof *many);
+    for (i = 0; i < COUNT(hunters); i++) if (hunters[i].ufo && hunters[i].team == side + 1 && hunters[i].kind != SHIP_KIND && !hunters[i].leaves && !hunters[i].fell && !is_dying(hunters[i].ufo)) many[hunters[i].kind]++;
+    for (i = 0; i < war.to_come[side]; i++) many[war.line[side][war.used[side] + i]]++;
+    if (war.next == side + 1 && spawned.kind >= 0 && spawned.kind < COUNT(enemies) && spawned.kind != SHIP_KIND) many[spawned.kind]++;
+    for (i = 0; i < COUNT(enemies); i++) kinds += many[i] > 0;
+    return kinds;
 }
 /* They fly off, and what still has to come doesn't. */
 static void stop_war(const char *why)
@@ -8993,7 +9070,7 @@ static void stop_war(const char *why)
     int i;
     if (!war.on) return;
     war.on = war.next = 0;
-    war.to_come[0] = war.to_come[1] = war.to_launch[0] = war.to_launch[1] = war.ships = war.helpers[0] = war.helpers[1] = 0;
+    war.to_come[0] = war.to_come[1] = war.to_launch[0] = war.to_launch[1] = war.ships = war.open = 0;
     if (seen_before) unseen = seen_before = 0;
     for (i = 0; i < COUNT(hunters); i++) if (hunters[i].ufo && hunters[i].team && !hunters[i].leaves) { hunters[i].leaves = 0.001f; hunters[i].firing = 0; }
     mega->log("the war ends: %s", why);
@@ -9544,6 +9621,7 @@ static int run_fighter(BYTE *player, int i, const float *his_speed, float second
 /* Who is left, who comes next, and who won. */
 static void run_war(List *list, float seconds)
 {
+    char big[32], small[96];
     int i, side, left[2], has_ship[2], room[2];
     if (rogue.on || (!war.on && !(war.over > 0))) return;
     if (war.over > 0) { if ((war.over -= seconds) <= 0) { war.on = 1; stop_war("the winners had their moment"); } return; }
@@ -9554,24 +9632,27 @@ static void run_war(List *list, float seconds)
         if (!has_ship[i] && !(war.ships >> i & 1) && war.next != i + 1 && war.to_launch[i]) { mega->log("%s's Mothership is gone, %d stay on board", teams[i], war.to_launch[i]); war.to_launch[i] = 0; }
         left[i] = war.alive[i] + war.to_come[i] + (war.next == i + 1) + has_ship[i] + (war.ships >> i & 1);
         war.launch_wait[i] -= seconds;
-        room[i] = war.alive[i] < WAR_CROWD + (ship_of(2 - i) < 0 ? 2 : 0);
+        room[i] = war.alive[i] < war.crowd + (ship_of(2 - i) < 0 ? 2 : 0);
     }
-    if (!left[0] || !left[1]) {
-        char big[32], small[96];
+    if (left[0] && left[1]) war.met = 1;
+    else if (war.met || !war.open) {
+        int many[COUNT(enemies)], kinds, n = 0;
         side = left[0] ? 0 : 1;
         if (!left[0] && !left[1]) { strcpy(big, "NOBODY WINS"); strcpy(small, "They beat each other"); }
         else {
+            for (kinds = count_kinds(side, many), i = 0; i < COUNT(enemies); i++) if (many[i]) n = i;
+            i = war.alive[side] + war.to_come[side];
             snprintf(big, sizeof big, "%s TEAM WINS", side ? "BLUE" : "RED");
-            snprintf(small, sizeof small, "%d %s%s%s left", war.alive[side] + war.to_come[side], war_burgers ? "fighter" : enemies[war_kinds[war_team[side]]].name, war.alive[side] + war.to_come[side] == 1 ? "" : "s", has_ship[side] ? " and the Mothership" : "");
+            snprintf(small, sizeof small, "%d %s%s%s left", i, kinds == 1 ? enemies[n].name : "fighter", i == 1 ? "" : "s", has_ship[side] ? " and the Mothership" : "");
         }
         show_banner(big, small, 5000);
         mega->log("%s, %s", big, small);
-        war.on = 0;
-        war.over = WAR_ENDS;
-        return;
+        war.met = 0;
+        if (!war.open) { war.on = 0; war.over = WAR_ENDS; return; }
     }
+    if (!left[0] && !left[1]) { stop_war("nobody is left"); return; }
     if (!war.begun) {
-        int all = smaller(war_sizes[war_size], WAR_AT_ONCE) + war_helpers[war_burgers];
+        const int all = smaller(war.crowd, smaller(war.alive[0] + war.to_come[0], war.alive[1] + war.to_come[1]));
         war.time += seconds;
         if ((war.alive[0] >= all && war.alive[1] >= all && !war.ships && !war.next && war.time > 3) || (war.time > WAR_GATHERS && war.alive[0] && war.alive[1])) { war.begun = 1; mega->log("both teams are there, the fight begins"); }
     }
@@ -9591,18 +9672,17 @@ static void run_war(List *list, float seconds)
         war.to_launch[side]--;
         war.launches = 1;
         war.next = side + 1;
-        next_kind = war_kinds[war_team[side]];
+        next_kind = war.small[side];
         want_spawn = 1;
         return;
     }
     side = war.alive[0] > war.alive[1] || !war.to_come[0];
-    if (!war.to_come[side] || war.alive[side] >= WAR_CROWD) side = !side;
-    if (!war.to_come[side] || war.alive[side] >= WAR_CROWD) return;
+    if (!war.to_come[side] || war.alive[side] >= war.crowd) side = !side;
+    if (!war.to_come[side] || war.alive[side] >= war.crowd) return;
     war.wait = 0.2f;
     war.to_come[side]--;
     war.next = side + 1;
-    next_kind = war_kinds[war_team[side]];
-    if (war.helpers[side] && war.alive[side]) { war.helpers[side]--; next_kind = 9; }        /* its Burgers come after the first one */
+    next_kind = war.line[side][war.used[side]++];
     want_spawn = 1;
 }
 
@@ -11469,7 +11549,7 @@ static void find_settings(void)
 /* --------------------------------------------------------- menu and keys */
 #define HELP_TIME 30000                 /* thousandths of a second */
 static DWORD help_since;
-static int menu_open, closing, stats_open;
+static int menu_open, closing, stats_open, war_open;
 static DWORD held_since[256], last_repeat[256];
 
 /* In VR the controllers stand in for a few of the keys: which ones depends on what's open. Both sticks pressed in is the menu. */
@@ -11489,7 +11569,7 @@ static unsigned vr_button(int key)
         case PAD0: return VR_BOTH_STICKS | (typing ? VR_UPPER : 0);
         case PAD_DOT: return menu_open ? VR_UPPER : 0;
         case PAD8: return menu_open ? VR_LOWER : 0;
-        case ENTER: return typing || (rogue.on && menu_open) ? VR_TRIGGER : 0;
+        case ENTER: return typing || ((rogue.on || war_open) && menu_open) ? VR_TRIGGER : 0;
         case UP: return open ? VR_UP : 0;
         case DOWN: return open ? VR_DOWN : 0;
         case LEFT: return menu_open ? VR_LEFT : 0;
@@ -11730,6 +11810,97 @@ static void paint_banner(void)
     finish_ink(BANNER_W, BANNER_H);
 }
 
+static int step(int index, int by, int count)
+{
+    index += by;
+    return index < 0 ? 0 : index >= count ? count - 1 : index;
+}
+
+/* ---- the war menu, at the right side. */
+enum { WAR_KIND, WAR_TEAM, WAR_MANY, WAR_SEND, WAR_RED, WAR_BLUE, WAR_SIZE, WAR_BURGERS, WAR_SHIPS, WAR_LAUNCHES, WAR_START, WAR_RANDOM, WAR_ROWS };
+#define WAR_W            440
+#define WAR_H            500
+static const int send_counts[] = {1, 3, 5, 10};
+static int war_row, send_kind, send_team, send_many;       /* the kind in war_kinds, and the Mothership after those */
+static int kind_to_send(void) { return send_kind < COUNT(war_kinds) ? war_kinds[send_kind] : SHIP_KIND; }
+static const char *war_name(int r)
+{
+    static const char *const names[] = {"Enemy", "Team", "How many", "Spawn", "Red team", "Blue team", "Enemies on each team", "Burgers on each team", "Mothership for", "Allies it launches", "Start this war", "Start a random war"};
+    return r == WAR_START && war.on ? "Stop the war" : names[r];
+}
+static const char *war_value(int r)
+{
+    static char number[16];
+    int n;
+    switch (r) {
+        case WAR_KIND: return enemies[kind_to_send()].name;
+        case WAR_TEAM: return send_team ? "blue" : "red";
+        case WAR_RED: case WAR_BLUE: return enemies[war_kinds[war_team[r - WAR_RED]]].name;
+        case WAR_SHIPS: return ship_names[war_ships];
+        case WAR_MANY: n = kind_to_send() == SHIP_KIND ? 1 : send_counts[send_many]; break;
+        case WAR_SIZE: n = war_sizes[war_size]; break;
+        case WAR_BURGERS: n = war_helpers[war_burgers]; break;
+        case WAR_LAUNCHES: n = war_sizes[war_launches]; break;
+        default: return "";
+    }
+    snprintf(number, sizeof number, "%d", n);
+    return number;
+}
+static void paint_war(void)
+{
+    char text[48];
+    int r, y = 46;
+    clear_ink();
+    words("WAR MENU", 10, 2, 32, WHITE, TA_LEFT);
+    for (r = 0; r < WAR_ROWS; r++, y += 31) {
+        const int color = r == war_row ? PURPLE : WHITE;
+        if (r == WAR_RED || r == WAR_START) y += 12;
+        words(war_name(r), 10, y, 21, color, TA_LEFT);
+        if (*war_value(r)) { snprintf(text, sizeof text, "< %s >", war_value(r)); words(text, WAR_W - 10, y, 21, color, TA_RIGHT); }
+    }
+    words(vr_seen ? "Stick: choose and change" : "Arrow keys: choose and change", 10, y + 8, 16, 0xd0d0d0, TA_LEFT);
+    words(vr_seen ? "Trigger: spawn or start     Both sticks in: close" : "Enter: spawn or start     Keypad 6: close", 10, y + 30, 16, 0xd0d0d0, TA_LEFT);
+    finish_ink(WAR_W, WAR_H);
+}
+static void show_right(int on)
+{
+    static char last[320];
+    char now[320] = "";
+    int r, n;
+    if (mega->version < 6) return;
+    if (on && war_open) for (n = snprintf(now, sizeof now, "%d %d", war_row, vr_seen), r = 0; r < WAR_ROWS; r++) n += snprintf(now + n, sizeof now - n, "|%s%s", r == WAR_START ? war_name(r) : "", war_value(r));
+    if (!strcmp(now, last)) return;
+    strcpy(last, now);
+    if (!*now || !start_ink()) { mega->show_picture(RIGHT_SIDE, NULL, 0, 0, 0); return; }
+    paint_war();
+    mega->show_picture(RIGHT_SIDE, shop_pixels, WAR_W, WAR_H, SHOP_SIZE * WAR_H / SHOP_H);
+}
+/* The arrow keys and Enter in there. */
+static void war_keys(int down, int by, int enter)
+{
+    BYTE *player = GLOBAL(BYTE *, PLAYER);
+    war_row = (war_row + down + WAR_ROWS) % WAR_ROWS;
+    if (war_row == WAR_SEND || war_row == WAR_START || war_row == WAR_RANDOM) {
+        if (!by && !enter) return;
+        if (war_row == WAR_START && war.on) stop_war("he turned it off");
+        else if (!player || player[IN_SPACE] || *(BYTE **)(player + NEAR_PLANET) != GLOBAL(BYTE *, EARTH) || !GLOBAL(BYTE *, EARTH) || doomed()) say("A war needs the Earth. Go to a city first");
+        else if (war_row == WAR_SEND) send_fighters(player, send_team, kind_to_send(), send_counts[send_many]);
+        else if (war_row == WAR_START) start_war(player);
+        else random_war(player);
+        return;
+    }
+    if (!by) return;
+    if (war_row == WAR_KIND) send_kind = (send_kind + (by > 0 ? 1 : COUNT(war_kinds))) % (COUNT(war_kinds) + 1);
+    else if (war_row == WAR_TEAM) send_team = !send_team;
+    else if (war_row == WAR_MANY) send_many = step(send_many, by, COUNT(send_counts));
+    else if (war.on && !war.open) say("Stop the war first");
+    else if (war_row == WAR_RED || war_row == WAR_BLUE) war_team[war_row - WAR_RED] = (war_team[war_row - WAR_RED] + (by > 0 ? 1 : COUNT(war_kinds) - 1)) % COUNT(war_kinds);
+    else if (war_row == WAR_SIZE) war_size = step(war_size, by, COUNT(war_sizes));
+    else if (war_row == WAR_BURGERS) war_burgers = step(war_burgers, by, COUNT(war_helpers));
+    else if (war_row == WAR_SHIPS) war_ships = (war_ships + (by > 0 ? 1 : COUNT(ship_teams) - 1)) % COUNT(ship_teams);
+    else war_launches = step(war_launches, by, COUNT(war_sizes));
+}
+
 /* These only draw when something changed. */
 static void show_middle(int on)
 {
@@ -11759,12 +11930,18 @@ static void show_middle(int on)
 /* "Red: 3 Shooters, 2 Burgers" */
 static void team_text(int side, char *text, size_t size)
 {
-    int i, all = war.alive[side] + war.to_come[side] + war.to_launch[side], burgers = 0;
-    if (war_kinds[war_team[side]] != 9) for (burgers = war.helpers[side], i = 0; i < COUNT(hunters); i++) burgers += hunters[i].ufo && hunters[i].team == side + 1 && hunters[i].kind == 9 && !hunters[i].leaves && !is_dying(hunters[i].ufo) && !hunters[i].fell;
-    if (burgers > all) burgers = all;
-    all -= burgers;
-    i = snprintf(text, size, "%s: %d %s%s", side ? "Blue" : "Red", all, enemies[war_kinds[war_team[side]]].name, all == 1 ? "" : "s");
-    if (burgers) snprintf(text + i, size - i, ", %d Burger%s", burgers, burgers == 1 ? "" : "s");
+    int many[COUNT(enemies)], kinds, i, k, all = 0, n = snprintf(text, size, "%s: ", side ? "Blue" : "Red");
+    kinds = count_kinds(side, many);
+    if (war.to_launch[side]) { kinds += !many[war.small[side]]; many[war.small[side]] += war.to_launch[side]; }
+    for (i = 0; i < COUNT(enemies); i++) all += many[i];
+    if (!all) { snprintf(text + n, size - n, "nobody"); return; }
+    if (kinds > 3) { snprintf(text + n, size - n, "%d fighters", all); return; }
+    for (k = 0; k < kinds; k++) {           /* Burgers last */
+        int most = -1;
+        for (i = 0; i < COUNT(enemies); i++) if (many[i] && (most < 0 || most == 9 || (i != 9 && many[i] > many[most]))) most = i;
+        n += snprintf(text + n, size - n, "%s%d %s%s", k ? ", " : "", many[most], enemies[most].name, many[most] == 1 ? "" : "s");
+        many[most] = 0;
+    }
 }
 
 static const char *ship_line(int side)
@@ -11780,7 +11957,7 @@ static void show_hud(int on)
     static int bar = -1;
     static char last[440];
     static unsigned pixels[PANEL_W * PANEL_H];
-    char now[440] = "", wave_text[80], left_text[80], points_text[40], news[80] = "", goal_line[64] = "", goal_left[48] = "";
+    char now[440] = "", wave_text[100], left_text[100], points_text[40], news[80] = "", goal_line[64] = "", goal_left[48] = "";
     int want;
     if (mega->version < 5) return;
     want = on && (rogue.on || health.left < full_health()) ? (int)ceilf(fminf(health.left / full_health(), 1) * 50 - 0.01f) : -1;
@@ -11868,9 +12045,11 @@ static void draw(int playing)
             ADD("%sSwap for 4 others: %d\n%sStart wave %d\n%sHarder wave, double points\n", rogue.row == SWAP_ROW ? ">  " : "    ", swap_price(), rogue.row == NEXT_WAVE ? ">  " : "    ", waves.number + 1, rogue.row == RISK_ROW ? ">  " : "    ");
             ADD("\nUp / Down: select     Enter: buy     Keypad 0: next wave\n");
             if (vr_seen) ADD("VR: sticks to select, trigger to buy, both sticks in: next wave\n");
+        } else if (war_open) {
+            if (mega->version < 6) for (ADD("WAR MENU\n"), i = 0; i < WAR_ROWS; i++) ADD(*war_value(i) ? "%s%s:  < %s >\n" : "%s%s\n", i == war_row ? ">  " : "    ", war_name(i), war_value(i));
         } else
-        if (!stats_open) ADD("VILLAIN SANDBOX\nKeypad 0: open or close this menu\nKeypad . : go to a city, planet, moon or galaxy\n\n");
-        if (!rogue.on && !stats_open) {
+        if (!stats_open) ADD("VILLAIN SANDBOX\nKeypad 0: open or close this menu\nKeypad 6: war menu\nKeypad . : go to a city, planet, moon or galaxy\n\n");
+        if (!rogue.on && !stats_open && !war_open) {
 #define ARROW(n) ((n) == row ? ">  " : "    ")
         ADD("%sMegaton charge speed:  < x%g >%s\n", ARROW(ROW_SPEED), speeds[speed], speeds[speed] == 1 ? "  (normal)" : "");
         for (i = 0; i < COUNT(powers); i++)
@@ -11881,13 +12060,7 @@ static void draw(int playing)
         ADD("%sHeat vision cuts enemies in half:  < %s >%s\n", ARROW(ROW_SLICE), cut_enemies ? "on" : "off", cut_enemies ? "" : "  (normal)");
         ADD("%sEnemy:  < %s >  (%d/%d)\n", ARROW(ROW_ENEMY), enemies[enemy].name, enemy + 1, COUNT(enemies));
         ADD("%sTweaked Mothership:  < %s >\n\n", ARROW(ROW_TWEAKED), tweaked ? "on" : "off");
-        ADD("ENEMY WAR\n%sRed team:  < %s >\n", ARROW(ROW_RED), enemies[war_kinds[war_team[0]]].name);
-        ADD("%sBlue team:  < %s >\n", ARROW(ROW_BLUE), enemies[war_kinds[war_team[1]]].name);
-        ADD("%sEnemies on each team:  < %d >\n", ARROW(ROW_SIZE), war_sizes[war_size]);
-        ADD("%sBurgers that help each team:  < %d >\n", ARROW(ROW_BURGERS), war_helpers[war_burgers]);
-        ADD("%sMothership for:  < %s >\n", ARROW(ROW_SHIPS), ship_names[war_ships]);
-        ADD("%sAllies a Mothership launches:  < %d >\n", ARROW(ROW_LAUNCHES), war_sizes[war_launches]);
-        ADD("%sWar:  < %s >\n", ARROW(ROW_WAR), war.on ? "on" : "off");
+        ADD("%sWar menu:  < open >\n", ARROW(ROW_WAR));
         ADD("%sInvisible to enemies:  < %s >\n\n", ARROW(ROW_UNSEEN), unseen ? "on" : "off");
         ADD("%sLanding shockwave:  < %s >\n", ARROW(ROW_LANDING), landing ? "on" : "off");
         ADD("%sVillain goals:  < %s >\n", ARROW(ROW_GOALS), goals ? "on" : "off");
@@ -11901,7 +12074,7 @@ static void draw(int playing)
         ADD("Keypad 8: spawn 1     Keypad 5: spawn %d     K: remove all\nKeypad 7 / 9: change enemy without the menu\nKeypad 1: hide the hands and all text     Keypad 3: slow motion\nEnemies here now: %d\n", WAVE, enemy_count);
         if (vr_seen) ADD("VR: sticks to select and change, B or Y: go somewhere, A or X: spawn 1, both sticks in: close\n");
         }
-        if (score.all && !rogue.on && !stats_open) {
+        if (score.all && !rogue.on && !stats_open && !war_open) {
             ADD("\nDestroyed:");
             for (i = 0; i < HIT_KINDS; i++) if (score.count[i]) ADD("  %d %s", score.count[i], score.count[i] == 1 ? destroyed[i].one : destroyed[i].many);
             ADD("\n%d points in all\n", score.all);
@@ -11911,6 +12084,7 @@ static void draw(int playing)
     } else if (!help_seen) {
         ADD("VILLAIN SANDBOX\n\n"
             "Keypad 0:  menu, for charge speed, cooldowns and multishot\n"
+            "Keypad 6:  war menu, to let two teams of enemies fight\n"
             "Keypad . :  go to a city, planet or galaxy\n"
             "Keypad 8:  spawn an enemy  (Keypad 7 / 9 picks which)\n"
             "Keypad 1 and 3:  hide the hands and text, and slow motion, for videos\n\n"
@@ -11984,12 +12158,6 @@ static void type_keys(void)
     }
 }
 
-static int step(int index, int by, int count)
-{
-    index += by;
-    return index < 0 ? 0 : index >= count ? count - 1 : index;
-}
-
 static void next_wave(void)
 {
     menu_open = 0;
@@ -12012,6 +12180,7 @@ static int menu_arrows(void)
         return 0;
     }
     if (stats_open) { if (by) stats_open = 0; return 0; }
+    if (war_open) { war_keys(down - up, by, pressed(ENTER) || mega->key_pressed(PAD_ENTER)); return 0; }
     row = (row + down - up + ROWS) % ROWS;
     if (!by || row == ROW_ENEMY) return by;
     if (row == ROW_SPEED) {
@@ -12029,26 +12198,11 @@ static int menu_arrows(void)
     } else if (row == ROW_SLICE) {
         cut_enemies = step(cut_enemies, by, COUNT(off_on));
         mega->log("heat vision cuts enemies: %s", cut_enemies ? "on" : "off");
-    } else if (row == ROW_RED || row == ROW_BLUE) {
-        int *team = &war_team[row - ROW_RED];
-        if (war.on) say("Turn the war off first");
-        else { *team = (*team + (by > 0 ? 1 : COUNT(war_kinds) - 1)) % COUNT(war_kinds); mega->log("%s team: %s", teams[row - ROW_RED], enemies[war_kinds[*team]].name); }
-    } else if (row == ROW_SIZE) {
-        if (war.on) say("Turn the war off first");
-        else war_size = step(war_size, by, COUNT(war_sizes));
     } else if (row == ROW_TWEAKED) {
         tweaked = step(tweaked, by, COUNT(off_on));
         mega->log("tweaked Mothership: %s", tweaked ? "on" : "off");
-    } else if (row == ROW_SHIPS || row == ROW_LAUNCHES || row == ROW_BURGERS) {
-        if (war.on) say("Turn the war off first");
-        else if (row == ROW_BURGERS) war_burgers = step(war_burgers, by, COUNT(war_helpers));
-        else if (row == ROW_SHIPS) war_ships = (war_ships + (by > 0 ? 1 : COUNT(ship_teams) - 1)) % COUNT(ship_teams);
-        else war_launches = step(war_launches, by, COUNT(war_sizes));
     } else if (row == ROW_WAR) {
-        BYTE *player = GLOBAL(BYTE *, PLAYER);
-        if (war.on) stop_war("he turned it off");
-        else if (!player || player[IN_SPACE] || *(BYTE **)(player + NEAR_PLANET) != GLOBAL(BYTE *, EARTH) || !GLOBAL(BYTE *, EARTH) || doomed()) say("A war needs the Earth. Go to a city first");
-        else start_war(player);
+        war_open = 1;
     } else if (row == ROW_UNSEEN) {
         unseen = step(unseen, by, COUNT(off_on));
         mega->log("invisible: %s", unseen ? "on" : "off");
@@ -12102,6 +12256,9 @@ static void frame(void)
             else if (rogue.on && !waves.shop) say("The shop opens when this wave is over");
             else if (rogue.on && menu_open) next_wave();
             else { menu_open = !menu_open; mega->log(menu_open ? "menu opened" : "menu closed"); }
+        } else if (!typing && pressed(PAD6)) {
+            if (rogue.on) say("Not in Roguelike");
+            else { menu_open = war_open = !war_open; stats_open = 0; mega->log(war_open ? "war menu opened" : "war menu closed"); }
         } else if (typing) {
             type_keys();
         } else if (rogue.on && pressed(PAD_DOT)) {
@@ -12132,7 +12289,7 @@ static void frame(void)
         }
     }
     if (rogue.on) menu_open = playing && waves.shop && !typing && !closing;
-    if (enter_taken != (playing && rogue.on && menu_open)) {
+    if (enter_taken != (playing && (rogue.on || war_open) && menu_open)) {
         enter_taken = !enter_taken;
         mega->hide_key(ENTER, enter_taken);
         mega->hide_key(PAD_ENTER, enter_taken);
@@ -12151,9 +12308,10 @@ static void frame(void)
     }
     save_settings(!playing);
     save_stats(!playing);
-    if (!menu_open) stats_open = 0;
+    if (!menu_open) stats_open = war_open = 0;
     show_hud(playing && !photo);
     show_middle(playing && !photo);
+    show_right(playing && !photo);
     draw(playing);
 }
 
