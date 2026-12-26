@@ -431,6 +431,36 @@ static void test_do(BYTE *player, float seconds)
             for (k = 0; k < 3; k++) spot[k] = ((float *)(player + 0x194))[k] + ((float *)(player + LOOKS_AT))[k] * far_;
             { static BYTE __attribute__((aligned(16))) step[0x1000]; step_in(step, *(BYTE **)(player + 0x610)); do_play(name, spot, big, 0, 0); step_out(step); }
         }
+        else if (!strcmp(word, "script")) run(rest);        /* a command as in the game's own mission files */
+        else if (!strcmp(word, "turn")) {       /* turns the Earth to this angle: another time of day */
+            float to = 0;
+            sscanf(rest, "%f", &to);
+            GLOBAL(float, 0xa8c1ec) = to;
+        }
+        else if (!strcmp(word, "black") || !strcmp(word, "lava") || !strcmp(word, "worm")) {       /* one of the Bomber's special bombs, so many metres ahead */
+            static BYTE __attribute__((aligned(16))) step[0x1000];
+            static float from[4], to[4];
+            float far_ = 400;
+            BYTE *scene = *(BYTE **)(player + 0x610), *bomb;
+            sscanf(rest, "%f", &far_);
+            for (k = 0; k < 3; k++) { from[k] = ((float *)(player + 0x194))[k] + ((float *)(player + LOOKS_AT))[k] * 30; to[k] = from[k] + ((float *)(player + LOOKS_AT))[k] * far_; }
+            step_in(step, scene);
+            scene = GLOBAL(BYTE *, CURRENT_SCENE);
+            if (*word == 'b') {
+                bomb = ((BYTE *(__thiscall *)(void *))AT(0x6302f0))(scene);
+                ((void (__thiscall *)(void *, const float *, const float *))AT(0x5edc30))(bomb, from, to);
+            } else if (*word == 'l') {
+                float way[4];
+                for (k = 0; k < 3; k++) way[k] = ((float *)(player + LOOKS_AT))[k] * far_;
+                bomb = ((BYTE *(__thiscall *)(void *))AT(0x62f9f0))(scene);
+                ((void (__thiscall *)(void *, const float *, const float *, float, int, float))AT(0x678740))(bomb, from, way, 5, 1, 10);
+            } else {
+                bomb = ((BYTE *(__thiscall *)(void *))AT(0x630320))(scene);
+                ((void (__thiscall *)(void *, const float *, float, float))AT(0x5edd30))(bomb, from, far_, 100);
+            }
+            step_out(step);
+            mega->log("test: %s bomb %p from %.0f %.0f %.0f", word, bomb, from[0], from[1], from[2]);
+        }
         else if (!strcmp(word, "clear")) want_clear = 1;
         else mega->log("test: I don't know %s", word);
         for (k = 0; k < 2; k++) if (link.hold[k] > 0) mega->log("test: button %d for %.2f s", k, link.hold[k]);

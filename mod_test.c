@@ -852,7 +852,8 @@ static void test_hunt(void)      /* bugs found by reading everything again */
     memset(hunters,0,sizeof hunters); memset(u,0,sizeof u); for(i=0;i<3;i++){ hunters[i].ufo=u[i]; hunters[i].team=1+(i==2); hunters[i].hp=9; hunters[i].half=5; } hunters[0].foe=1; hunters[0].thinks=2; unseen=1; CHECK(find_foe(NULL,0,at,to,&wide)&&hunters[0].foe==2); hunters[0].thinks=2; CHECK(find_foe(NULL,0,at,to,&wide)&&hunters[0].foe==2); memset(hunters,0,sizeof hunters);
     /* a car in a city that's still loading */
     { static BYTE city[0x100],things[4][60]; BYTE types[0x300]={0},frame[0x40]={0}; DWORD bits[8]={0xffffffff,5}; *(void**)(city+0xcc)=things; *(int*)(city+0xd0)=4; *(void**)(types+0x278)=bits; *(int*)(types+0x284)=60; *(void**)(frame+0x20)=types;
-      real_thing=(ThingFn)AT(THING_NUMBER); CHECK(find_thing(city,2,(int*)(frame+0x30))==things[2]); CHECK(!real_thing(city,9,(int*)(frame+0x30))); { BYTE*t=find_thing(city,9,(int*)(frame+0x30)); CHECK(t&&t[THING_KIND]==33); } }
+      real_thing=(ThingFn)AT(THING_NUMBER); CHECK(find_thing(city,2,(int*)(frame+0x30))==things[2]); CHECK(!real_thing(city,9,(int*)(frame+0x30))); { BYTE*t=find_thing(city,9,(int*)(frame+0x30)); CHECK(t&&t[THING_KIND]==33); } fill_hole(city,9); /* no crash */ }
+    CHECK(AT(FILLS_HOLE)[0]==0xe8&&(AT(FILLS_HOLE+5)+*(int*)AT(FILLS_HOLE+1)==(BYTE*)fill_hole||AT(FILLS_HOLE+5)+*(int*)AT(FILLS_HOLE+1)==AT(FILL_HOLE)));
     CHECK(AT(0x47bcd3)[0]==0xe8&&(AT(0x47bcd8)+*(int*)AT(0x47bcd4)==(BYTE*)find_thing||AT(0x47bcd8)+*(int*)AT(0x47bcd4)==AT(THING_NUMBER)));
     { static const BYTE code[]={0x0f,0xb6,0x40,0x15}, slot[]={0x8b,0x4c,0x24,0x20,0x8b,0x89,0x78,2,0,0}, place[]={0x8d,0x44,0x24,0x30}; CHECK(!memcmp(AT(0x47bcd8),code,4)&&!memcmp(AT(0x47bce8),slot,10)&&!memcmp(AT(0x47bccb),place,4)); }
     unseen=was_unseen; rogue.on=was_rogue; seen_before=was_seen; banner.until=0;

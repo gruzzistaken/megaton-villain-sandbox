@@ -7010,9 +7010,22 @@ static BYTE *__attribute__((thiscall, force_align_arg_pointer, noinline)) find_t
     return not_wanted(*(BYTE **)((BYTE *)list - 0x30 + 0x20));     /* both are in the caller's own memory: the list at 0x30, the types at 0x20 */
 }
 
+/* Holes in buildings are filled in again when he's far away. After a trip that is done with the
+   numbers of the last city, and one that the new city doesn't have crashed the game. */
+#define FILL_HOLE        0x628720       /* thiscall(city, number) */
+#define FILLS_HOLE       0x62b3e3
+static void __attribute__((thiscall, force_align_arg_pointer, noinline)) fill_hole(void *city, unsigned number)
+{
+    int list;
+    static int said;
+    if (real_thing(city, number, &list)) ((void (__attribute__((thiscall)) *)(void *, unsigned))AT(FILL_HOLE))(city, number);
+    else if (!said) { said = 1; mega->log("stopped a crash of a hole from the last city"); }
+}
+
 static void connect_touch(void)
 {
     real_thing = (ThingFn)AT(THING_NUMBER);
+    if (!change_call(FILLS_HOLE, FILL_HOLE, fill_hole)) mega->log("a hole from the last city can still crash the game");
     if (!change_call(0x47bcd3, THING_NUMBER, find_thing)) mega->log("a car can still crash the game when the city changes");
     *(void **)&real_choose = AT(CHOOSES_SPOT);
     if (!change_call(0x96bac7, CHOOSES_SPOT, choose_spot)) mega->log("the game's physics can still crash");
