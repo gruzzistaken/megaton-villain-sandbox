@@ -7280,7 +7280,7 @@ static int job_of(int kind)
     }
     return RAMS;
 }
-static struct { BYTE *ufo; int kind, job, boss, soft, jumped; float rest; int laser, shoots, burst, chases, on, steered, pulled, dazed; float age, leaves, place[3], speed[3], half, time, end[3], burnt, turn[4], hit_at; int faces, tough, lives, struck, doses, team, foe, fell, tries, launched, raids; float hp, thinks, firing; float poison, out[3]; BYTE *dot; } hunters[16];
+static struct { BYTE *ufo; int kind, job, boss, soft, jumped, slices; float rest; int laser, shoots, burst, chases, on, steered, pulled, dazed; float age, leaves, place[3], speed[3], half, time, end[3], burnt, turn[4], hit_at; int faces, tough, lives, struck, doses, team, foe, fell, tries, launched, raids; float hp, thinks, firing; float poison, out[3]; BYTE *dot; } hunters[16];
 static struct { float place[3], speed[3], left; int team; float hurts, blast; } bolts[48];
 static struct { BYTE *was[64]; int count, kind; float left; } spawned = {.kind = -1};
 
@@ -8296,6 +8296,7 @@ static void (*do_read_matrix)(BYTE *, float *) = game_box;
 #define SHIP_LASTS       1.8f           /* s, a ray */
 #define SHIP_RESTS       1.6f
 #define SHIP_CUTS        20             /* %, of the rays: cuts what it hits in half */
+#define WALKER_CUTS      10             /* %, the same for the laser walker's. With 20 it wins 85% of its wars */
 #define SHIP_LOADS       4.0f           /* s between two shells of a cannon */
 #define SHIP_CHARGES     1.3f           /* of those it glows */
 #define SHELL_SPEED      480.0f
@@ -8605,6 +8606,15 @@ static void hit_foe(BYTE *player, int i, const float *place, float much, int pus
 }
 
 static struct { BYTE *ufo; int by; float from[3], way[3]; } ship_cut;       /* done after all enemies had their turn */
+static int laser_cuts(int foe, int team, const float *from, const float *to)
+{
+    int k;
+    if (foe < 0 || hunters[foe].kind == SHIP_KIND || ship_cut.ufo) return 0;        /* a Mothership is too big for that */
+    ship_cut.ufo = hunters[foe].ufo;
+    ship_cut.by = team;
+    for (k = 0; k < 3; k++) { ship_cut.from[k] = from[k]; ship_cut.way[k] = to[k] - from[k]; }
+    return 1;
+}
 static void run_ship(BYTE *player, int i, float seconds)
 {
     const int side = hunters[i].team - 1;
@@ -8642,12 +8652,8 @@ static void run_ship(BYTE *player, int i, float seconds)
                 *time = rand() % 60 * -0.01f;
                 for (k = 0; k < 3; k++) end[k] += (foe >= 0 ? hunters[foe].speed[k] * seconds : 0) + (to[k] - end[k]) * step;
                 if (apart(end, to) > wide + 8) continue;
-                if (foe >= 0 && ships[i].gun[g].slices && hunters[foe].kind != SHIP_KIND && !ship_cut.ufo) {
-                    ships[i].gun[g].slices = 0;     /* one for each ray */
-                    ship_cut.ufo = hunters[foe].ufo;
-                    ship_cut.by = side + 1;
-                    for (k = 0; k < 3; k++) { ship_cut.from[k] = from[k]; ship_cut.way[k] = to[k] - from[k]; }
-                } else if (foe >= 0) wound(foe, SHIP_BURNS * (hunters[foe].kind == SHIP_KIND ? 3 : 1) * seconds, side + 1);
+                if (ships[i].gun[g].slices && laser_cuts(foe, side + 1, from, to)) ships[i].gun[g].slices = 0;      /* one for each ray */
+                else if (foe >= 0) wound(foe, SHIP_BURNS * (hunters[foe].kind == SHIP_KIND ? 3 : 1) * seconds, side + 1);
                 else hurt(8 * seconds);
             } else if (*time > SHIP_RESTS) {
                 ships[i].gun[g].firing = SHIP_LASTS;
@@ -8895,10 +8901,13 @@ static int run_fighter(BYTE *player, int i, const float *his_speed, float second
                     float step = 1 - expf(-4 * seconds);
                     hunters[i].firing -= seconds;
                     for (k = 0; k < 3; k++) hunters[i].end[k] += goes[k] * seconds + (to[k] - hunters[i].end[k]) * step;
-                    if (has && apart(hunters[i].end, to) < wide + 8) hit_foe(player, i, place, fighters[f].hurts * seconds, 0);
+                    if (has && apart(hunters[i].end, to) < wide + 8) {
+                        if (hunters[i].slices && laser_cuts(hunters[i].foe, hunters[i].team, place, to)) hunters[i].slices = 0;
+                        else hit_foe(player, i, place, fighters[f].hurts * seconds, 0);
+                    }
                 } else if (has && hunters[i].time > WAR_RESTS && away < WAR_REACH + wide) {
                     hunters[i].time = 0;
-                    if (style == FIGHTS_RAY) { hunters[i].firing = WAR_RAY; for (k = 0; k < 3; k++) hunters[i].end[k] = to[k] + rand() % 80 - 40; }
+                    if (style == FIGHTS_RAY) { hunters[i].firing = WAR_RAY; hunters[i].slices = hunters[i].kind == LASER_KIND && rand() % 100 < WALKER_CUTS; for (k = 0; k < 3; k++) hunters[i].end[k] = to[k] + rand() % 80 - 40; }
                     else for (k = 0; k < 3; k++) to[k] += goes[k] * (away / BOLT_SPEED) * (0.5f + rand() % 60 * 0.01f);       /* some of them miss */
                     if (style == FIGHTS_FAR) for (n = hunters[i].kind == 13 ? 2 : 1, k = -n; k <= n; k++) fire_bolt(i, place, to, k * 0.03f);
                 }

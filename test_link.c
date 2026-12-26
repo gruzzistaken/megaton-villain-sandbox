@@ -434,12 +434,14 @@ static void test_aim(BYTE *player)
     if (link.calm) { for (k = 0; k < COUNT(hunters); k++) hunters[k].time = 0; message_until = 0; }
     if (link.cut[0] > 0) {
         int i, g, k;
-        for (i = 0; i < COUNT(ships); i++) for (g = 0; g < SHIP_LASERS && link.cut[0] > 0; g++) {
-            int foe = ships[i].gun[g].foe;
+        for (i = 0; i < COUNT(ships); i++) for (g = 0; g <= SHIP_LASERS && link.cut[0] > 0; g++) {       /* the last one is for a laser walker */
+            const int walks = g == SHIP_LASERS;
+            int foe = walks ? hunters[i].foe : ships[i].gun[g].foe;
             float way[3], to[3];
-            if (!(ships[i].gun[g].firing > 0) || !ships[i].gun[g].slices || foe < 0 || !hunters[foe].ufo || !hunters[foe].team || hunters[foe].kind == SHIP_KIND) continue;
+            if (walks && !hunters[i].ufo) continue;
+            if (!((walks ? hunters[i].firing : ships[i].gun[g].firing) > 0) || !(walks ? hunters[i].slices : ships[i].gun[g].slices) || foe < 0 || !hunters[foe].ufo || !hunters[foe].team || hunters[foe].kind == SHIP_KIND) continue;
             link.victim = hunters[foe].ufo;
-            for (k = 0; k < 3; k++) way[k] = place_of(link.victim)[k] - ships[i].gun[g].at[k];
+            for (k = 0; k < 3; k++) way[k] = place_of(link.victim)[k] - (walks ? hunters[i].place[k] : ships[i].gun[g].at[k]);
             way[1] = 0;
             if (!make_unit(way)) continue;
             to[0] = place_of(link.victim)[0] - way[2] * link.cut[0]; to[2] = place_of(link.victim)[2] + way[0] * link.cut[0];       /* from the side of the ray */
@@ -447,7 +449,7 @@ static void test_aim(BYTE *player)
             for (k = 0, n = 0; k < COUNT(hunters); k++) if (hunters[k].ufo && hunters[k].kind == SHIP_KIND) { const float *box = box_of(hunters[k].ufo); n |= to[0] > box[0] - 90 && to[0] < box[3] + 90 && to[1] > box[1] - 60 && to[1] < box[4] + 60 && to[2] > box[2] - 90 && to[2] < box[5] + 90; }
             if (n || do_height(to) < 60) continue;                  /* not inside a Mothership, nor between the houses */
             link.seen = -1;
-            link.late = ships[i].gun[g].end; link.lasts = &ships[i].gun[g].firing; link.held = 110;
+            link.late = walks ? hunters[i].end : ships[i].gun[g].end; link.lasts = walks ? &hunters[i].firing : &ships[i].gun[g].firing; link.held = 110;
             move_player(player, to);
             link.cut[0] = 0;
             link.aim = 4;
