@@ -8666,6 +8666,7 @@ static void comes_again(int i)
 
 #define BOSS_COMES       900.0f         /* m from its hull to you when it comes down */
 #define SHIP_NEAR        450.0f         /* m from the middle to its hull. It drifts that close */
+#define SHIP_APART       900.0f         /* m between the hulls of the two in a war, at least */
 #define SHIP_HIGH        260.0f         /* m from the ground to its bottom */
 static void run_ship(BYTE *player, int i, float seconds);
 /* The Mothership as a boss: it comes down out of the sky in front of him, and drifts after him. */
@@ -9445,6 +9446,20 @@ static void run_raid(BYTE *player, int i, List *list, float seconds)
 }
 static int ship_of(int team) { int i; for (i = 0; i < COUNT(hunters); i++) if (can_fight(i) && hunters[i].kind == SHIP_KIND && hunters[i].team == team) return i; return -1; }
 
+/* How much room there is between this Mothership and the other team's, more than there has to be, and the way from there to here. */
+static float ship_room(int i, const float *place, float *way)
+{
+    int n = ship_of(3 - hunters[i].team);
+    float away;
+    if (n < 0 || !hunters[n].steered) return 1e30f;
+    way[0] = place[0] - hunters[n].place[0];
+    way[1] = 0;
+    way[2] = place[2] - hunters[n].place[2];
+    away = sqrtf(dot(way, way));
+    if (!make_unit(way)) { way[0] = -war.ahead[2]; way[2] = war.ahead[0]; }
+    return away - hunters[i].half - hunters[n].half - SHIP_APART;
+}
+
 /* Gives 0 when it's over for this one. */
 static int run_fighter(BYTE *player, int i, const float *his_speed, float seconds)
 {
@@ -9469,7 +9484,8 @@ static int run_fighter(BYTE *player, int i, const float *his_speed, float second
         place[2] = war.middle[2] + war.ahead[0] * side * WAR_APART + war.ahead[2] * along;
         place[1] += (style == FIGHTS_WORM ? -WORM_DEEP - hunters[i].half : hunters[i].kind == LASER_KIND ? LASER_STANDS : 200 + rand() % 200 + hunters[i].half) - do_height(place);
         if (style == FIGHTS_SHIP) {
-            for (k = 0; k < 3; k += 2) place[k] = war.middle[k] + war.ahead[k] * (hunters[i].half * 0.8f + 900) + (k ? war.ahead[0] : -war.ahead[2]) * side * 2 * (hunters[i].half + 200);
+            for (k = 0; k < 3; k += 2) place[k] = war.middle[k] + war.ahead[k] * (hunters[i].half * 0.8f + 900) + (k ? war.ahead[0] : -war.ahead[2]) * side * 2 * (hunters[i].half + SHIP_APART * 0.6f);
+            if ((touch = ship_room(i, place, way)) < 0) for (k = 0; k < 3; k += 2) place[k] -= way[k] * touch;
             place[1] = war.middle[1];
             place[1] += SHIP_HIGH + fminf(box[4] - box[1], 1500) / 2 - do_height(place);
             mega->log("the Mothership is %.0f x %.0f x %.0f m", box[3] - box[0], box[4] - box[1], box[5] - box[2]);
@@ -9500,7 +9516,10 @@ static int run_fighter(BYTE *player, int i, const float *his_speed, float second
         for (k = 0; k < 3; k++) way[k] = k == 1 ? 0 : war.middle[k] - place[k];
         away = from_hull(i, war.middle, &plane);
         make_unit(way);
-        for (k = 0; k < 3; k++) speed[k] += (way[k] * (war.begun ? fmaxf(fminf((away - SHIP_NEAR) / 4, fighters[f].speed), 0) : 0) - speed[k]) * (1 - expf(-seconds));
+        away = war.begun ? fmaxf(fminf((away - SHIP_NEAR) / 4, fighters[f].speed), 0) : 0;
+        if ((touch = ship_room(i, place, to)) < 0) { memcpy(way, to, sizeof way); away = fminf(-touch / 4, fighters[f].speed); }
+        else away = fminf(away, touch / 4);
+        for (k = 0; k < 3; k++) speed[k] += (way[k] * away - speed[k]) * (1 - expf(-seconds));
         run_ship(player, i, seconds);
     } else {
         has = war.begun && find_foe(player, i, place, to, &wide);
