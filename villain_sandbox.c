@@ -2893,6 +2893,17 @@ static BYTE *new_object(BYTE **model)
     return object;
 }
 
+/* When something crashes, the game cuts up the building there. With no building there it takes anything else with a shape: one big enemy
+ * that came down near a force field turned the whole ball into rubble, 400 m wide. It leaves objects with this mark alone. The mark
+ * for its own rubble, 8, isn't enough: the second time it looks, only this one counts. */
+#define NOT_CUT          2
+static BYTE *new_city_object(BYTE **model)
+{
+    BYTE *object = new_object(model);
+    *(DWORD *)(object + 0x10c) |= NOT_CUT;
+    return object;
+}
+
 /* like is the big chunk that this is a piece of. */
 static void new_chunk(BYTE **model, const Chunk *like, const float *own)
 {
@@ -7013,7 +7024,7 @@ static BYTE *new_pit(BYTE *like, float wide)
     ((BYTE **(__thiscall *)(BYTE **, const char *))AT(0x464cc0))(&model, (const char *)AT(0xa5c66b));
     if (model) { weld(&heap); add_to_model(&model, &heap, pit_look, like, 0, NULL); }
     drop_heap(&heap);
-    if (model && model_size(model, middle)) { finish_shape(&model, 0); object = new_object(&model); }
+    if (model && model_size(model, middle)) { finish_shape(&model, 0); object = new_city_object(&model); }
     if (model) drop_model(&model);
     step_out(step);
     return object;
@@ -9571,11 +9582,11 @@ static BYTE *cut_model(BYTE *like, const float *way, float off, float side, floa
     drop_heap(&metal);
     drop_heap(&rim);
     if (!model) return NULL;
-    if (model_size(model, middle)) { finish_shape(&model, 0); object = new_object(&model); }      /* its shape for bumps takes 50 ms, and a half needs none */
+    if (model_size(model, middle)) { finish_shape(&model, 0); object = new_city_object(&model); }      /* its shape for bumps takes 50 ms, and a half needs none */
     drop_model(&model);
     return object;
 }
-static BYTE *whole_model(BYTE *like) { BYTE *model = like; return new_object(&model); }
+static BYTE *whole_model(BYTE *like) { BYTE *model = like; return new_city_object(&model); }
 static BYTE *(*do_cut_model)(BYTE *, const float *, float, float, float) = cut_model;
 static BYTE *(*do_whole_model)(BYTE *) = whole_model;
 
@@ -10074,7 +10085,7 @@ static BYTE *make_shield(BYTE *scene, BYTE *ufo, int which)         /* 1: the be
         drop_heap(&heap);
         if (!*model) { failed = 1; mega->log("there's no force field to see"); }
     }
-    if (*model) object = new_object(model);
+    if (*model) object = new_city_object(model);
     step_out(step);
     return object;
 }
@@ -10222,7 +10233,7 @@ static BYTE *make_bar(BYTE *scene, BYTE *ufo, int which)
         drop_heap(&heap);
         if (!*model) { failed = 1; mega->log("there are no health bars to see"); }
     }
-    if (*model) object = new_object(model);
+    if (*model) object = new_city_object(model);
     step_out(step);
     return object;
 }

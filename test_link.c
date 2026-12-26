@@ -18,6 +18,8 @@ static struct {
     float off_boss[3];
     float cut[2], was[3]; BYTE *victim; float *late, *lasts; int seen, held;       /* the next enemy a laser cuts in half */
 } link;
+static float test_ball_at[3], test_ball_wide;
+static int test_mark = 2;
 static void test_path(char *out, const char *name) { snprintf(out, MAX_PATH, "%.*s%s", (int)(strrchr(settings_path, '\\') + 1 - settings_path), settings_path, name); }
 
 #define CITY_SCENE       0xa8b738
@@ -317,6 +319,12 @@ static void test_do(BYTE *player, float seconds)
         else if (!strcmp(word, "health")) health.left = n[0];
         else if (!strcmp(word, "buy") && n[0] >= 0 && n[0] < SHOP) buy((int)n[0]);
         else if (!strcmp(word, "war")) { war_team[0] = (int)n[0]; war_team[1] = (int)n[1]; war_size = (int)n[2] % 10; war_ships = (int)n[2] / 10 % 10; war_launches = (int)n[2] / 100; start_war(player); }      /* in war_kinds, war_kinds, war_sizes */
+        else if (!strcmp(word, "ball")) { memcpy(test_ball_at, n, 12); test_ball_wide = 200; }      /* a force field there, 0 0 0 takes it away */
+        else if (!strcmp(word, "crash")) { float b[4] = {n[0], n[1], n[2], 45}, in[3] = {n[0], n[1] - 3, n[2]}; static BYTE __attribute__((aligned(16))) step[0x1000]; quiet++; step_in(step, *(BYTE **)(player + 0x610)); do_crash(b, in, 0.7f); step_out(step); quiet--; test_ball_wide = test_ball_wide > 0 ? test_ball_wide : -1; }
+        else if (!strcmp(word, "mark")) test_mark = (int)n[0];
+        else if (!strcmp(word, "blast")) { float b[4] = {n[0], n[1], n[2], 45}; quiet++; do_crash(b, NULL, 0.7f); quiet--; test_ball_wide = -1; }       /* what a landing does: only the blast, */
+        else if (!strcmp(word, "shatter")) { unsigned f[8]; float b[4] = {n[0], n[1], n[2], 45}; mega->log("test: %u buildings within 45 m, ground %.0f m below", do_buildings(b, f, 8), do_height(b)); quiet++; ((void (__cdecl *)(const float *, int))AT(SHATTER))(n, 1); quiet--; test_ball_wide = -1; }       /* only cutting the building there, */
+        else if (!strcmp(word, "crater")) { quiet++; land_hard(player, closest_enemy(player), n, 94, 140); quiet--; test_ball_wide = -1; }       /* only the crater */
         else if (!strcmp(word, "burgers")) war_burgers = (int)n[0];
         else if (!strcmp(word, "unseen")) unseen = (int)n[0];
         else if (!strcmp(word, "calm")) link.calm = n[0];           /* they hold their fire */
@@ -432,6 +440,89 @@ static BYTE *closest_enemy(BYTE *player)
 }
 
 /* A camera for a whole war: it goes slowly around the fight, and every other shot it stays with one fighter. */
+static void test_parts(BYTE *o, const char *what)
+{
+    char parts[200] = ""; unsigned q; const float *at = place_of(o), *box = box_of(o);
+    for (q = 0; q < *(unsigned *)(o + 0x24) && q < 8; q++) snprintf(parts + strlen(parts), sizeof parts - strlen(parts), " %lx/%d", *(DWORD *)(*(DWORD **)(o + 0x20))[q] - (DWORD)base + 0x400000, (*(int ***)(o + 0x20))[q][2]);
+    mega->log("cut:   %s %p flags %08lx/%02x at %.0f %.0f %.0f size %.0f %.0f %.0f parts%s", what, o, *(DWORD *)(o + 0x10c), o[0x1c], at[0], at[1], at[2], box[3] - box[0], box[4] - box[1], box[5] - box[2], parts);
+}
+/* Every object the cutter asks a copy of the shape of: that's the one it cuts. */
+static void *(__fastcall *real_copy)(void *, void *, void *, int, int, int);
+static void *__fastcall test_copy(void *model, void *edx, void *from, int a, int b, int c)
+{
+    DWORD *up = (DWORD *)__builtin_frame_address(0); char text[300] = ""; int i, n = 0;
+    for (i = 1; i < 400 && n < 12; i++) if (up[i] - (DWORD)base > 0x1000 && up[i] - (DWORD)base < 0x5ea000) { snprintf(text + strlen(text), sizeof text - strlen(text), " %lx", up[i] - (DWORD)base + 0x400000); n++; }
+    mega->log("cut: copies shape %p into %p, from%s", from, model, text);
+    return real_copy(model, edx, from, a, b, c);
+}
+static void test_landing(const float *ball, const float *inside, float strength)
+{
+    List *all = objects(GLOBAL(BYTE *, CURRENT_SCENE), TYPE_PIECE);
+    unsigned i, before = all ? all->count : 0;
+    DWORD start = GetTickCount();
+    BYTE *close_[32]; int n = 0, k;
+    for (i = 0; inside && all && i < all->count && n < 32; i++) {
+        const float *b = box_of(all->items[i]);
+        for (k = 0; k < 3 && inside[k] > b[k] - 10 && inside[k] < b[k + 3] + 10; k++) {}
+        if (k == 3) { close_[n++] = all->items[i]; }
+    }
+    for (k = 0; k < n && k < 6; k++) test_parts(close_[k], is_listed(all, close_[k]) ? "there" : "?");
+    game_crash(ball, NULL, strength);
+    { DWORD first = GetTickCount() - start; List *now; unsigned mid;
+      now = objects(GLOBAL(BYTE *, CURRENT_SCENE), TYPE_PIECE); mid = now ? now->count : 0;
+      for (k = 0; k < n && k < 6; k++) mega->log("cut:   %p after the blast %02x flags %08lx, type %d, pieces are %d, first list %d, second %d", close_[k], close_[k][0x1c], *(DWORD *)(close_[k] + 0x10c), *(int *)(close_[k] + 0x14), GLOBAL(int, TYPE_PIECE), GLOBAL(int, 0xa88d2c), GLOBAL(int, 0xa88d34));
+      if (inside && !real_copy) { real_copy = (void *)AT(0x861fa0); mega->log("cut: hooks %d %d, the test reads %02x %02x %02x", change_call(0x72cc57, 0x861fa0, test_copy), change_call(0x72cf8b, 0x861fa0, test_copy), AT(0x72c66a)[0], AT(0x72c66a)[6], AT(0x72c66a)[7]); }
+      for (k = 0; k < n && k < 6; k++) mega->log("cut:   %p has shape %p", close_[k], *(void **)(close_[k] + 0x110));
+      if (inside) ((void (__cdecl *)(const float *, int))AT(SHATTER))(inside, 1);
+      if (inside) mega->log("cut: the blast %lu ms, %u after it, the cut %lu ms", first, mid, GetTickCount() - start - first); }
+    for (k = 0; k < n && k < 6; k++) mega->log("cut:   %p is now %02x", close_[k], close_[k][0x1c]);
+    all = objects(GLOBAL(BYTE *, CURRENT_SCENE), TYPE_PIECE);
+    if (inside) mega->log("cut: at %.0f %.0f %.0f, %d pieces there, %u before, %u after, %lu ms", inside[0], inside[1], inside[2], n, before, all ? all->count : 0, GetTickCount() - start);
+}
+
+/* The biggest clump of pieces: the piece with the most others within 60 m, and what those are. */
+static void test_clump(BYTE *player)
+{
+    static float wait;
+    static float was[3];
+    static BYTE *kept;
+    List *all = objects(*(BYTE **)(player + 0x610), TYPE_PIECE);
+    unsigned i, j, n, most = 0, best = 0, told = 0;
+    if ((wait += test_seconds) < 2 || !all) return;
+    wait = 0;
+    for (i = 0; i < all->count; i++) {
+        for (n = j = 0; j < all->count; j++) n += apart(place_of(all->items[i]), place_of(all->items[j])) < 60;
+        if (n > most) { most = n; best = i; }
+    }
+    if (!most) return;
+    { float *at = place_of(all->items[best]); mega->log("clump: %u pieces, %u together at %.0f %.0f %.0f; the one from before moved %.1f", all->count, most, at[0], at[1], at[2], kept && is_listed(all, kept) ? apart(place_of(kept), was) : -1); kept = all->items[best]; memcpy(was, at, 12); }
+    for (j = 0; j < all->count && told < 8; j++) if (apart(place_of(all->items[best]), place_of(all->items[j])) < 60) {
+        BYTE *o = all->items[j]; const float *box = box_of(o), *at = place_of(o); char parts[200] = ""; unsigned q;
+        for (q = 0; q < *(unsigned *)(o + 0x24) && q < 8; q++) snprintf(parts + strlen(parts), sizeof parts - strlen(parts), " %lx/%d", (*(DWORD **)(o + 0x20))[q] ? *(DWORD *)(*(DWORD **)(o + 0x20))[q] - (DWORD)base + 0x400000 : 0, (*(int ***)(o + 0x20))[q][2]);
+        told++;
+        mega->log("clump:   %p flags %08lx/%02x at %.0f %.0f %.0f size %.0f %.0f %.0f parts%s", o, *(DWORD *)(o + 0x10c), o[0x1c], at[0], at[1], at[2], box[3] - box[0], box[4] - box[1], box[5] - box[2], parts);
+    }
+    for (i = 0; i < COUNT(shields); i++) if (shields[i].object) { float *at = place_of(shields[i].object); mega->log("clump:   shield %p at %.0f %.0f %.0f, %.0f wide, flags %08lx", shields[i].object, at[0], at[1], at[2], shield_wide(i), *(DWORD *)(shields[i].object + 0x10c)); }
+}
+
+static void test_ball(BYTE *player)      /* only the ball, no enemies: does it break buildings, do pieces stick to it? */
+{
+    static BYTE *ball;
+    static int frame;
+    BYTE *scene = *(BYTE **)(player + 0x610);
+    List *pieces = objects(scene, TYPE_PIECE);
+    float m[16] = {0};
+    unsigned i, near_it = 0;
+    if (!test_ball_at[0] && !test_ball_at[1] && !test_ball_at[2]) { if (ball) drop_shield(scene, ball); ball = NULL; test_ball_wide = -1; return; }
+    if (!ball && !(ball = make_shield(scene, closest_enemy(player), 0))) { if (frame++ % 100 == 0) mega->log("test: no ball"); return; }
+    m[0] = m[5] = m[10] = test_ball_wide; m[15] = 1; memcpy(m + 12, test_ball_at, 12);
+    place_object(ball, m);
+    *(DWORD *)(ball + 0x10c) = (*(DWORD *)(ball + 0x10c) & ~0x1e) | test_mark;
+    draw_late(ball);
+    for (i = 0; pieces && i < pieces->count; i++) near_it += apart(place_of(pieces->items[i]), test_ball_at) < test_ball_wide * 1.3f;
+    if (frame++ % 60 == 0) mega->log("test: ball %p flags %08lx, %u pieces in the city, %u at the ball", ball, *(DWORD *)(ball + 0x10c), pieces ? pieces->count : 0, near_it);
+}
+
 static void test_film(BYTE *player)
 {
     static float eye[3], spot[3], turn, left;
@@ -506,7 +597,10 @@ static void test_aim(BYTE *player)
             mega->log("test: watching a %s that's about to be cut", enemies[hunters[foe].kind].name);
         }
     }
+    do_crash = test_landing;
     if (link.aim == 6) test_film(player);
+    if (test_ball_wide > 0) test_ball(player);
+    if (war.on || test_ball_wide < 0) test_clump(player);
     if (link.aim == 5) {
         int i;
         float to[3];
