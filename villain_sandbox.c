@@ -9446,6 +9446,84 @@ static void run_raid(BYTE *player, int i, List *list, float seconds)
 }
 static int ship_of(int team) { int i; for (i = 0; i < COUNT(hunters); i++) if (can_fight(i) && hunters[i].kind == SHIP_KIND && hunters[i].team == team) return i; return -1; }
 
+/* The lit panels under a Mothership are one model that all of them share, blue the way the game made it. The red team's ship gets
+ * a red copy: while that ship is drawn, the copy stands in for the model. In a war the game doesn't paint the panels again. */
+#define RUNES_DRAW_SLOT  0xa053e0       /* CUfoRunes draws: thiscall(runes) */
+#define RUNES_MODEL      0xa8bc84
+#define COPY_MODEL       0x861fa0       /* thiscall(model, from, 1, 1, -1) */
+#define MODEL_COLOURS    0x40           /* 4 bytes for each point, and how many */
+#define MODEL_CARD       0x124          /* the video card's copy of those */
+#define FILL_CARD        0x8ab8f0       /* thiscall(card, from, bytes, 1) */
+static void (__thiscall *real_runes_draw)(BYTE *);
+static BYTE *red_runes, *red_runes_of, *last_red;       /* the copy, the model it was made from, and the last red Mothership */
+
+static int is_red_ship(const BYTE *ufo)
+{
+    int i;
+    for (i = 0; ufo && i < COUNT(hunters); i++) {
+        if (hunters[i].ufo != ufo) continue;
+        if (hunters[i].team == 1) last_red = hunters[i].ufo;
+        else if (last_red == ufo) last_red = NULL;
+        return hunters[i].team == 1;
+    }
+    return ufo && ufo == last_red;      /* one that's falling keeps its colour */
+}
+
+/* Red where it was blue, and hardly any of the other two. */
+static void make_red(BYTE *colours, unsigned count)
+{
+    unsigned i;
+    for (i = 0; i < count; i++) {
+        BYTE *c = colours + 4 * i, was = c[0];
+        c[0] = c[2];
+        c[2] = was;
+        if (c[0] > c[2]) { c[1] = (BYTE)(c[1] / 5); c[2] = (BYTE)(c[2] / 5); }
+        else { c[1] = (BYTE)(c[1] / 5); c[0] = (BYTE)(c[0] / 5); }
+    }
+}
+
+static int have_red_runes(void)
+{
+    BYTE *from = GLOBAL(BYTE *, RUNES_MODEL), *colours;
+    unsigned count, first;
+    if (!from || !(count = *(unsigned *)(from + MODEL_COLOURS + 4))) return 0;
+    if (red_runes && red_runes_of == from) return 1;
+    if (red_runes) drop_model(&red_runes);
+    red_runes = NULL;
+    ((BYTE **(__thiscall *)(BYTE **, const char *))AT(0x464cc0))(&red_runes, (const char *)AT(0xa5c66b));
+    if (!red_runes) return 0;
+    ((void (__thiscall *)(BYTE *, BYTE *, int, int, int))AT(COPY_MODEL))(red_runes, from, 1, 1, -1);
+    red_runes_of = from;
+    colours = *(BYTE **)(red_runes + MODEL_COLOURS);
+    if (!colours || *(unsigned *)(red_runes + MODEL_COLOURS + 4) != count) return 0;
+    first = *(unsigned *)colours;
+    make_red(colours, count);
+    ((void (__thiscall *)(BYTE *, const void *, unsigned, int))AT(FILL_CARD))(red_runes + MODEL_CARD, colours, 4 * count, 1);
+    *(int *)(red_runes + MODEL_CARD + 0x28) = -1;
+    *(int *)(red_runes + MODEL_CARD + 0x2c) = 4;
+    mega->log("the red Mothership gets red panels: %u points, %08x is %08x now", count, first, *(unsigned *)colours);
+    return 1;
+}
+
+static void __attribute__((thiscall, force_align_arg_pointer)) my_runes_draw(BYTE *runes)
+{
+    BYTE *shared = GLOBAL(BYTE *, RUNES_MODEL);
+    if (is_red_ship(*(BYTE **)(runes + ATTACK_OF)) && have_red_runes()) GLOBAL(BYTE *, RUNES_MODEL) = red_runes;
+    real_runes_draw(runes);
+    GLOBAL(BYTE *, RUNES_MODEL) = shared;
+}
+
+static int connect_runes(void)
+{
+    void **slot = (void **)AT(RUNES_DRAW_SLOT);
+    DWORD old;
+    if (*slot != (void *)AT(0x651e40) || !VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old)) return 0;
+    real_runes_draw = (void (__thiscall *)(BYTE *))*slot;
+    *slot = (void *)my_runes_draw;
+    VirtualProtect(slot, sizeof *slot, old, &old);
+    return 1;
+}
+
 /* How much room there is between this Mothership and the other team's, more than there has to be, and the way from there to here. */
 static float ship_room(int i, const float *place, float *way)
 {
@@ -13132,6 +13210,7 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
     if (!connect_menu()) mega->log("Free Mode may stay locked until a menu is opened and closed");
     if (!show_free_in_vr()) mega->log("Free Mode stays out of the menu in VR");
     if (!connect_pitch()) mega->log("the stick doesn't look up and down in VR");
+    if (!connect_runes()) mega->log("the red Mothership keeps blue panels");
     if (!connect_light()) mega->log("planets stay dark when their star is gone");
     real_travel_step = (void (__thiscall *)(BYTE *, float))AT(UPDATE_SCENE);
     find_cars = (void (__thiscall *)(BYTE *, void *, void *, void *, int, unsigned, int))AT(FIND_CARS);
