@@ -257,6 +257,21 @@ static void test_do(BYTE *player, float seconds)
         else if (!strcmp(word, "goto")) move_player(player, n);
         else if (!strcmp(word, "fly")) { memcpy(link.fly, n, 12); link.flies = n[3]; }
         else if (!strcmp(word, "side")) { link.side = n[0]; link.sides = n[1]; }
+        else if (!strcmp(word, "see")) {        /* so far from the Mothership, and so high, with the city behind it */
+            int i, k;
+            for (i = 0; i < COUNT(hunters) && !(hunters[i].ufo && hunters[i].kind == SHIP_KIND); i++) {}
+            if (i < COUNT(hunters)) {
+                const float *ship = place_of(hunters[i].ufo);
+                float to[3] = {ship[0], 0, ship[2]}, way[3];
+                if (!make_unit(to)) to[0] = 1;
+                for (k = 0; k < 3; k++) to[k] = k == 1 ? n[1] : ship[k] + to[k] * n[0];
+                for (k = 0; k < 3; k++) way[k] = ship[k] - (k == 1 ? n[2] : 0) - to[k];
+                make_unit(way);
+                move_player(player, to);
+                memcpy(link.look, way, 12);
+                link.aim = 2;
+            }
+        }
         else if (!strcmp(word, "aim")) link.aim = (int)n[0];
         else if (!strcmp(word, "look")) { memcpy(link.look, n, 12); link.aim = 2; }
         else if (!strcmp(word, "key")) { test_key = (int)n[0]; link.wait = 0.15f; }
