@@ -10,7 +10,7 @@
 #define INPUT            0xa8256c       /* +0x40: what the mouse does, buttons from +0xc on */
 #define IN_FRONT         0x888eb0       /* is the game's window in front? */
 static struct {
-    char lines[64][96];
+    char lines[256][96];
     int next, count, was_held[2], aim, sideways, picked, ended;
     float wait, fly[3], flies, side, sides, hold[2], off[2], look[3], frames, since, sweep, sweeps, across[3], beside, calm;
     BYTE *item;
@@ -316,6 +316,7 @@ static void test_do(BYTE *player, float seconds)
         else if (!strcmp(word, "health")) health.left = n[0];
         else if (!strcmp(word, "buy") && n[0] >= 0 && n[0] < SHOP) buy((int)n[0]);
         else if (!strcmp(word, "war")) { war_team[0] = (int)n[0]; war_team[1] = (int)n[1]; war_size = (int)n[2] % 10; war_ships = (int)n[2] / 10 % 10; war_launches = (int)n[2] / 100; start_war(player); }      /* in war_kinds, war_kinds, war_sizes */
+        else if (!strcmp(word, "burgers")) war_burgers = (int)n[0];
         else if (!strcmp(word, "unseen")) unseen = (int)n[0];
         else if (!strcmp(word, "calm")) link.calm = n[0];           /* they hold their fire */
         else if (!strcmp(word, "beside")) link.beside = n[0];      /* aims so many degrees next to it, to the right */
@@ -323,6 +324,7 @@ static void test_do(BYTE *player, float seconds)
         else if (!strcmp(word, "row")) rogue.row = (int)n[0];       /* the line of the shop */
         else if (!strcmp(word, "enter")) { if (rogue.row >= NEXT_WAVE) { rogue.risk = rogue.row == RISK_ROW; next_wave(); } else if (rogue.row == SWAP_ROW) swap_shop(); else buy_offer(rogue.row); }
         else if (!strcmp(word, "only")) waves.to_come = bosses_in(waves.number);        /* no others with the boss */
+        else if (!strcmp(word, "bosses")) { waves.to_come += (int)n[1] - bosses_in(waves.number); waves.bosses = (int)n[0]; }      /* which of boss_kinds come, and how many that is */
         else if (!strcmp(word, "boss")) { memcpy(link.off_boss, n, 12); link.aim = 5; }     /* stay there from the boss, and look at it */
         else if (!strcmp(word, "hit")) { int i, n1 = (int)n[0]; for (i = 0; i < COUNT(hunters); i++) if (hunters[i].ufo && (hunters[i].boss ? n1 > 0 : n1 < 0 && is_armored(i))) { hit_boss(i, abs(n1)); if (n1 < 0) break; } }      /* the bosses so many times, or with less than 0 the first Burger */
         else if (!strcmp(word, "kill1")) { BYTE *ufo = closest_enemy(player); if (ufo) do_kill(ufo, place_of(ufo)); }
