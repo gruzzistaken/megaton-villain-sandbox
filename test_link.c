@@ -15,6 +15,7 @@ static struct {
     float wait, fly[3], flies, side, sides, hold[2], off[2], look[3], frames, since, sweep, sweeps, across[3], beside, calm;
     BYTE *item;
     float watch[3]; char until[16];
+    float off_boss[3];
     float cut[2], was[3]; BYTE *victim; float *late, *lasts; int seen, held;       /* the next enemy a laser cuts in half */
 } link;
 static void test_path(char *out, const char *name) { snprintf(out, MAX_PATH, "%.*s%s", (int)(strrchr(settings_path, '\\') + 1 - settings_path), settings_path, name); }
@@ -321,6 +322,9 @@ static void test_do(BYTE *player, float seconds)
         else if (!strcmp(word, "foe")) { next_kind = (int)n[0]; if (waves.to_come < 1) waves.to_come = 1; want_spawn = 1; }     /* one of the wave, of this kind */
         else if (!strcmp(word, "row")) rogue.row = (int)n[0];       /* the line of the shop */
         else if (!strcmp(word, "enter")) { if (rogue.row >= NEXT_WAVE) { rogue.risk = rogue.row == RISK_ROW; next_wave(); } else if (rogue.row == SWAP_ROW) swap_shop(); else buy_offer(rogue.row); }
+        else if (!strcmp(word, "only")) waves.to_come = bosses_in(waves.number);        /* no others with the boss */
+        else if (!strcmp(word, "boss")) { memcpy(link.off_boss, n, 12); link.aim = 5; }     /* stay there from the boss, and look at it */
+        else if (!strcmp(word, "hit")) { int i, n1 = (int)n[0]; for (i = 0; i < COUNT(hunters); i++) if (hunters[i].ufo && (hunters[i].boss ? n1 > 0 : n1 < 0 && is_armored(i))) { hit_boss(i, abs(n1)); if (n1 < 0) break; } }      /* the bosses so many times, or with less than 0 the first Burger */
         else if (!strcmp(word, "kill1")) { BYTE *ufo = closest_enemy(player); if (ufo) do_kill(ufo, place_of(ufo)); }
         else if (!strcmp(word, "next")) next_wave();
         else if (!strcmp(word, "die")) { health.calm = 0; hurt(1e9f); }
@@ -455,6 +459,15 @@ static void test_aim(BYTE *player)
             link.aim = 4;
             mega->log("test: watching a %s that's about to be cut", enemies[hunters[foe].kind].name);
         }
+    }
+    if (link.aim == 5) {
+        int i;
+        float to[3];
+        for (i = 0; i < COUNT(hunters) && !(hunters[i].ufo && hunters[i].boss); i++) {}
+        if (i < COUNT(hunters)) memcpy(link.was, place_of(hunters[i].ufo), 12);
+        for (k = 0; k < 3; k++) { to[k] = link.was[k] + link.off_boss[k]; link.look[k] = -link.off_boss[k]; }
+        if (do_height(to) > 5) move_player(player, to);
+        make_unit(link.look);
     }
     if (link.aim == 4 && link.held > 0) {   /* the ray misses it until the camera is still */
         int i;

@@ -453,7 +453,7 @@ static void show_banner(const char *big, const char *small, int time)
     banner.until = GetTickCount() + time;
 }
 static void show_wave(void);
-static const struct { int kind, from; } wave_kinds[] = {{5, 1}, {0, 2}, {1, 3}, {4, 4}, {11, 5}, {7, 7}, {8, 10}, {13, 13}};       /* in enemies[], and the first wave with it */
+static const struct { int kind, from; } wave_kinds[] = {{5, 1}, {0, 2}, {1, 3}, {4, 4}, {11, 5}, {7, 7}, {9, 8}, {8, 10}, {13, 13}};       /* in enemies[], and the first wave with it */
 /* A run stays in one city, inside a dome that you only see when you're close to it. The middle of the city is 0 0 0 there. */
 #define WALL_HIGH        5000.0f        /* m, at most */
 #define WALL_SEEN        400.0f
@@ -7241,6 +7241,12 @@ static char __attribute__((fastcall, force_align_arg_pointer)) my_ufo_states(BYT
 #define MAGNET_PUSH        4.0f
 #define FAN_SHOTS        5              /* a Delusion: that many at once, side by side, and then it's somewhere else */
 #define FAN_WIDE         0.07f          /* radians between two */
+#define GUARD_REACH      350.0f         /* a Burger: nothing can hurt the others that are this close to it, so it has to go first */
+#define GUARD_BEHIND     90.0f          /* it hides behind them */
+#define ARMOR_LIVES      3              /* a Burger has hardly any place to hit, so a hit anywhere counts */
+#define GUARD_CALLS      2              /* so many come when a boss has half its hits left, and those shield only the boss */
+#define GUARD_WAIT       12.0f          /* s, the shield is already there when they aren't yet */
+#define GUARD_SIDE       120.0f         /* m, they go around it */
 #define KEEPS_FAR        500.0f         /* these stay between here */
 #define KEEPS_NEAR       250.0f         /* and here */
 #define BOSS_NEAR        6.0f           /* m from it that still hits it */
@@ -7264,7 +7270,7 @@ static char __attribute__((fastcall, force_align_arg_pointer)) my_ufo_states(BYT
 #define WORM_HURTS       30.0f
 #define RAM_PUSH         5.0f           /* the game's own megaton pushes you as hard */
 #define SMASH_SPEED      200.0f         /* m/s. When you fly at least this fast, you go through them */
-enum { RAMS, WALKS, SHOOTS, SPINS, PULLS, BLINKS, CHARGES, BEAMS, SLAMS, BURROWS };      /* the last four are bosses */
+enum { RAMS, WALKS, SHOOTS, SPINS, PULLS, BLINKS, GUARDS, CHARGES, BEAMS, SLAMS, BURROWS };      /* the last four are bosses */
 static int job_of(int kind)
 {
     switch (kind) {
@@ -7273,6 +7279,7 @@ static int job_of(int kind)
     case 7: return SPINS;
     case 8: return PULLS;
     case 13: return BLINKS;
+    case 9: return GUARDS;
     case 17: return CHARGES;
     case 14: return BEAMS;
     case 10: return SLAMS;
@@ -7280,7 +7287,7 @@ static int job_of(int kind)
     }
     return RAMS;
 }
-static struct { BYTE *ufo; int kind, job, boss, soft, jumped, slices; float rest; int laser, shoots, burst, chases, on, steered, pulled, dazed; float age, leaves, place[3], speed[3], half, time, end[3], burnt, turn[4], hit_at; int faces, tough, lives, struck, doses, team, foe, fell, tries, launched, raids; float hp, thinks, firing; float poison, out[3]; BYTE *dot; } hunters[16];
+static struct { BYTE *ufo, *charge; int guard, calls, called; float told, waits, round, struck_at, shell; int kind, job, boss, soft, jumped, slices; float rest; int laser, shoots, burst, chases, on, steered, pulled, dazed; float age, leaves, place[3], speed[3], half, time, end[3], burnt, turn[4], hit_at; int faces, tough, lives, struck, doses, team, foe, fell, tries, launched, raids; float hp, thinks, firing; float poison, out[3]; BYTE *dot; } hunters[16];
 static struct { float place[3], speed[3], left; int team; float hurts, blast; } bolts[48];
 static struct { BYTE *was[64]; int count, kind; float left; } spawned = {.kind = -1};
 
@@ -7362,6 +7369,11 @@ static void find_spawned(List *list, float seconds)
             continue;
         }
         if (hunters[k].chases && waves.to_come > 0) waves.to_come--;
+        for (n = 0; n < COUNT(hunters) && hunters[k].job == GUARDS && !hunters[k].charge; n++) if (hunters[n].ufo && hunters[n].calls > 0) {
+            hunters[k].charge = hunters[n].ufo;
+            hunters[k].round = --hunters[n].calls * 6.2831853f / GUARD_CALLS;
+            mega->log("enemy %p shields the boss %p", ufo, hunters[n].ufo);
+        }
         mega->log("enemy %p %s", ufo, !hunters[k].chases ? "fires at you" : hunters[k].laser ? "comes to fire at you" : hunters[k].shoots ? "comes to shoot at you" : hunters[k].boss ? "is a boss" : hunters[k].job == RAMS ? "comes to ram you" : "comes after you its own way");
     }
     if ((spawned.left -= seconds) <= 0) { spawned.kind = -1; war.next = war.launches = 0; next_raider = -1; }
@@ -7660,10 +7672,11 @@ static float dots_left(BYTE **dots, int n)
 }
 
 /* The one with the ray takes more hits than the others, and a boss even more. */
-static int lives_of(int i) { return hunters[i].boss ? waves.number == LAST_WAVE ? 10 : smaller(8 + 2 * (waves.number / 5), 20) : hunters[i].laser ? WALKER_LIVES : 1; }
+static int is_armored(int i) { return hunters[i].job == GUARDS; }
+static int lives_of(int i) { return is_armored(i) ? ARMOR_LIVES : hunters[i].boss ? waves.number == LAST_WAVE ? 10 : smaller(8 + 2 * (waves.number / 5), 20) : hunters[i].laser ? WALKER_LIVES : 1; }
 static void say_lives(int i)
 {
-    say("The %s takes %d more hit%s", hunters[i].boss ? enemies[hunters[i].kind].name : "laser walker", hunters[i].lives, hunters[i].lives == 1 ? "" : "s");
+    say("The %s takes %d more hit%s", hunters[i].boss || is_armored(i) ? enemies[hunters[i].kind].name : "laser walker", hunters[i].lives, hunters[i].lives == 1 ? "" : "s");
 }
 static void run_tough(int i)
 {
@@ -7683,6 +7696,20 @@ static void run_tough(int i)
     mega->log("enemy %p was hit on a red dot, %d to go", hunters[i].ufo, left);
 }
 
+static float shield_wide(int i)         /* all of it has to fit inside, also when it opens up or turns */
+{
+    float now = apart(box_of(hunters[i].ufo), box_of(hunters[i].ufo) + 3) / 2;
+    if (now > hunters[i].shell && now < 400) hunters[i].shell = now;
+    return fmaxf(hunters[i].shell, hunters[i].half) * 1.04f + 3;
+}
+/* Whether a Burger keeps this one from being hurt. A megaton goes through that. */
+static int is_guarded(int i)
+{
+    if (!hunters[i].guard || (int)(megaton_until - GetTickCount()) > 0) return 0;
+    hunters[i].struck_at = hunters[i].age;
+    if (hunters[i].age - hunters[i].told > 1) { hunters[i].told = hunters[i].age; say("A Burger shields it! Destroy the Burger first"); mega->log("enemy %p is shielded", hunters[i].ufo); }
+    return 1;
+}
 static int slice_kill(BYTE *ufo);
 void *kill_go;
 __attribute__((naked)) void game_kills(void)
@@ -7698,7 +7725,9 @@ static void __attribute__((thiscall, force_align_arg_pointer)) my_kill(BYTE *ufo
     BYTE *dots[16];
     if (slice_kill(ufo)) return;
     for (i = 0; i < COUNT(hunters); i++) {
-        if (hunters[i].ufo != ufo || hunters[i].lives <= 1 || is_dying(ufo)) continue;
+        if (hunters[i].ufo != ufo || is_dying(ufo)) continue;
+        if (is_guarded(i)) return;
+        if (hunters[i].lives <= 1) continue;
         n = find_dots(ufo, dots, COUNT(dots), 0, 0);
         if (n && dots_left(dots, n) <= 0) break;
         if (hunters[i].hit_at && hunters[i].age - hunters[i].hit_at < 0.4f) return;         /* still the same hit */
@@ -7719,18 +7748,18 @@ static void hit_boss(int i, int many)
 {
     BYTE *dots[16];
     int n, k;
-    if (!hunters[i].ufo || !hunters[i].boss || hunters[i].leaves || is_dying(hunters[i].ufo) || !hunters[i].lives) return;
+    if (!hunters[i].ufo || !(hunters[i].boss || is_armored(i)) || hunters[i].leaves || is_dying(hunters[i].ufo) || !hunters[i].lives || is_guarded(i)) return;
     hunters[i].hit_at = hunters[i].age;
     if ((hunters[i].lives -= many) <= 0) {
         hunters[i].lives = 1;
-        mega->log("boss %p is beaten", hunters[i].ufo);
+        mega->log("%s %p is beaten", hunters[i].boss ? "boss" : "Burger", hunters[i].ufo);
         do_kill(hunters[i].ufo, place_of(hunters[i].ufo));
         return;
     }
     n = find_dots(hunters[i].ufo, dots, COUNT(dots), 0, 0);
     for (k = 0; k < n; k++) *(float *)(dots[k] + DOT_LEFT) = (float)hunters[i].lives / n;
     say_lives(i);
-    mega->log("boss %p was hit, %d to go", hunters[i].ufo, hunters[i].lives);
+    mega->log("%s %p was hit, %d to go", hunters[i].boss ? "boss" : "Burger", hunters[i].ufo, hunters[i].lives);
 }
 /* What takes health off a red dot: 1 for a shot that hits it, less for one that lands next to it. With the last step of the
  * curve that's a third less. */
@@ -7746,6 +7775,12 @@ __attribute__((naked)) void game_hurts(void)
 static int (__thiscall *hurt_it)(BYTE *, const float *, const float *, float, int, const char *);
 static int __attribute__((thiscall, force_align_arg_pointer)) my_hurt(BYTE *dot, const float *at, const float *way, float much, int simple, const char *by)
 {
+    int i, k;
+    for (i = 0; i < COUNT(hunters); i++) {
+        BYTE *dots[16];
+        if (!hunters[i].ufo || !hunters[i].guard) continue;
+        for (k = find_dots(hunters[i].ufo, dots, COUNT(dots), 0, 0); k-- > 0;) if (dots[k] == dot && is_guarded(i)) return 0;
+    }
     if (soft_blast() && (by == (char *)AT(BY_SHOT) || by == (char *)AT(BY_BLAST)) && (int)(megaton_until - GetTickCount()) <= 0) {
         much *= SOFTER;
         mega->log("a soft blast takes %.2f off a red dot that has %.2f", much, *(float *)(dot + DOT_LEFT));
@@ -7765,7 +7800,7 @@ static void shot_landed(BYTE *shot)
     if (!rogue.on) return;
     for (i = 0; i < COUNT(hunters); i++) {
         const float *box;
-        if (!hunters[i].ufo || !hunters[i].boss) continue;
+        if (!hunters[i].ufo || !(hunters[i].boss || is_armored(i))) continue;
         box = box_of(hunters[i].ufo);
         for (in = in_there = 1, k = 0; k < 3; k++) {
             if (at[k] < box[k] - BOSS_NEAR || at[k] > box[k + 3] + BOSS_NEAR) in = 0;
@@ -7826,7 +7861,7 @@ static void better_blast(BYTE *shot, float seconds)
 }
 static void strike(int i)
 {
-    if (hunters[i].boss) hit_boss(i, 1);
+    if (hunters[i].boss || is_armored(i)) hit_boss(i, 1);
     else do_kill(hunters[i].ufo, place_of(hunters[i].ufo));
 }
 static void run_poison(int i, float seconds)
@@ -8149,10 +8184,54 @@ static void run_worm(BYTE *player, int i, float *place, const float *at, const f
     if (make_unit(way)) { turn_between(nose, way, hunters[i].turn); hunters[i].faces = 1; }
 }
 
+/* Who it shields and hides behind: its boss, or else the closest one that isn't a Burger too. -1 when it's alone, and then it rams
+ * like the others. */
+static int hunter_of(const BYTE *ufo) { int i; for (i = 0; ufo && i < COUNT(hunters); i++) if (hunters[i].ufo == ufo) return i; return -1; }
+static int guards_who(int i)
+{
+    float best = 1e30f, away;
+    int k = hunter_of(hunters[i].charge), who = -1;
+    if (k >= 0 && !hunters[k].leaves && !is_dying(hunters[k].ufo)) return k;
+    for (k = 0; k < COUNT(hunters); k++) {
+        if (k == i || !hunters[k].ufo || !hunters[k].chases || hunters[k].leaves || hunters[k].job == GUARDS || is_dying(hunters[k].ufo)) continue;
+        if ((away = apart(place_of(hunters[k].ufo), place_of(hunters[i].ufo))) < best) { best = away; who = k; }
+    }
+    return who;
+}
+static void run_guards(float seconds)
+{
+    int i, k;
+    for (i = 0; i < COUNT(hunters); i++) {
+        int was = hunters[i].guard;
+        hunters[i].guard = 0;
+        if (!rogue.on || !hunters[i].ufo || !hunters[i].chases || hunters[i].job == GUARDS || hunters[i].leaves || is_dying(hunters[i].ufo)) continue;
+        if (hunters[i].boss) {
+            if (!hunters[i].called && hunters[i].lives > 0 && hunters[i].lives <= lives_of(i) / 2 && wave_runs()) {
+                hunters[i].called = 1;
+                hunters[i].calls = GUARD_CALLS;
+                hunters[i].waits = GUARD_WAIT;
+                waves.to_come += GUARD_CALLS;
+                waves.wait = fminf(waves.wait, 0.5f);
+                show_banner("SHIELDED", "Destroy the Burgers that shield the boss", BANNER_LASTS);
+                mega->log("the boss %p has %d hits left and calls %d Burgers", hunters[i].ufo, hunters[i].lives, GUARD_CALLS);
+            }
+            if (hunters[i].calls > 0 && (hunters[i].waits -= seconds) > 0) hunters[i].guard = -1;
+        }
+        for (k = 0; k < COUNT(hunters); k++) {
+            if (!hunters[k].ufo || hunters[k].job != GUARDS || hunters[k].leaves || is_dying(hunters[k].ufo)) continue;
+            if (hunter_of(hunters[k].charge) >= 0 ? hunters[k].charge == hunters[i].ufo : !hunters[i].boss && hunters[k].age >= 1 && apart(place_of(hunters[k].ufo), place_of(hunters[i].ufo)) < GUARD_REACH + hunters[k].half) hunters[i].guard = k + 1;
+        }
+        if (hunters[i].guard && !was) { hunters[i].told = -9; mega->log("enemy %p is behind a shield, %.0f m from its middle, it was %.0f m when it came", hunters[i].ufo, shield_wide(i), hunters[i].half); }
+        if (!hunters[i].guard && was) { mega->log("the shield of enemy %p is gone", hunters[i].ufo); if (hunters[i].boss) say("The shield is down!"); }
+    }
+}
+
 /* It's gone without being beaten, so another one comes. */
 static void comes_again(int i)
 {
-    int k;
+    int k = hunter_of(hunters[i].charge);
+    if (hunters[i].charge && k < 0) return;     /* its boss is gone, and calls new ones when it's back */
+    if (k >= 0) { hunters[k].calls++; hunters[k].waits = GUARD_WAIT; }
     waves.to_come++;
     for (k = 0; k < COUNT(boss_kinds); k++) if (hunters[i].boss && boss_kinds[k] == hunters[i].kind) waves.bosses |= 1 << k;
 }
@@ -8164,7 +8243,8 @@ static int run_hunter(BYTE *player, int i, float fast, const float *his_speed, f
     const float *at = (float *)(player + 0x194);
     BYTE *ufo = hunters[i].ufo;
     float place[3], way[3], away, want, high, low, half;
-    int k, walks, job = hunters[i].job, keeps = job == SHOOTS || job == SPINS || job == PULLS || job == BLINKS || job == BEAMS;
+    int k, walks, job = hunters[i].job, keeps = job == SHOOTS || job == SPINS || job == PULLS || job == BLINKS || job == BEAMS, who = job == GUARDS && !hunters[i].leaves ? guards_who(i) : -1;
+    keeps |= who >= 0;
     if (hunters[i].steered) memcpy(place, hunters[i].place, 12);
     else memcpy(place, place_of(ufo), 12);
     if (!hunters[i].half) {
@@ -8174,8 +8254,8 @@ static int run_hunter(BYTE *player, int i, float fast, const float *his_speed, f
     }
     half = hunters[i].half;
     hunters[i].age += seconds;
-    if (hunters[i].laser || hunters[i].boss) run_tough(i);
-    if (hunters[i].boss && hunters[i].chases) burn_boss(player, i);
+    if (hunters[i].laser || hunters[i].boss || is_armored(i)) run_tough(i);
+    if ((hunters[i].boss || is_armored(i)) && hunters[i].chases) burn_boss(player, i);
     for (k = 0; k < 3; k++) way[k] = at[k] - place[k];
     away = sqrtf(dot(way, way));
     if (!hunters[i].chases && !(away < HUNT_LOST)) return 0;
@@ -8212,6 +8292,7 @@ static int run_hunter(BYTE *player, int i, float fast, const float *his_speed, f
         if (fast < SMASH_SPEED) knock(player, place, RAM_PUSH, 25, "An enemy rammed you!");
         else { mega->log("he flew through enemy %p at %.0f m/s", ufo, fast); earn(HIT_ENEMY); }
         do_play(BUILDING_BLAST, place, 5, 0, 0);
+        hunters[i].lives = hunters[i].guard = 0;        /* nothing saves it from that */
         do_kill(ufo, place);
         return 0;
     }
@@ -8227,7 +8308,16 @@ static int run_hunter(BYTE *player, int i, float fast, const float *his_speed, f
     }
     want = fmaxf(wave_speed(waves.number), fminf(away / 3, 1500));
     if (hunters[i].shoots) want = away > BOLT_FAR ? want : away < BOLT_NEAR ? -BOLT_BACKS : 0;
-    else if (keeps && !(job == PULLS && hunters[i].burst)) want = away > KEEPS_FAR + half ? want : away < KEEPS_NEAR + half ? -BOLT_BACKS : 0;
+    else if (who >= 0) {                    /* around its boss, or on the other side of the one it hides behind */
+        const float *front = place_of(hunters[who].ufo);
+        float out[3], far_off = hunters[who].half + half + (hunters[i].charge ? GUARD_SIDE : GUARD_BEHIND);
+        for (k = 0; k < 3; k++) out[k] = front[k] - at[k];
+        if (hunters[i].charge) { hunters[i].round += 0.35f * seconds; out[0] = cosf(hunters[i].round); out[1] = 0.25f; out[2] = sinf(hunters[i].round); }
+        if (!make_unit(out)) out[1] = 1;
+        for (k = 0; k < 3; k++) way[k] = front[k] + out[k] * far_off - place[k];
+        away = sqrtf(dot(way, way));
+        want = fminf(away * 1.5f, wave_speed(waves.number) * 1.5f + away / 3);
+    } else if (keeps && !(job == PULLS && hunters[i].burst)) want = away > KEEPS_FAR + half ? want : away < KEEPS_NEAR + half ? -BOLT_BACKS : 0;
     if (job == SPINS && hunters[i].time >= SPIN_RESTS) want = 0;       /* it stands still, so the ring shows where the ray goes */
     if (job == CHARGES) want = hunters[i].rest > 0 ? away < 350 + half ? -200 : 0 : want * 1.2f;
     if (job == SLAMS && !hunters[i].leaves) { want = run_slam(player, i, place, way, seconds); away = sqrtf(dot(way, way)); }
@@ -9606,6 +9696,215 @@ static void run_halves(BYTE *player, float seconds)
     if (!left) halves_going = 0;
 }
 
+/* ---- the force field around what a Burger shields: a ball of six-sided cells, bright where they meet. It's made once, 1 m from
+ * its middle to its side, and every shield is that one but bigger. */
+#define SHIELD_FINE      5              /* so many cells along an edge of the 20 triangles it starts as */
+#define SHIELD_FAINT     0.10f          /* how bright the inside of a cell is */
+#define SHIELD_LINE      0.80f          /* where the bright part starts, from the middle of a cell to its side */
+#define SHIELD_GROWS     0.5f           /* s */
+static BYTE *shield_models[2], *shield_look, *shields_scene;         /* the ball, and the beam: 1 m long and wide, the game's own rays are always white */
+static struct { BYTE *object; float age, wide, turn; } shields[COUNT(hunters)];
+static BYTE *guard_beams[2][COUNT(hunters)];       /* of the Burgers with a boss, and to each of the others that has a shield */
+static float shield_light(float deep) { return deep; }
+static void shield_corner(Corner *c, const float *at, float light)
+{
+    int k;
+    memset(c, 0, sizeof *c);
+    memcpy(c->at, at, 12);
+    make_unit(c->at);
+    memcpy(c->face, c->at, 12);
+    for (k = 0; k < 3; k++) c->q[k] = c->at[k];
+    c->uv[0] = c->uv[1] = 0.5f;
+    c->deep = light;
+}
+static int shield_side(Heap *heap, const Corner *a, const Corner *b, const Corner *c)       /* only to be seen from outside, or the far side makes a mess of it */
+{
+    float u[3], v[3], n[3];
+    int k;
+    for (k = 0; k < 3; k++) { u[k] = b->at[k] - a->at[k]; v[k] = c->at[k] - a->at[k]; }
+    cross(n, u, v);
+    return dot(n, a->at) > 0 ? put_triangle(heap, a, b, c) : put_triangle(heap, a, c, b);
+}
+static int shield_cells(Heap *heap)
+{
+    static const float g = 1.618034f;
+    const float tip[12][3] = {{-1, g, 0}, {1, g, 0}, {-1, -g, 0}, {1, -g, 0}, {0, -1, g}, {0, 1, g}, {0, -1, -g}, {0, 1, -g}, {g, 0, -1}, {g, 0, 1}, {-g, 0, -1}, {-g, 0, 1}};
+    static const BYTE side[20][3] = {{0, 11, 5}, {0, 5, 1}, {0, 1, 7}, {0, 7, 10}, {0, 10, 11}, {1, 5, 9}, {5, 11, 4}, {11, 10, 2}, {10, 7, 6}, {7, 1, 8},
+        {3, 9, 4}, {3, 4, 2}, {3, 2, 6}, {3, 6, 8}, {3, 8, 9}, {4, 9, 5}, {2, 4, 11}, {6, 2, 10}, {8, 6, 7}, {9, 8, 1}};
+    int t, x, y, half, k, n, m;
+    for (t = 0; t < 20; t++) for (x = 0; x < SHIELD_FINE; x++) for (y = 0; x + y < SHIELD_FINE; y++) for (half = 0; half < 2; half++) {
+        float p[3][3], middle[3] = {0};
+        if (half && x + y + 1 >= SHIELD_FINE) continue;
+        for (n = 0; n < 3; n++) {                       /* the corners are the middles of three cells, and the middle is where they meet */
+            float u = (float)(x + (half ? n != 1 : n == 1)), v = (float)(y + (half ? n != 0 : n == 2)), w = SHIELD_FINE - u - v;
+            for (k = 0; k < 3; k++) p[n][k] = tip[side[t][0]][k] * w + tip[side[t][1]][k] * u + tip[side[t][2]][k] * v;
+            make_unit(p[n]);
+            for (k = 0; k < 3; k++) middle[k] += p[n][k] / 3;
+        }
+        make_unit(middle);
+        for (n = 0; n < 3; n++) for (m = 1; m < 3; m++) {
+            Corner in, edge[2], line[2];
+            float between[3], to[3];
+            for (k = 0; k < 3; k++) between[k] = p[n][k] + p[(n + m) % 3][k];
+            make_unit(between);
+            shield_corner(&in, p[n], SHIELD_FAINT);
+            shield_corner(&edge[0], middle, 1);
+            shield_corner(&edge[1], between, 1);
+            for (k = 0; k < 3; k++) to[k] = p[n][k] + (middle[k] - p[n][k]) * SHIELD_LINE;
+            shield_corner(&line[0], to, SHIELD_FAINT);
+            for (k = 0; k < 3; k++) to[k] = p[n][k] + (between[k] - p[n][k]) * SHIELD_LINE;
+            shield_corner(&line[1], to, SHIELD_FAINT);
+            if (!shield_side(heap, &in, &line[0], &line[1]) || !shield_side(heap, &line[0], &edge[0], &edge[1]) || !shield_side(heap, &line[0], &edge[1], &line[1])) return 0;
+        }
+    }
+    return 1;
+}
+/* A model of the game, for which lists ours needs. */
+static BYTE *any_model(BYTE *object, int deep)
+{
+    BYTE *model = *(BYTE **)(object + 0x110), *child;
+    int many = 0;
+    if (model && *(BYTE **)(model + 0x1c) && *(unsigned *)(model + 0x20) && *(unsigned *)(model + 0x50) >= *(unsigned *)(model + 0x20)) return model;
+    for (child = *(BYTE **)(object + FIRST_CHILD); child && deep < 6 && many++ < 100; child = *(BYTE **)(child + NEXT_CHILD)) if ((model = any_model(child, deep + 1))) return model;
+    return NULL;
+}
+static int beam_shape(Heap *heap)
+{
+    int k, n, in;
+    for (in = 0; in < 2; in++) for (n = 0; n < 8; n++) {
+        Corner c[4];
+        for (k = 0; k < 4; k++) {
+            float turn = (n + (k & 1)) * 0.7853982f, wide = in ? 0.45f : 1, at[3] = {cosf(turn) * wide, (float)(k >> 1), sinf(turn) * wide};
+            shield_corner(&c[k], (float[3]){at[0], 0, at[2]}, in ? 1 : 0.35f);
+            memcpy(c[k].at, at, 12);
+            memcpy(c[k].q, at, 12);
+        }
+        if (!put_triangle(heap, &c[0], &c[1], &c[2]) || !put_triangle(heap, &c[0], &c[2], &c[1]) || !put_triangle(heap, &c[1], &c[3], &c[2]) || !put_triangle(heap, &c[1], &c[2], &c[3])) return 0;
+    }
+    return 1;
+}
+static BYTE *make_shield(BYTE *scene, BYTE *ufo, int beam)
+{
+    static BYTE __attribute__((aligned(16))) step[0x1000];
+    static int failed;
+    BYTE *object = NULL, *like, **model = &shield_models[beam];
+    if (failed) return NULL;
+    step_in(step, scene);
+    if (!*model && (like = any_model(ufo, 0))) {
+        Heap heap = {0};
+        float middle[3];
+        DWORD start = GetTickCount();
+        if ((shield_look || (shield_look = copy_look("ufo_icoshield", "VillainShield"))) && (beam ? beam_shape(&heap) : shield_cells(&heap))) {
+            ((BYTE **(__thiscall *)(BYTE **, const char *))AT(0x464cc0))(model, (const char *)AT(0xa5c66b));
+            weld(&heap);
+            light_above = 0;
+            if (*model) add_to_model(model, &heap, shield_look, like, 0, shield_light);
+            for (unsigned n = 0; *model && n < *(unsigned *)(*model + 0x44); n++) {        /* its look has no colour of its own */
+                DWORD *c = *(DWORD **)(*model + 0x40) + n, lit = *c & 255;
+                *c = 0xff000000 | lit << 16 | lit * (beam ? 14 : 30) / 255 << 8 | lit * (beam ? 8 : 18) / 255;
+            }
+            if (*model && model_size(*model, middle)) finish_shape(model, 0);
+            mega->log("the %s has %u corners, made in %lu ms", beam ? "beam" : "force field", heap.count, GetTickCount() - start);
+        }
+        drop_heap(&heap);
+        if (!*model) { failed = 1; mega->log("there's no force field to see"); }
+    }
+    if (*model) object = new_object(model);
+    step_out(step);
+    return object;
+}
+static void drop_shield(BYTE *scene, BYTE *object)
+{
+    static BYTE __attribute__((aligned(16))) step[0x1000];
+    step_in(step, scene);
+    remove_piece(scene, object);
+    step_out(step);
+}
+/* The game draws clouds over everything you can see through, also when they're behind it. Its rays come after the clouds, so this
+ * goes on their list. The game doesn't draw the object itself then. */
+#define LATE_LIST        0x52c
+#define NOT_DRAWN        0x1000
+static void draw_late(BYTE *object)
+{
+    BYTE *lists = GLOBAL(BYTE *, 0xa8b844);
+    if (!object || !lists) return;
+    *(DWORD *)(object + 0x10c) |= NOT_DRAWN;
+    ((void *(__thiscall *)(BYTE *, BYTE *, BYTE *, float, int, void *, int))AT(0x4cde60))(lists + LATE_LIST, object + 0x110, object, 1, 0, NULL, 0);
+}
+static void (*do_draw_late)(BYTE *) = draw_late;
+static void draw_shields(void)
+{
+    int i;
+    if (!GLOBAL(BYTE *, PLAYER) || shields_scene != *(BYTE **)(GLOBAL(BYTE *, PLAYER) + 0x610)) return;
+    for (i = 0; i < COUNT(hunters); i++) { do_draw_late(shields[i].object); do_draw_late(guard_beams[0][i]); do_draw_late(guard_beams[1][i]); }
+}
+static BYTE *(*do_make_shield)(BYTE *, BYTE *, int) = make_shield;
+static void (*do_drop_shield)(BYTE *, BYTE *) = drop_shield;
+/* The beam of Burger i to enemy n, or nothing when there's none. */
+static void run_guard_beam(BYTE *scene, List *pieces, BYTE **beam, int i, int n)
+{
+    float __attribute__((aligned(16))) m[16] = {0};
+    const float *from;
+    float way[3], up[3] = {0, 1, 0}, side[3], over[3], away, wide;
+    int k;
+    if (*beam && !is_listed(pieces, *beam)) *beam = NULL;
+    if (i < 0) { if (*beam) do_drop_shield(scene, *beam); *beam = NULL; return; }
+    from = place_of(hunters[i].ufo);
+    for (k = 0; k < 3; k++) way[k] = place_of(hunters[n].ufo)[k] - from[k];
+    away = fmaxf(sqrtf(dot(way, way)) - shield_wide(n), 0.1f);
+    if (!make_unit(way)) way[1] = 1;
+    if (fabsf(way[1]) > 0.9f) { up[1] = 0; up[0] = 1; }
+    cross(side, way, up);
+    make_unit(side);
+    cross(over, side, way);
+    if (!*beam && !(*beam = do_make_shield(scene, hunters[i].ufo, 1))) return;
+    wide = (hunters[n].boss ? 1.6f : 0.7f) * (1 + 0.15f * sinf(hunters[i].age * 25));
+    for (k = 0; k < 3; k++) { m[k] = side[k] * wide; m[4 + k] = way[k] * away; m[8 + k] = over[k] * wide; m[12 + k] = from[k]; }
+    m[15] = 1;
+    do_place_prop(*beam, m);
+}
+static void run_shields(BYTE *player, float seconds)
+{
+    BYTE *scene = player ? *(BYTE **)(player + 0x610) : NULL;
+    List *pieces;
+    int i, k, any = 0;
+    if (!scene || !(seconds > 0)) return;
+    if (shields_scene != scene) { memset(shields, 0, sizeof shields); memset(guard_beams, 0, sizeof guard_beams); shields_scene = scene; }
+    for (i = 0; i < COUNT(hunters); i++) any |= shields[i].object || guard_beams[0][i] || guard_beams[1][i] || (hunters[i].ufo && hunters[i].guard);
+    if (!any) return;
+    pieces = objects(scene, TYPE_PIECE);
+    for (i = 0; i < COUNT(hunters); i++) {
+        float __attribute__((aligned(16))) matrix[16];
+        float wide;
+        int needs = hunters[i].ufo && hunters[i].guard && !is_dying(hunters[i].ufo);
+        if (shields[i].object && !is_listed(pieces, shields[i].object)) shields[i].object = NULL;       /* the game dropped it */
+        if (!needs) {
+            if (shields[i].object) { do_drop_shield(scene, shields[i].object); shields[i].object = NULL; }
+            continue;
+        }
+        if (!shields[i].object) {
+            shields[i].age = shields[i].wide = 0;
+            if (!(shields[i].object = do_make_shield(scene, hunters[i].ufo, 0))) continue;
+            do_play("Icoshield", place_of(hunters[i].ufo), 1, 0, 0);
+            pieces = objects(scene, TYPE_PIECE);
+        }
+        shields[i].age += seconds;
+        shields[i].turn += seconds * 0.35f;
+        wide = shield_wide(i) * fminf(shields[i].age / SHIELD_GROWS, 1) * (1 + 0.08f * fmaxf(1 - (hunters[i].age - hunters[i].struck_at) * 4, 0));       /* it jumps a little when it stops a hit */
+        turn_matrix((float[3]){0.28f, 0.96f, 0}, shields[i].turn, matrix);
+        for (k = 0; k < 12; k++) matrix[k] *= fmaxf(wide, 0.1f);
+        memcpy(matrix + 12, place_of(hunters[i].ufo), 12);
+        matrix[15] = 1;
+        do_place_prop(shields[i].object, matrix);
+    }
+    pieces = objects(scene, TYPE_PIECE);
+    for (i = 0; i < COUNT(hunters); i++) {
+        int boss = hunters[i].ufo && hunters[i].job == GUARDS && !hunters[i].leaves && !is_dying(hunters[i].ufo) ? hunter_of(hunters[i].charge) : -1, by = hunters[i].ufo && !hunters[i].boss && hunters[i].guard > 0 && hunters[hunters[i].guard - 1].ufo && !is_dying(hunters[i].ufo) ? hunters[i].guard - 1 : -1;
+        run_guard_beam(scene, pieces, &guard_beams[0][i], boss >= 0 && hunters[boss].guard ? i : -1, boss);
+        run_guard_beam(scene, pieces, &guard_beams[1][i], by, i);
+    }
+}
+
 /* Where a ray goes into a box, or -1. */
 static float meets_box(const float *from, const float *way, const float *box, float wider)
 {
@@ -9682,10 +9981,12 @@ static void run_slice(BYTE *player, float seconds)
     if (slice.wide >= SLICE_ENOUGH) do_slice(player, hit);
 }
 
-/* A boss comes first, then a kind that's new in this wave, then anything. */
+static int guards_called(void) { int i, n = 0; for (i = 0; i < COUNT(hunters); i++) if (hunters[i].ufo && hunters[i].calls > 0) n += hunters[i].calls; return n; }
+/* What a boss calls comes first, then a boss, then a kind that's new in this wave, then anything. */
 static int pick_kind(const int *here)
 {
     int k, n = waves.number;
+    if (guards_called()) return 9;
     for (k = 0; k < COUNT(boss_kinds); k++) if (waves.bosses & 1 << k) return boss_kinds[k];
     for (k = 0; k < COUNT(wave_kinds) && !waves.debut; k++) if (n > 1 && wave_kinds[k].from == n) { waves.debut = 1; return wave_kinds[k].kind; }
     do k = rand() % COUNT(wave_kinds); while (wave_kinds[k].from > n);
@@ -9849,12 +10150,13 @@ static void run_enemies(BYTE *player, float seconds)
         chasing += hunters[i].chases && !hunters[i].leaves && !hunters[i].team;
         if (hunters[i].chases && !hunters[i].leaves) here[hunters[i].kind]++;
     }
+    run_guards(seconds);
     waves.alive = chasing;
     run_war(list, seconds);
     if (!wave_runs() || !arena.there || (waves.wait -= seconds) > 0 || want_spawn || spawned.kind >= 0) return;
     if (!enemies_left()) { end_wave(); return; }
-    if (!waves.to_come || chasing >= wave_at_once(waves.number) || !list || list->count >= 14) return;
-    waves.wait = fmaxf(3 - 0.3f * waves.number, 1);
+    if (!waves.to_come || (chasing >= wave_at_once(waves.number) && !guards_called()) || !list || list->count >= 14) return;
+    waves.wait = guards_called() ? 0.5f : fmaxf(3 - 0.3f * waves.number, 1);
     next_kind = pick_kind(here);
     want_spawn = 1;
 }
@@ -10004,6 +10306,19 @@ static void draw_old_lasers(BYTE *player)
             lit = (hunters[i].time - MAGNET_RESTS) / MAGNET_AIMS;
             do_shine(place_of(hunters[i].ufo), blue, lit);
             draw_ray(player, place_of(hunters[i].ufo), (float *)(player + 0x194), 0.2f + 0.6f * lit, line);
+        }
+    }
+    for (i = 0; i < COUNT(hunters); i++) {              /* both ends of a Burger's beam. The beam is an object, see run_shields */
+        float end[3], way[3];
+        int n;
+        if (!hunters[i].ufo || hunters[i].job != GUARDS || hunters[i].leaves || is_dying(hunters[i].ufo)) continue;
+        do_shine(place_of(hunters[i].ufo), glow, hunters[i].charge ? 0.35f : 0.15f);
+        for (n = 0; n < COUNT(hunters); n++) {
+            if (!hunters[n].ufo || !(hunters[n].guard == i + 1 || (hunters[n].guard && hunters[i].charge == hunters[n].ufo))) continue;
+            for (k = 0; k < 3; k++) way[k] = place_of(hunters[i].ufo)[k] - place_of(hunters[n].ufo)[k];
+            if (!make_unit(way)) continue;
+            for (k = 0; k < 3; k++) end[k] = place_of(hunters[n].ufo)[k] + way[k] * shield_wide(n);
+            do_shine(end, glow, hunters[n].boss ? 0.25f : 0.06f);
         }
     }
     for (i = 0; i < COUNT(bolts); i++) {
@@ -10199,6 +10514,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     lap(T_SMOKE);
     run_enemies(player, seconds);
     run_ship_cut(player);
+    run_shields(player, seconds);
     run_ship_sounds(player);
     run_slice(player, seconds);
     run_wall(player, seconds);
@@ -11278,7 +11594,7 @@ __attribute__((cdecl, force_align_arg_pointer)) void trails(BYTE *player)
     static int seen;
     float color[4] = {(beam.color >> 16 & 255) / 255.0f, (beam.color >> 8 & 255) / 255.0f, (beam.color & 255) / 255.0f, (beam.color >> 24) / 255.0f};
     int i, drawn = 0;
-    if (player && player == GLOBAL(BYTE *, PLAYER) && in_free_mode()) { draw_lasers(player); draw_wall(player); }
+    if (player && player == GLOBAL(BYTE *, PLAYER) && in_free_mode()) { draw_lasers(player); draw_shields(); draw_wall(player); }
     if (!player || player != beam.player || player != GLOBAL(BYTE *, PLAYER)) return;
     for (i = 0; i < beam.count; i++) {
         Beam *b;
