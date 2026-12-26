@@ -134,6 +134,7 @@ static int test_done(void)              /* what "until" waits for */
     if (!strcmp(link.until, "over")) return health.beaten > 0;
     if (!strcmp(link.until, "play")) return was_playing;
     if (!strcmp(link.until, "there")) return arena.there;
+    if (!strcmp(link.until, "peace")) return !war.on && !(war.over > 0) && !want_spawn;
     if (!strcmp(link.until, "menu")) return link.item != NULL;
     return 1;
 }
@@ -430,6 +431,49 @@ static BYTE *closest_enemy(BYTE *player)
     return best;
 }
 
+/* A camera for a whole war: it goes slowly around the fight, and every other shot it stays with one fighter. */
+static void test_film(BYTE *player)
+{
+    static float eye[3], spot[3], turn, left;
+    static int shot, star;
+    float to[3] = {0}, want[3], room = 0, step, out, high;
+    int i, k, n = 0, close_, plane;
+    for (i = 0; i < COUNT(hunters); i++) if (can_fight(i) && hunters[i].kind != SHIP_KIND) { for (k = 0; k < 3; k++) to[k] += place_of(hunters[i].ufo)[k]; n++; }
+    if (n) for (k = 0; k < 3; k++) to[k] /= n;
+    else for (k = 0; k < 3; k++) to[k] = war.middle[k];
+    for (i = 0; i < COUNT(hunters); i++) if (can_fight(i) && hunters[i].kind != SHIP_KIND) room = fmaxf(room, fminf(apart(to, place_of(hunters[i].ufo)), 500));
+    close_ = shot & 1 && star >= 0 && can_fight(star);
+    if ((left -= test_seconds) <= 0 || (shot & 1 && !close_ && left > 2)) {
+        if (left > 0) left = 2;                         /* its fighter is gone: a little longer on the place */
+        else {
+            shot++;
+            left = shot & 1 ? 7 : 18;
+            turn += 1.3f;
+            for (i = 0; i < COUNT(hunters) && !(hunters[i].ufo && hunters[i].kind == SHIP_KIND); i++) {}
+            if (i < COUNT(hunters)) turn = atan2f(place_of(hunters[i].ufo)[2] - war.middle[2], place_of(hunters[i].ufo)[0] - war.middle[0]) + (shot / 2 & 1 ? 1.1f : -2.0f);      /* the Motherships to the sides, or their dark hulls fill the picture */
+            star = -1;
+            if (shot & 1) for (i = 0, k = rand() % COUNT(hunters); i < COUNT(hunters) && star < 0; i++) { int j = (i + k) % COUNT(hunters); if (can_fight(j) && hunters[j].kind != SHIP_KIND && hunters[j].kind != 9 && place_of(hunters[j].ufo)[1] > 90) star = j; }
+            if (star < 0 && shot & 1) { shot++; left = 18; }
+            memset(eye, 0, 12);
+        }
+        close_ = shot & 1 && star >= 0 && can_fight(star);
+    }
+    if (close_) memcpy(to, place_of(hunters[star].ufo), 12);
+    else if (shot & 1) memcpy(to, spot, 12);
+    turn += test_seconds * (shot & 1 ? 0.1f : 0.06f);
+    out = shot & 1 ? 70 + hunters[star >= 0 ? star : 0].half * 4 : 200 + room * 0.75f;
+    high = shot & 1 ? 30 : 110;
+    want[0] = to[0] + cosf(turn) * out; want[1] = to[1] + high; want[2] = to[2] + sinf(turn) * out;
+    if (do_height(want) < 90) want[1] += 90 - do_height(want);
+    for (i = 0; i < COUNT(hunters); i++) if (hunters[i].ufo && hunters[i].kind == SHIP_KIND && ships[i].points) for (n = 0; n < 12 && from_hull(i, want, &plane) < 70; n++) want[1] -= want[1] > 200 ? 40 : -90;     /* not inside a Mothership */
+    if (!eye[0] && !eye[2]) { memcpy(eye, want, 12); memcpy(spot, to, 12); }
+    step = 1 - expf(-1.6f * test_seconds);
+    for (k = 0; k < 3; k++) { eye[k] += (want[k] - eye[k]) * step; spot[k] += (to[k] - spot[k]) * (1 - expf(-3 * test_seconds)); }
+    move_player(player, eye);
+    for (k = 0; k < 3; k++) link.look[k] = spot[k] - eye[k];
+    make_unit(link.look);
+}
+
 static void test_aim(BYTE *player)
 {
     const float *look = (float *)(player + LOOKS_AT), *side = look + 3, *at = (float *)(player + 0x194), *spot;
@@ -462,6 +506,7 @@ static void test_aim(BYTE *player)
             mega->log("test: watching a %s that's about to be cut", enemies[hunters[foe].kind].name);
         }
     }
+    if (link.aim == 6) test_film(player);
     if (link.aim == 5) {
         int i;
         float to[3];

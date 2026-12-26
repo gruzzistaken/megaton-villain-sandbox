@@ -11096,7 +11096,7 @@ static int repeats(int key)
 }
 
 /* ---- the health bar, the points and the shop, drawn as pictures here and shown by the loader in the corners of the screen. */
-#define PANEL_W          316
+#define PANEL_W          420
 #define PANEL_H          140
 #define BAR_W            400
 #define BAR_H            36
@@ -11142,10 +11142,10 @@ static void write_line(unsigned *out, const char *text, int top, int high)
     was = SelectObject(to, font);
     {                                       /* too long for the picture: smaller letters */
         struct tagSIZE size;
-        if (GetTextExtentPoint32A(to, text, (int)strlen(text), &size) && size.cx > PANEL_W - 8) {
+        while (high > 8 && GetTextExtentPoint32A(to, text, (int)strlen(text), &size) && size.cx > PANEL_W - 8) {
             SelectObject(to, was);
             DeleteObject(font);
-            font = CreateFontA(-(int)(high * (PANEL_W - 8.0f) / size.cx), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Arial");
+            font = CreateFontA(-(high = smaller(high - 1, (int)(high * (PANEL_W - 8.0f) / size.cx))), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Arial");
             was = SelectObject(to, font);
         }
     }
