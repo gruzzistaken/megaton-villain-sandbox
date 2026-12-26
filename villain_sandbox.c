@@ -6639,6 +6639,35 @@ static char __cdecl my_cut(const float *ball, float *strength, int flags)
     return cut;
 }
 
+static int change_call(DWORD where, DWORD from, void *to);
+/* Where enemies break buildings by themselves: that's their work and not his, so it earns nothing. */
+static const DWORD enemy_hits[] = {0x7490e3, 0x749b82, 0x74a876, 0x74b253, 0x74be95, 0x74d97c, 0x74ec18, 0x7517fb, 0x752837, 0x752f80, 0x75665d, 0x756a6e, 0x759561, 0x77c22a};
+#define ENEMY_TOUCHES    0x74a8e2       /* one more, which uses a shorter way in */
+#define TOUCH_DAMAGE     0x743900       /* cdecl(middle and radius, what it is, flags) */
+static void (__cdecl *real_damage)(const char *, const float *, float, float, int, const float *);
+static void (__cdecl *real_touch_damage)(DWORD, DWORD, DWORD);
+static void __cdecl my_enemy_damage(const char *note, const float *ball, float force, float more, int flags, const float *way)
+{
+    quiet++;
+    real_damage(note, ball, force, more, flags, way);
+    quiet--;
+}
+static void __cdecl my_enemy_touch(DWORD a, DWORD b, DWORD c)
+{
+    quiet++;
+    real_touch_damage(a, b, c);
+    quiet--;
+}
+static int connect_enemy_hits(void)
+{
+    int i, all;
+    real_damage = (void *)AT(DAMAGE);
+    real_touch_damage = (void *)AT(TOUCH_DAMAGE);
+    all = change_call(ENEMY_TOUCHES, TOUCH_DAMAGE, my_enemy_touch);
+    for (i = 0; i < COUNT(enemy_hits); i++) all &= change_call(enemy_hits[i], DAMAGE, my_enemy_damage);
+    return all;
+}
+
 /* Everything that cuts a building in two, heat vision too, goes through this one. What's left stands right below the cut.
  * It gives back two models: the piece that came off, and the rest that comes off with it. */
 #define SLICE            0x72c560       /* cdecl(middle and radius, model *, matrix, model *, flags) */
@@ -8048,7 +8077,7 @@ static void ship_hit(const float *at)
 static int worm_did_it(const float *at)
 {
     int i;
-    for (i = 0; i < COUNT(ship_hits); i++) if (ship_hits[i].time && GetTickCount() - ship_hits[i].time < 20000 && apart(ship_hits[i].at, at) < 250) return 1;
+    for (i = 0; i < COUNT(ship_hits); i++) if (ship_hits[i].time && GetTickCount() - ship_hits[i].time < 10000 && apart(ship_hits[i].at, at) < 90) return 1;
     for (i = 0; i < COUNT(hunters); i++) if (hunters[i].ufo && hunters[i].job == BURROWS && hunters[i].steered && hunters[i].time < 1.5f && hunters[i].burst != 1 && apart(hunters[i].out, at) < 90) return 1;
     return 0;
 }
@@ -8629,6 +8658,7 @@ static void run_ship(BYTE *player, int i, float seconds)
             bolts[n].team = side + 1;
             bolts[n].hurts = SHELL_HURTS;
             bolts[n].blast = SHELL_BLAST;
+            do_play(ERUPTION, from, 12, 3, 2 | 4);       /* only its sound, a deep boom */
         }
     }
 }
@@ -8730,6 +8760,7 @@ static void run_raid(BYTE *player, int i, List *list, float seconds)
         bolts[n].team = RAID_TEAM;
         bolts[n].hurts = 0;
         bolts[n].blast = SHELL_BLAST;
+        do_play(ERUPTION, from, 12, 3, 2 | 4);       /* only its sound, a deep boom */
     }
     if ((ships[i].wait += seconds) < RAID_LAUNCHES || !ships[i].launched || war.on || want_spawn || spawned.kind >= 0 || !list || list->count >= RAID_AT_ONCE) return;
     ships[i].wait = 0;
@@ -9665,6 +9696,66 @@ static void jump_on(int from)
     if (!is_dying(hunters[next].ufo)) hunters[next].struck = 0;     /* it lives on, and its end is his own work */
 }
 
+/* ---- what a Mothership's weapons sound like: the game's own ray while a laser is on, and its cannon warning while a cannon
+ * loads. Both go on until they're stopped. A laser is heard from the closest place along the ray. */
+#define RAY_HUM          "sweep_ray"
+#define CANNON_HUM       "CannonWarningLoop"
+#define EFFECT_KIND      0x19c          /* which effect it was made from */
+#define EFFECT_PARTS     0x190
+static struct { BYTE *object; void *kind; const char *name; } hums[COUNT(ships)][SHIP_GUNS];
+
+static BYTE *game_hum(const char *name, const float *at)
+{
+    return start_effect(name, at, 1, name[0] == 's' ? 2 : 1, name[0] == 's' ? 2 : 0);      /* the ray's second part is a light */
+}
+/* Moves it, or stops it when there's no place. The game may have thrown it away already. */
+static int game_move_hum(BYTE *object, void *kind, const float *at)
+{
+    BYTE *scene = GLOBAL(BYTE *, CURRENT_SCENE);
+    List *all = scene ? objects(scene, TYPE_EFFECT) : NULL;
+    unsigned i, count;
+    for (i = 0; all && i < all->count && all->items[i] != object; i++) {}
+    if (!all || i == all->count || object[0x1c] & 8 || *(void **)(object + EFFECT_KIND) != kind) return 0;
+    if (at) { ((void (__thiscall *)(BYTE *, const float *))AT(0x5d8d50))(object, at); return 1; }
+    count = *(unsigned *)(object + EFFECT_PARTS + 4);
+    for (i = 0; i < count; i++) {
+        void **part = (*(void ****)(object + EFFECT_PARTS))[i];
+        ((void (__thiscall *)(void *))((void **)*part)[1])(part);
+    }
+    return 1;
+}
+static BYTE *(*do_hum)(const char *, const float *) = game_hum;
+static int (*do_move_hum)(BYTE *, void *, const float *) = game_move_hum;
+
+static void run_ship_sounds(BYTE *player)
+{
+    int i, g, k;
+    for (i = 0; i < COUNT(ships); i++) for (g = 0; g < SHIP_GUNS; g++) {
+        const char *name = NULL;
+        float at[3];
+        if (hunters[i].ufo && hunters[i].kind == SHIP_KIND && ships[i].points && !is_dying(hunters[i].ufo)) {
+            const float *middle = place_of(hunters[i].ufo);
+            for (k = 0; k < 3; k++) at[k] = middle[k] + ships[i].gun[g].at[k];
+            if (g >= SHIP_LASERS) { if (ships[i].gun[g].time > SHIP_LOADS - SHIP_CHARGES) name = CANNON_HUM; }
+            else if (ships[i].gun[g].firing > 0) {
+                float along[3], to[3], part;
+                for (k = 0; k < 3; k++) { along[k] = ships[i].gun[g].end[k] - at[k]; to[k] = ((float *)(player + 0x194))[k] - at[k]; }
+                part = dot(along, along) > 1 ? fminf(fmaxf(dot(to, along) / dot(along, along), 0), 1) : 0;
+                for (k = 0; k < 3; k++) at[k] += along[k] * part;
+                name = RAY_HUM;
+            }
+        }
+        if (hums[i][g].object && (hums[i][g].name != name || !do_move_hum(hums[i][g].object, hums[i][g].kind, at))) {
+            if (hums[i][g].name != name) do_move_hum(hums[i][g].object, hums[i][g].kind, NULL);
+            hums[i][g].object = NULL;
+        }
+        if (!name || hums[i][g].object) continue;
+        hums[i][g].object = do_hum(name, at);
+        hums[i][g].name = name;
+        if (hums[i][g].object) hums[i][g].kind = *(void **)(hums[i][g].object + EFFECT_KIND);
+    }
+}
+
 static void run_enemies(BYTE *player, float seconds)
 {
     static float was[3];
@@ -10069,6 +10160,7 @@ static void __attribute__((fastcall, force_align_arg_pointer)) my_update(BYTE *p
     run_smoke((float *)(player + 0x194), seconds);
     lap(T_SMOKE);
     run_enemies(player, seconds);
+    run_ship_sounds(player);
     run_slice(player, seconds);
     run_wall(player, seconds);
     watch_game(player, before);
@@ -11579,6 +11671,7 @@ __declspec(dllexport) int mod_start(const MegaApi *api)
     real_cut = (char (__cdecl *)(const float *, float *, int))AT(CUT);
     if (!change_call(0x743b5d, CUT, my_cut) || !change_call(0x743919, CUT, my_cut) || !change_call(0x7bec46, CUT, my_cut)) mega->log("damaged buildings don't smoke");
     connect_touch();
+    if (!connect_enemy_hits()) mega->log("you can get points for what enemies break");
     real_slice = (void *)AT(SLICE);
     for (int i = 0; i < COUNT(slices); i++) if (!change_call(slices[i], SLICE, my_slice)) mega->log("cuts at %lx don't smoke", slices[i]);
     compare_name = (void *)AT(COMPARE_NAME);
