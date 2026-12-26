@@ -7271,7 +7271,7 @@ static struct {
     int points, launched;
     float wait;
     float way[SHIP_POINTS][3], out[SHIP_POINTS];            /* its hull is inside all of these planes */
-    struct { float at[3], own[3], time, firing, end[3]; int foe; } gun[SHIP_GUNS];
+    struct { float at[3], own[3], time, firing, end[3], line[6]; int foe, slices; } gun[SHIP_GUNS];
 } ships[16];                             /* of the Motherships in hunters[] */
 /* The game doesn't say which enemy it made, so the mod remembers the ones that were there. */
 #define RAID_KIND        (COUNT(enemies) + 1)       /* a Mothership that's after the city, and what it launches */
@@ -8037,10 +8037,18 @@ static void aim_jump(const float *place, const float *at, const float *his_speed
     if (side > WORM_ACROSS) { speed[0] *= WORM_ACROSS / side; speed[2] *= WORM_ACROSS / side; }
 }
 
-/* What it breaks where it comes out or goes in isn't his work. */
+/* What it breaks where it comes out or goes in isn't his work. Nor is what a Mothership cuts off: that breaks some more when it lands. */
+static struct { float at[3]; DWORD time; } ship_hits[64];
+static void ship_hit(const float *at)
+{
+    static unsigned next;
+    memcpy(ship_hits[next % COUNT(ship_hits)].at, at, 12);
+    ship_hits[next++ % COUNT(ship_hits)].time = GetTickCount() | 1;
+}
 static int worm_did_it(const float *at)
 {
     int i;
+    for (i = 0; i < COUNT(ship_hits); i++) if (ship_hits[i].time && GetTickCount() - ship_hits[i].time < 20000 && apart(ship_hits[i].at, at) < 250) return 1;
     for (i = 0; i < COUNT(hunters); i++) if (hunters[i].ufo && hunters[i].job == BURROWS && hunters[i].steered && hunters[i].time < 1.5f && hunters[i].burst != 1 && apart(hunters[i].out, at) < 90) return 1;
     return 0;
 }
@@ -8271,6 +8279,8 @@ static void (*do_read_matrix)(BYTE *, float *) = game_box;
 #define RAID_BLAST       45.0f          /* m */
 #define RAID_CUTS        20.0f          /* m, along a laser */
 #define RAID_EVERY       0.15f          /* s between two of those */
+#define RAID_SLICES      1.1f           /* s for a line through a house */
+#define RAID_LINE        14.0f          /* m, so far past both sides of it */
 #define RAID_SWEEPS      130.0f         /* m/s */
 #define RAID_REACH       900.0f         /* m from the hull, on the ground */
 #define RAID_LAUNCHES    5.0f           /* s between two */
@@ -8408,9 +8418,78 @@ static void break_city(const float *where)
     int was = quiet;
     memcpy(ball, where, 16);
     ball[1] += fmaxf(22 - do_height(where), 0);
+    ship_hit(ball);
     quiet = 1;                              /* not his work, so no points */
     do_crash(ball, NULL, 0.7f);
     quiet = was;
+}
+/* What heat vision does at the end of a line: the plane goes through the eye, or here the gun, and both ends of the line, and
+ * everything within 25 m of the middle is cut there. What's above the plane comes off and falls. */
+#define SLICE_FORCE      0.1f
+#define SLICE_FLAGS      0x1071
+#define PLAYER_EYE       0xb3c          /* the game doesn't cut what looks small from here */
+#define SLICE_SEEN       150.0f         /* m */
+static void game_slice_city(const float *plane, const float *ball)
+{
+    static const float none[3];
+    float kept[4], eye[3], *looks_from = (float *)(GLOBAL(BYTE *, PLAYER) + PLAYER_EYE);
+    int k;
+    memcpy(kept, &GLOBAL(float, CUT_PLANE), 16);
+    memcpy(eye, looks_from, 12);
+    if (apart(eye, ball) > SLICE_SEEN) for (k = 0; k < 3; k++) looks_from[k] = ball[k] + (k == 1) * SLICE_SEEN;
+    memcpy(&GLOBAL(float, CUT_PLANE), plane, 16);
+    ((void (__cdecl *)(const char *, const float *, float, float, int, const float *))AT(DAMAGE))("Villain Sandbox", ball, SLICE_FORCE, 1, SLICE_FLAGS, none);
+    memcpy(&GLOBAL(float, CUT_PLANE), kept, 16);
+    memcpy(looks_from, eye, 12);
+}
+static void (*do_slice_city)(const float *, const float *) = game_slice_city;
+static int slice_city(const float *gun, const float *from, const float *to)
+{
+    float a[3], b[3], plane[4], ball[4];
+    int k, was = quiet;
+    for (k = 0; k < 3; k++) { a[k] = from[k] - gun[k]; b[k] = to[k] - gun[k]; ball[k] = (from[k] + to[k]) / 2; }
+    cross(plane, a, b);
+    if (!make_unit(plane)) return 0;
+    if (plane[1] < 0) for (k = 0; k < 3; k++) plane[k] = -plane[k];
+    plane[3] = -dot(plane, ball);
+    ball[3] = fminf(fmaxf(SLICE_REACH, apart(from, to) / 2 - 8), 45);
+    ship_hit(ball);
+    quiet = 1;
+    do_slice_city(plane, ball);
+    quiet = was;
+    return 1;
+}
+/* How high to cut the house at this place on the street: a bit over halfway up, or 0 when there's none high enough. */
+static float slice_height(const float *street)
+{
+    static const float tries[] = {180, 130, 95, 70, 50, 36, 26};
+    unsigned i, house[4];
+    for (i = 0; i < COUNT(tries); i++) {
+        float ball[4] = {street[0], street[1] + tries[i], street[2], 12};
+        if (do_buildings(ball, house, COUNT(house))) return tries[i] * 0.6f;
+    }
+    return 0;
+}
+/* The middle of the house at this place and height, and how far it goes to the side. */
+static float slice_middle(float *at, const float *side)
+{
+    float sum[2] = {0}, wide = 0, spots[81][2];
+    unsigned house[4], mine;
+    int i, k, n, count = 0;
+    float ball[4] = {at[0], at[1], at[2], 12};
+    if (!do_buildings(ball, &mine, 1)) return 0;
+    for (i = 0; i < 81; i++) {
+        ball[0] = at[0] + (i % 9 - 4) * 10; ball[2] = at[2] + (i / 9 - 4) * 10; ball[3] = 6;
+        n = do_buildings(ball, house, COUNT(house));
+        for (k = 0; k < n && house[k] != mine; k++) {}
+        if (k == n) continue;
+        spots[count][0] = ball[0]; spots[count++][1] = ball[2];
+        sum[0] += ball[0]; sum[1] += ball[2];
+    }
+    if (!count) return 0;
+    at[0] = sum[0] / count; at[2] = sum[1] / count;
+    for (i = 0; i < count; i++) wide = fmaxf(wide, fabsf((spots[i][0] - at[0]) * side[0] + (spots[i][1] - at[2]) * side[2]));
+    return wide;
 }
 static void shell_bursts(int b, const float *at)
 {
@@ -8585,13 +8664,19 @@ static void run_raid(BYTE *player, int i, List *list, float seconds)
     if (!ships[i].points) { const float *box = box_of(ufo); hunters[i].half = fmaxf(box[3] - box[0], box[5] - box[2]) / 2; arm_ship(i); ships[i].launched = war_sizes[war_launches]; }
     do_read_matrix(ufo, m);
     for (g = 0; g < SHIP_GUNS; g++) {
-        float *at = ships[i].gun[g].at, *end = ships[i].gun[g].end, *time = &ships[i].gun[g].time, from[3], way[3], was = *time;
+        float *at = ships[i].gun[g].at, *end = ships[i].gun[g].end, *time = &ships[i].gun[g].time, from[3], way[3], tall[3], high, best, was = *time;
         for (k = 0; k < 3; k++) at[k] = ships[i].gun[g].own[0] * m[k] + ships[i].gun[g].own[1] * m[4 + k] + ships[i].gun[g].own[2] * m[8 + k];
         for (k = 0; k < 3; k++) from[k] = middle[k] + at[k];
         *time += seconds;
         if (ships[i].gun[g].firing > 0) {           /* the ray goes over the city */
             float ball[4];
             ships[i].gun[g].firing -= seconds;
+            if (ships[i].gun[g].slices) {           /* along a line through a house, and at the end of it the house is cut */
+                float *line = ships[i].gun[g].line, part = fminf(*time / RAID_SLICES, 1);
+                for (k = 0; k < 3; k++) end[k] = line[k] + (line[3 + k] - line[k]) * part;
+                if (part >= 1) { slice_city(from, line, line + 3); ships[i].gun[g].firing = 0; *time = rand() % 100 * -0.01f; }
+                continue;
+            }
             for (k = 0; k < 3; k++) end[k] += hunters[i].out[k] * (g & 1 ? 1 : -1) * RAID_SWEEPS * seconds;
             if ((int)(*time / RAID_EVERY) != (int)(was / RAID_EVERY)) {
                 end[1] -= do_height(end);
@@ -8603,6 +8688,7 @@ static void run_raid(BYTE *player, int i, List *list, float seconds)
             continue;
         }
         if (*time < (g < SHIP_LASERS ? SHIP_RESTS : SHIP_LOADS)) continue;
+        best = 0;
         for (j = 0; j < 12; j++) {                  /* a place in front of the weapon, best one with a house */
             const float turn = atan2f(at[2], at[0]) + (rand() % 200 - 100) * 0.008f, far_off = 100 + rand() % 800 * (RAID_REACH / 900);
             float ball[4];
@@ -8610,11 +8696,24 @@ static void run_raid(BYTE *player, int i, List *list, float seconds)
             ball[0] = from[0] + cosf(turn) * far_off; ball[1] = from[1]; ball[2] = from[2] + sinf(turn) * far_off;
             ball[1] -= do_height(ball);
             ball[3] = 30;
+            if (g < SHIP_LASERS && (high = slice_height(ball)) > best) { best = high; memcpy(tall, ball, 12); }     /* a laser wants a high one */
             memcpy(way, ball, 12);
-            if (do_buildings(ball, house, COUNT(house))) break;
+            if (g >= SHIP_LASERS && do_buildings(ball, house, COUNT(house))) break;
         }
         if (g < SHIP_LASERS) {
             float turn = rand() % 628 * 0.01f;
+            ships[i].gun[g].slices = best > 0;
+            if (best > 0) {                         /* from one side of it to the other, as seen from the gun */
+                float *line = ships[i].gun[g].line, side[3] = {from[2] - tall[2], 0, tall[0] - from[0]};
+                if (!make_unit(side)) side[0] = 1;
+                tall[1] += best;
+                high = slice_middle(tall, side) + RAID_LINE;
+                for (k = 0; k < 3; k++) { line[k] = tall[k] - side[k] * high; line[3 + k] = tall[k] + side[k] * high; }
+                memcpy(end, line, 12);
+                ships[i].gun[g].firing = 2 * RAID_SLICES;
+                *time = 0;
+                continue;
+            }
             memcpy(end, way, 12);
             hunters[i].out[0] = cosf(turn); hunters[i].out[1] = 0; hunters[i].out[2] = sinf(turn);
             ships[i].gun[g].firing = SHIP_LASTS;
