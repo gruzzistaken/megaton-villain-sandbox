@@ -7298,7 +7298,7 @@ static void run_pits(BYTE *player, float seconds)
 #define BIG_ENEMY        100000.0f      /* m3. The game blows up those over 125000 at once, so the mod moves them itself */
 typedef char (__thiscall *StatesFn)(BYTE *, int, int, void *, void *);
 static StatesFn real_ufo_states;
-static struct { BYTE *ufo; float speed[3], half, seconds, fire; int big; DWORD seen; } falling[24];
+static struct { BYTE *ufo; float speed[3], at[3], half, seconds, fire; int big; DWORD seen; } falling[24];
 static void game_move(BYTE *object, const float *at, const float *spin)
 {
     const float *q = ((const float *(__thiscall *)(BYTE *))AT(TURN_OF))(object);
@@ -7325,6 +7325,7 @@ static void start_fall(BYTE *ufo)
     falling[i].ufo = ufo;
     falling[i].seen = GetTickCount();
     falling[i].half = size[1] / 2;
+    memcpy(falling[i].at, at, 12);
     falling[i].big = size[0] * size[1] * size[2] > BIG_ENEMY || fmaxf(fmaxf(size[0], size[1]), size[2]) > 95;
     fast = sqrtf(dot(was, was));
     if (fast > 0.001f) for (k = 0; k < 3; k++) falling[i].speed[k] = was[k] / fast * FALL_KNOCK;
@@ -7346,6 +7347,7 @@ static char fall_down(unsigned i, int state, void *more, void *most)
     char answer = 1;
     int k;
     if (!(seconds > 0)) return 1;
+    if (falling[i].big) memcpy(at, falling[i].at, 12);      /* a part of a Sweep ray writes a place 2 km up in there when it dies */
     falling[i].seconds += seconds;
     falling[i].seen = GetTickCount();
     speed[1] -= FALL_PULL * seconds;
@@ -7361,7 +7363,7 @@ static char fall_down(unsigned i, int state, void *more, void *most)
     else if (falling[i].seconds > FALL_LASTS) end = "nothing";
     if (travelling) end = "nothing";        /* the city it fell on is going away right now */
     if (!end && falling[i].big) {
-        for (k = 0; k < 3; k++) at[k] += step[k];
+        for (k = 0; k < 3; k++) falling[i].at[k] = at[k] += step[k];
         do_move(ufo, at, (float *)(ufo + UFO_SPIN));
         if ((falling[i].fire -= seconds) <= 0) {
             falling[i].fire = FALL_FIRE;
@@ -7575,6 +7577,7 @@ static void find_spawned(List *list, float seconds)
         for (k = 0; k < spawned.count && spawned.was[k] != ufo; k++) {}
         if (k < spawned.count || spawned.count == COUNT(spawned.was)) continue;
         spawned.was[spawned.count++] = ufo;
+        for (k = 0; k < COUNT(hunters); k++) if (hunters[k].ufo == ufo) hunters[k].ufo = NULL;     /* a dead one was at the same address, and this one would die for it */
         for (k = 0; k < COUNT(hunters) && hunters[k].ufo; k++) {}
         if (k == COUNT(hunters)) return;
         memset(&hunters[k], 0, sizeof hunters[k]);
@@ -9791,6 +9794,7 @@ static void run_war(List *list, float seconds)
             i = war.alive[side] + war.to_come[side];
             snprintf(big, sizeof big, "%s TEAM WINS", side ? "BLUE" : "RED");
             snprintf(small, sizeof small, "%d %s%s%s left", i, kinds == 1 ? enemies[n].name : "fighter", i == 1 ? "" : "s", has_ship[side] ? " and the Mothership" : "");
+            if (!i) strcpy(small, "Only the Mothership is left");
         }
         show_banner(big, small, 5000);
         mega->log("%s, %s", big, small);
