@@ -1,6 +1,6 @@
 # Villain Sandbox for Megaton Rainfall
 
-A free-roam mod for Megaton Rainfall. Travel to any city or planet, throw pieces of buildings, change your powers' cooldowns, spawn enemies, and blow up planets, stars and whole galaxies. The download includes [MegaLoader](https://github.com/gruzzistaken/megaloader), the mod loader it runs on.
+A free-roam mod for Megaton Rainfall. Travel to any city or planet, throw pieces of buildings, change your powers' cooldowns, let enemies fight a war, survive waves of them in Roguelike, and blow up planets, stars and whole galaxies. The download includes [MegaLoader](https://github.com/gruzzistaken/megaloader), the mod loader it runs on.
 
 ![Saturn seen from space, right after travelling to it](docs/saturn.jpg)
 
@@ -13,7 +13,7 @@ You need Megaton Rainfall for Windows. The mod is made for the last Steam update
 1. Download `VillainSandbox.zip` from the [latest release](https://github.com/gruzzistaken/megaton-villain-sandbox/releases/latest).
 2. Open the folder that holds `MegatonRainfall.exe`.
 3. Copy `dinput8.dll` and the `Mods` folder from the zip into it.
-4. Start the game and choose **Free Mode**. The mod unlocks it.
+4. Start the game and choose **Free Mode** or **Roguelike**. You don't have to unlock them first.
 
 To uninstall, delete `dinput8.dll` and the `Mods` folder. No game file is changed.
 
@@ -30,7 +30,7 @@ To uninstall, delete `dinput8.dll` and the `Mods` folder. No game file is change
 | Keypad 3 | Slow motion: x0.3, x0.1, nearly stopped, normal. You still move at normal speed |
 | K | Remove all enemies |
 
-The menu sets the megaton's charge speed, the cooldown of each power, how many simple blasts, megatons or heat rays you fire at once and how wide they spread, and the enemy.
+The menu sets the megaton's charge speed, the cooldown of each power, how many simple blasts, megatons or heat rays you fire at once and how wide they spread, the enemy, and the enemy war. It also turns cutting planets and enemies in half on or off.
 
 ## Blow up a planet
 
@@ -44,17 +44,41 @@ Your weapons also work in open space, where the normal game switches them off. T
 
 ## Cut a planet in half
 
-Everything you destroy gives you points, shown in the top right.
-
-Every enemy has a health bar above it that gets shorter as it takes hits. In a war, the Blue team's bars are blue.
-
-**Roguelike** is a second choice under Free Mode in the main menu. Each run is in one big city, and you can't leave it: there's an invisible dome around it, as big as the city, that shows up when you get close. Enemies come after you in waves that get bigger and faster. Some ram you, which knocks you away and costs you a megaton you were charging. Others walk towards you and burn you with a laser, and they take several hits. A thin line shows where a laser will hit, so fly sideways to dodge it. Shooters keep their distance, light up and fire bursts of quick shots that turn after you a little, so don't wait until the last moment to dodge. They all leave the city alone. Every 5th wave has a boss. The first one, the Drill, is a sand worm: it digs after you, the ground shakes and glows where it will come out, and then it jumps at you in an arc and falls back in. Your health is in the top left, and it grows back when nothing hits you for a while. You start with the game's own powers, but without the megaton. Destroying things earns points, and after every wave a shop opens with 4 random upgrades: faster charging, shorter cooldowns, multishot, more health, armor, healing for each kill, kills that also hit the next enemy, basic blasts that curve towards the nearest enemy or poison what they fly past, a shield, a field that slows enemies down, a second chance and more. If you like none of them, you can pay to swap them for 4 others, and each swap costs more. Then you pick the next wave: a normal one, or a harder one for double points. The megaton can come up too, for a lot of points. Nothing is saved. When they beat you, you lose it all and start again. From wave 8 on there are also Burgers. Each one picks what's needed most: it shields a strong enemy that has no Burger yet, and nothing can hurt that one until the Burger is gone. When the strong ones are covered, it shields a small one, and with nobody left to shield it rams you. Crowns chase you with a laser, and in between they stop and send a ray all the way round. It takes 3 hits anywhere on it. A boss calls two of them when it has half its hits left. Red beams run from them into a force field around the boss, and it can't be hurt until both are gone. Only a megaton goes through. The last boss, on wave 20, is a Mothership: it comes down over the city, fires its 3 lasers and 2 cannons at you, and the other enemies fly out of it.
-
-**Enemy war** lets two teams of enemies fight each other in Free Mode. In the menu, pick an enemy for the red and the blue team and how many each gets, then turn "War" on. They line up in front of you and charge. You're invisible to them until you turn that off, and then both teams come for you too. The Spider can't take part.
-
-A team can also get a **Mothership** as its boss. It has 3 lasers and 2 cannons on its hull, and launches as many allies as you pick. One in five shots of its lasers cuts an enemy in half, but never another Mothership. A Sweep ray can do that too, with one in ten. With "Tweaked Mothership" on, one that you spawn outside a war attacks the city with the same weapons and launches enemies, instead of using its own big laser. Its lasers cut buildings in two, like heat vision does, and the top falls off. Turn it off for the one from the game. With "Burgers that help each team" up to 3 Burgers come along with each team. They shield its strongest fighters first, and ram when nobody is left to shield.
-
 Turn on "Heat vision cuts planets in half" in the menu. Then fly out until you can see the whole planet, and draw a line right across it with heat vision. It splits along your line, and the halves drift apart with a glowing cut. It works on rocky planets, moons, gas planets and stars, but not on black holes or neutron stars. If you cut the Earth, the game restarts after about 20 seconds, like it does after a megaton.
+
+## Roguelike
+
+Choose **Roguelike** under Free Mode in the main menu. Each run is in one big city, inside an invisible dome that shows up when you get close to it. Enemies come after you in waves that get bigger and faster, and they leave the city alone.
+
+- **You** have health, in the top left, that grows back when nothing hits you for a while. You start with the game's own powers, but without the megaton.
+- **Points** come from destroying things. After every wave a shop opens with 4 random upgrades, like multishot, armor, blasts that curve or poison, a shield or a second chance. You can pay to swap them for 4 others, and each swap costs more.
+- **The next wave** is a normal one, or a harder one for double points.
+- **Bosses** come every 5th wave. The first one, the Drill, is a sand worm that digs after you and jumps out of the ground. The last one, on wave 20, is a Mothership with 3 lasers and 2 cannons. After that you can go on for as long as you last.
+- **Nothing is saved.** When they beat you, you start again.
+
+What some of the enemies do:
+
+- **Rammers** fly into you, which knocks you away and costs you a megaton you were charging.
+- **Sweep rays** walk towards you and burn you with a laser. A thin line shows where it will hit, so fly sideways.
+- **Shooters** keep their distance and fire bursts that turn after you a little.
+- **Crowns** chase you with a laser, and now and then stop to send a ray all the way round.
+- **Burgers** shield other enemies. Nothing can hurt a shielded one until the Burger is gone, which takes 3 hits. A boss calls two of them when it has half its hits left. Only a megaton goes through their shields.
+
+## Enemy war
+
+Let two teams of enemies fight each other in Free Mode. In the menu, pick an enemy for the red and the blue team and how many each gets, then turn "War" on. You're invisible to them until you turn that off, and then both teams come for you too. The Spider can't take part.
+
+- **Mothership:** a team can get one as its boss, and it launches as many allies as you pick. Some shots of its lasers cut an enemy in half.
+- **Burgers:** up to 3 come along with each team and shield its strongest fighters.
+- **Health bars:** every enemy has one above it. The blue team's are blue.
+
+With "Tweaked Mothership" on, a Mothership that you spawn outside a war attacks the city with the same 3 lasers and 2 cannons and launches enemies, instead of using its own big laser. Its lasers cut buildings in two. Turn it off for the one from the game.
+
+## Cut enemies in half
+
+Turn on "Heat vision cuts enemies in half" in the menu and draw a line across an enemy with heat vision. You see the rooms inside, and the halves fall and explode. The biggest ones shake the ground and leave a crater.
+
+Flying enemies don't vanish in the air when you kill them either. They fall out of the sky and explode where they land.
 
 ## Go anywhere
 
@@ -70,7 +94,7 @@ About half of the damaged spots on buildings smoke, at the hole or the heat visi
 
 Fly fast enough (150 m/s or more) and you go straight through buildings, with an explosion and a hole in each one.
 
-Flying enemies don't vanish in the air when you kill them. They fall out of the sky and explode where they land.
+Everything you destroy gives you points, shown in the top right.
 
 ## Destroy a galaxy
 

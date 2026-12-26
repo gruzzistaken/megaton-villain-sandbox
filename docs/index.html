@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Villain Sandbox for Megaton Rainfall</title>
-<meta name="description" content="A free-roam mod for Megaton Rainfall: travel to any city or planet, throw buildings, change cooldowns, fire up to 9 shots at once, spawn enemies, and blow up planets, stars and whole galaxies.">
+<meta name="description" content="A free-roam mod for Megaton Rainfall: travel to any city or planet, throw buildings, change cooldowns, fire up to 9 shots at once, survive waves of enemies, start enemy wars, and blow up planets, stars and whole galaxies.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Villain Sandbox for Megaton Rainfall">
-<meta property="og:description" content="Travel to any city or planet, throw buildings, change cooldowns, fire up to 9 shots at once, spawn enemies, and blow up planets, stars and whole galaxies.">
+<meta property="og:description" content="Travel to any city or planet, throw buildings, change cooldowns, fire up to 9 shots at once, survive waves of enemies, start enemy wars, and blow up planets, stars and whole galaxies.">
 <meta property="og:url" content="https://gruzzistaken.github.io/megaton-villain-sandbox/">
 <meta property="og:image" content="https://gruzzistaken.github.io/megaton-villain-sandbox/saturn.jpg">
 <meta name="theme-color" content="#0B0A0D">
@@ -46,7 +46,7 @@ footer{border-top:1px solid var(--line);padding:28px 0 48px;color:var(--soft)}
 <body>
 <header><div class="wrap">
   <h1>Villain Sandbox</h1>
-  <p class="lead">A free-roam mod for Megaton Rainfall. Go to any city or planet, throw pieces of buildings, spawn enemies, set your own cooldowns, fire up to 9 shots at once, and blow up planets, stars and whole galaxies.</p>
+  <p class="lead">A free-roam mod for Megaton Rainfall. Go to any city or planet, throw pieces of buildings, survive waves of enemies in Roguelike, let two teams fight a war, fire up to 9 shots at once, and blow up planets, stars and whole galaxies.</p>
   <div class="actions">
     <a class="btn" href="https://github.com/gruzzistaken/megaton-villain-sandbox/releases/latest/download/VillainSandbox.zip">Download for Windows</a>
     <a href="#install">How to install</a>
@@ -59,6 +59,28 @@ footer{border-top:1px solid var(--line);padding:28px 0 48px;color:var(--soft)}
 </div></header>
 <main>
 <section><div class="wrap">
+  <h2>Roguelike</h2>
+  <p>Survive waves of enemies that come after you, in one city per run. You have health, you earn points, and after every wave a shop offers 4 random upgrades. Then you pick a normal wave, or a harder one for double points.</p>
+  <p>Every 5th wave has a boss, and the last one is a Mothership. When they beat you, you start again.</p>
+  <div class="shots">
+    <figure><video controls muted playsinline preload="none" width="1280" height="720" poster="clip-boss.jpg" src="clip-boss.mp4" aria-label="Clip: a Mothership inside a glowing red force field fires lasers at the player over a city."></video><figcaption>The last boss. Two Burgers shield it, so they have to go first.</figcaption></figure>
+  </div>
+</div></section>
+<section><div class="wrap">
+  <h2>Enemy war</h2>
+  <p>Pick an enemy for the red team and one for the blue team, choose how many, and watch them fight. Give a team a Mothership that launches more of them, or Burgers that shield the strongest.</p>
+  <div class="shots">
+    <figure><video controls muted playsinline preload="none" width="1280" height="720" poster="clip-war.jpg" src="clip-war.mp4" aria-label="Clip: a red and a blue team of enemies fire lasers at each other over a city, with health bars above them and a blue force field around one."></video><figcaption>Crowns against Disintegrators, with Burgers on both sides.</figcaption></figure>
+  </div>
+</div></section>
+<section><div class="wrap">
+  <h2>Cut them in half</h2>
+  <p>Draw a line across an enemy with heat vision and it falls apart along your line. The halves crash into the city. Planets, moons and stars can be cut in half too. Turn both on in the menu.</p>
+  <div class="shots">
+    <figure><video controls muted playsinline preload="none" width="1280" height="720" poster="clip-cut.jpg" src="clip-cut.mp4" aria-label="Clip: heat vision cuts a Mothership from top to bottom, both halves fall open and crash into the city in a cloud of dust."></video><figcaption>A Mothership, cut from top to bottom.</figcaption></figure>
+  </div>
+</div></section>
+<section><div class="wrap">
   <h2>Blow up a planet</h2>
   <p>Fly right up to a planet, hold the megaton until "Planet breaker ready" shows, aim at the planet and let go. The mod moves you back so you can see all of it go.</p>
   <div class="shots">
@@ -67,7 +89,7 @@ footer{border-top:1px solid var(--line);padding:28px 0 48px;color:var(--soft)}
     <figure><video controls muted playsinline preload="none" width="1280" height="720" poster="clip-star.jpg" src="clip-star.mp4" aria-label="Clip: flares shoot out of the Sun, it flashes white and throws out a ring, and a neutron star is left in a colourful cloud."></video><figcaption>Stars go supernova in their own colour. The Sun leaves a neutron star.</figcaption></figure>
     <figure><video controls muted playsinline preload="none" width="1280" height="720" poster="clip-blue-star.jpg" src="clip-blue-star.mp4" aria-label="Clip: a glowing blue star collapses, flashes white, throws out a blue ring and leaves a black hole in a blue cloud."></video><figcaption>Blue stars leave a black hole. This clip shows the Sun with the blue star explosion.</figcaption></figure>
   </div>
-  <p style="margin-top:24px">The clips have bright white flashes. They have no sound.</p>
+  <p style="margin-top:24px">These clips have bright white flashes and no sound.</p>
   <p>It works in every star system, not only ours: fly to another star and blow that up too. Black holes and neutron stars can't be broken.</p>
 </div></section>
 <section><div class="wrap">
@@ -98,7 +120,7 @@ footer{border-top:1px solid var(--line);padding:28px 0 48px;color:var(--soft)}
 </div></section>
 <section><div class="wrap">
   <h2>Set it up your way</h2>
-  <p>One menu changes how fast the megaton charges, the cooldown of each power, multishot and which enemy you spawn. You use it with the arrow keys.</p>
+  <p>One menu changes how fast the megaton charges, the cooldown of each power, multishot, which enemy you spawn, and the enemy war. You use it with the arrow keys.</p>
   <div class="shots">
     <figure><video controls muted playsinline preload="none" width="1280" height="720" poster="clip-menu.jpg" src="clip-menu.mp4" aria-label="Clip: the mod's menu over a city, with the charge speed, a cooldown and the enemy being changed."></video><figcaption>Changing the charge speed, a cooldown and the enemy.</figcaption></figure>
   </div>
@@ -118,7 +140,7 @@ footer{border-top:1px solid var(--line);padding:28px 0 48px;color:var(--soft)}
     <li><a href="https://github.com/gruzzistaken/megaton-villain-sandbox/releases/latest/download/VillainSandbox.zip">Download the zip</a> and open it.</li>
     <li>Open the folder that holds <code>MegatonRainfall.exe</code>.</li>
     <li>Copy <code>dinput8.dll</code> and the <code>Mods</code> folder from the zip into it.</li>
-    <li>Start the game and choose Free Mode. The mod unlocks it.</li>
+    <li>Start the game and choose Free Mode or Roguelike. You don't have to unlock them first.</li>
   </ol>
   <h3>Uninstall</h3>
   <p>Delete <code>dinput8.dll</code> and the <code>Mods</code> folder. No game file is changed.</p>
@@ -137,7 +159,7 @@ footer{border-top:1px solid var(--line);padding:28px 0 48px;color:var(--soft)}
     <tr><th scope="row"><kbd>Keypad 3</kbd></th><td>Slow motion. You still fly at normal speed.</td></tr>
     <tr><th scope="row"><kbd>K</kbd></th><td>Remove all enemies.</td></tr>
   </table>
-  <p style="margin-top:20px">The menu sets the megaton's charge speed, the cooldown of each power, and how many shots you fire at once and how far apart.</p>
+  <p style="margin-top:20px">The menu sets the megaton's charge speed, the cooldown of each power, how many shots you fire at once and how far apart, cutting things in half, and the enemy war.</p>
 </div></section>
 <section><div class="wrap">
   <h2>Good to know</h2>
@@ -146,7 +168,7 @@ footer{border-top:1px solid var(--line);padding:28px 0 48px;color:var(--soft)}
   <h3>Antivirus</h3>
   <p>The mod changes the running game's memory, and its loader has the name of a Windows file so that the game loads it. Some antivirus programs distrust that. The source of <a href="https://github.com/gruzzistaken/megaton-villain-sandbox">the mod</a> and of <a href="https://github.com/gruzzistaken/megaloader">its loader</a> is on GitHub if you want to check it or build it yourself.</p>
   <h3>VR</h3>
-  <p>Not tested.</p>
+  <p>The mod works in VR, tried on a Quest 3S only. Free Mode is in the main menu there too. Press both thumbsticks in to open the menu.</p>
 </div></section>
 </main>
 <footer><div class="wrap">Fan-made. Not affiliated with Pentadimensional Games. Villain Sandbox is based on the idea of the mod Be The Villain, improved and taken in a new direction with many new features. It is written from scratch and uses none of its code. Any similarity to other mods is coincidental. Made entirely with AI. <a href="https://github.com/gruzzistaken/megaton-villain-sandbox/issues">Report a problem</a></div></footer>
