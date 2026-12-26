@@ -892,7 +892,7 @@ static void (*run_commands)(const char *) = run;
 static int is_listed(const List *list, const BYTE *ufo)
 {
     unsigned i;
-    for (i = 0; i < list->count; i++) if (list->items[i] == ufo) return 1;
+    for (i = 0; list && i < list->count; i++) if (list->items[i] == ufo) return 1;      /* the game has no list when there never was one of them */
     return 0;
 }
 
@@ -3852,7 +3852,7 @@ static int dress(BYTE *scene, BYTE *planet, const float *ring)
     bend_seed = rand() * 32768u + rand();
     light_above = 0.002f;
     if (!like || !(props.radius > 0) || !make_prop_looks()) return 0;
-    if (props.star) memcpy(props.tint, nova.look->cloud, sizeof props.tint);        /* the 3 clouds, and then the dying star */
+    if (props.star) { memcpy(props.tint, nova.look->cloud, sizeof nova.look->cloud); memcpy(props.tint[3], nova.look->dying, sizeof props.tint[3]); }        /* the 3 clouds, and then the dying star */
     if (props.star) dress_star(like, (float *)(scene + 0x2e0));
     else {
         gas_colours(planet, props.tint);
@@ -6384,7 +6384,7 @@ static float calm[2][2];                /* what the game's own two parts had */
 static float luck(float low, float high)
 {
     static unsigned long long state;
-    if (!state) { LARGE_INTEGER now; QueryPerformanceCounter(&now); state = now.QuadPart * 2654435761u ^ GetTickCount(); }
+    if (!state) { LARGE_INTEGER now; QueryPerformanceCounter(&now); state = (unsigned)now.QuadPart * 2654435761u ^ GetTickCount(); }
     state = state * 6364136223846793005ull + 1442695040888963407ull;
     return low + (high - low) * (float)(state >> 40) / 16777215.0f;
 }
