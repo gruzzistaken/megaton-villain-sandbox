@@ -71,7 +71,7 @@ Let two teams of enemies fight each other in Free Mode. Press Keypad 6 for the w
 
 - **Spawn:** pick an enemy, its team and how many, and send them in. Do that as often as you like, also during a war.
 - **Start this war:** pick one kind of enemy for each team and how many each gets.
-- **Start a random war:** both teams get as many enemies as you set, but of 2 or 3 random kinds. Sometimes both get a Mothership too.
+- **Start a random war:** both teams get as many enemies as you set, but of random kinds. Beaten ones get replaced by new random ones, so it goes on until you pick **Stop the war**. Sometimes both get a Mothership too.
 
 You're invisible to them until you turn that off, and then both teams come for you too. The Spider can't take part.
 
